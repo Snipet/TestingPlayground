@@ -6,7 +6,7 @@
 #   shaderc               the prebuilt ${FP_DEPS_DIR}/tools/shaderc-<tag>/shaderc (shaderc.exe on Windows) when its
 #                         stamp names the pinned bgfx.cmake commit, else built from bgfx.cmake (slow: about 2,000
 #                         CPU-seconds)
-#   FunkGui v0.27.0       FetchContent at the pinned tag from FP_FUNKGUI_REPO: this machine's local
+#   FunkGui v0.29.0       FetchContent at the pinned tag (for now a commit: the pins below) from FP_FUNKGUI_REPO: this machine's local
 #                         repository (~/audio/libraries/FunkGui, or ~/audio/FunkGui) when it exists, else GitHub; the
 #                         commit is asserted. v0.17.0 brought the TextEditor, v0.18.0 resizable Panels, v0.19.0 custom
 #                         shaders, v0.20.0 images, v0.22.0 the TextEditor's code-editor hooks, v0.23.0 GPU pictures
@@ -18,7 +18,12 @@
 #                         v0.26.0 primitives drawn as instances (a fifth of the bytes uploaded a frame, the same pixels),
 #                         v0.26.1 custom shaders taken under Direct3D 11 (a uniform that is no array counted 0),
 #                         v0.27.0 a press's button and a trackpad's pinch for a Panel, the TextEditor's scrolling
-#                         constants public (funkgui::scroll), version() and gpuInfo()
+#                         constants public (funkgui::scroll), version() and gpuInfo(), v0.28.0 FunkGui on the desktop
+#                         without JUCE (SDL3; not used here), v0.29.0 a UI layer for applications, fonts, pictures,
+#                         gradients (none used here yet), and for a plug-in: F1 to F12 and Insert delivered, key
+#                         releases (Panel::keyUp), six more cursors, HostServices::dpi() and setWindowTitle(), a Canvas
+#                         that refuses numbers that are not finite (PrimList::rejected), stb's and nanosvg's licences
+#                         bundled by funkgui_add_font, with or without the GPU layer
 #   FMinus                FetchContent at the pinned commit from FP_FMINUS_REPO (~/audio/libraries/FMinus, else
 #                         GitHub): the JIT compiler, its library and runtime only. Its LLVM, Bison and Flex are the
 #                         ones FMinus's own builds put in its deps cache (FP_FMINUS_DEPS_DIR), read, never built here.
@@ -64,9 +69,12 @@ set(FP_BGFX_API          153)
 set(FP_BGFX_SUB_SHAS     bgfx=c7684e20da1e385edc439ef39cdb42b8c661016f
                          bx=0b001f5f36579e8aea07efa5af139ca18dad9505
                          bimg=3b4baab0128ac499c5c3bc37202781bf54084049)
-set(FP_FUNKGUI_TAG       v0.27.0)
-set(FP_FUNKGUI_SHA       b7bc1cd30be28f09a97fe1bff9fd6b66b5709bad)
-set(FP_FUNKGUI_VERSION   0.27.0)
+# A trial pin, not to be merged: FunkGui v0.29.0 has no tag yet, so this is the head commit of its draft pull request
+# (Snipet/FunkGui#39, branch claude/cool-galileo-k5bkqe). When the tag v0.29.0 exists, FP_FUNKGUI_TAG becomes v0.29.0
+# and FP_FUNKGUI_SHA that tag's commit (FetchContent's GIT_TAG takes a commit as well as a tag: GIT_SHALLOW is FALSE).
+set(FP_FUNKGUI_TAG       4195214fdea23a00636704f474797ace1d3a8481)
+set(FP_FUNKGUI_SHA       4195214fdea23a00636704f474797ace1d3a8481)
+set(FP_FUNKGUI_VERSION   0.29.0)
 set(FP_FMINUS_SHA        3ed1ba62b01f31b4e5d29aded72d06face71d8b6)   # no tags: a commit (double, 2-D arrays, field attributes, calls by name, code ranges)
 set(FP_FMINUS_LLVM       23.1.3)                                     # the LLVM that commit pins (cmake/FMinusPins.cmake)
 

@@ -536,6 +536,10 @@ namespace playground::ui
         const float page = std::max(chat::kBodyLine, places(width, height).body.h - 2.0f * chat::kBodyLine);
         switch (e.key)
         {
+            // F1 to F12 and Insert (FunkGui v0.29.0 delivers them): the plug-in's host keeps them, as before.
+            case K::f1: case K::f2: case K::f3: case K::f4: case K::f5: case K::f6:
+            case K::f7: case K::f8: case K::f9: case K::f10: case K::f11: case K::f12: case K::insert:
+                return;
             case K::escape:
             case K::enter: close(); break;
             case K::up: scrollBy(-3.0f * chat::kBodyLine, width, height); break;

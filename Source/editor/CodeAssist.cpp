@@ -266,6 +266,10 @@ namespace playground::ui
             const bool cmd = e.mods.cmd;
             switch (e.key)
             {
+                // F1 to F12 and Insert (FunkGui v0.29.0 delivers them): the plug-in's host keeps them, as before.
+                case funkgui::Key::f1: case funkgui::Key::f2: case funkgui::Key::f3: case funkgui::Key::f4: case funkgui::Key::f5: case funkgui::Key::f6:
+                case funkgui::Key::f7: case funkgui::Key::f8: case funkgui::Key::f9: case funkgui::Key::f10: case funkgui::Key::f11: case funkgui::Key::f12: case funkgui::Key::insert:
+                    return false;
                 case funkgui::Key::enter:
                     return !cmd && !e.mods.ctrl;
                 case funkgui::Key::space:
@@ -940,6 +944,10 @@ namespace playground::ui
             const int n = static_cast<int>(completion_->items.size());
             switch (e.key)
             {
+                // F1 to F12 and Insert (FunkGui v0.29.0 delivers them): the plug-in's host keeps them, as before.
+                case funkgui::Key::f1: case funkgui::Key::f2: case funkgui::Key::f3: case funkgui::Key::f4: case funkgui::Key::f5: case funkgui::Key::f6:
+                case funkgui::Key::f7: case funkgui::Key::f8: case funkgui::Key::f9: case funkgui::Key::f10: case funkgui::Key::f11: case funkgui::Key::f12: case funkgui::Key::insert:
+                    return false;
                 case funkgui::Key::up:
                     choice_ = choice_ <= 0 ? n - 1 : choice_ - 1;
                     return true;
@@ -2602,6 +2610,10 @@ namespace playground::ui
         const char32_t c = e.ch;
         switch (e.key)
         {
+            // F1 to F12 and Insert (FunkGui v0.29.0 delivers them): the plug-in's host keeps them, as before.
+            case funkgui::Key::f1: case funkgui::Key::f2: case funkgui::Key::f3: case funkgui::Key::f4: case funkgui::Key::f5: case funkgui::Key::f6:
+            case funkgui::Key::f7: case funkgui::Key::f8: case funkgui::Key::f9: case funkgui::Key::f10: case funkgui::Key::f11: case funkgui::Key::f12: case funkgui::Key::insert:
+                return false;
             case funkgui::Key::escape:
                 closeFind();
                 return true;
@@ -2751,6 +2763,10 @@ namespace playground::ui
     {
         switch (e.key)
         {
+            // F1 to F12 and Insert (FunkGui v0.29.0 delivers them): the plug-in's host keeps them, as before.
+            case funkgui::Key::f1: case funkgui::Key::f2: case funkgui::Key::f3: case funkgui::Key::f4: case funkgui::Key::f5: case funkgui::Key::f6:
+            case funkgui::Key::f7: case funkgui::Key::f8: case funkgui::Key::f9: case funkgui::Key::f10: case funkgui::Key::f11: case funkgui::Key::f12: case funkgui::Key::insert:
+                return false;
             case funkgui::Key::escape:
                 closeGoTo();
                 return true;

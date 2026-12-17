@@ -709,6 +709,10 @@ namespace playground::ui
         const float v = value_.value01();
         switch (e.key)
         {
+            // F1 to F12 and Insert (FunkGui v0.29.0 delivers them): the plug-in's host keeps them, as before.
+            case funkgui::Key::f1: case funkgui::Key::f2: case funkgui::Key::f3: case funkgui::Key::f4: case funkgui::Key::f5: case funkgui::Key::f6:
+            case funkgui::Key::f7: case funkgui::Key::f8: case funkgui::Key::f9: case funkgui::Key::f10: case funkgui::Key::f11: case funkgui::Key::f12: case funkgui::Key::insert:
+                return false;
             case funkgui::Key::up:
             case funkgui::Key::right:     g.tap(value_.port(), clamp01(v + step)); return true;
             case funkgui::Key::down:
@@ -857,6 +861,10 @@ namespace playground::ui
         const float step = e.mods.shift ? 0.1f : 0.01f;
         switch (e.key)
         {
+            // F1 to F12 and Insert (FunkGui v0.29.0 delivers them): the plug-in's host keeps them, as before.
+            case funkgui::Key::f1: case funkgui::Key::f2: case funkgui::Key::f3: case funkgui::Key::f4: case funkgui::Key::f5: case funkgui::Key::f6:
+            case funkgui::Key::f7: case funkgui::Key::f8: case funkgui::Key::f9: case funkgui::Key::f10: case funkgui::Key::f11: case funkgui::Key::f12: case funkgui::Key::insert:
+                return false;
             case funkgui::Key::left:  g.tap(vx_->port(), clamp01(vx_->value01() - step)); return true;
             case funkgui::Key::right: g.tap(vx_->port(), clamp01(vx_->value01() + step)); return true;
             case funkgui::Key::up:    g.tap(vy_->port(), clamp01(vy_->value01() + step)); return true;
@@ -1470,6 +1478,10 @@ namespace playground::ui
         };
         switch (e.key)
         {
+            // F1 to F12 and Insert (FunkGui v0.29.0 delivers them): the plug-in's host keeps them, as before.
+            case funkgui::Key::f1: case funkgui::Key::f2: case funkgui::Key::f3: case funkgui::Key::f4: case funkgui::Key::f5: case funkgui::Key::f6:
+            case funkgui::Key::f7: case funkgui::Key::f8: case funkgui::Key::f9: case funkgui::Key::f10: case funkgui::Key::f11: case funkgui::Key::f12: case funkgui::Key::insert:
+                return false;
             case funkgui::Key::left:  return nudge(kX, -step);
             case funkgui::Key::right: return nudge(kX, step);
             case funkgui::Key::up:    return nudge(kY, step);
