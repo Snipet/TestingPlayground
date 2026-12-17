@@ -1,5 +1,5 @@
 // Tools/editor-bench/main.cpp: <Name>EditorBench, a developer's tool (never installed, never run by a test, outside
-// `all`: CMakeLists.txt builds it with `--target <key>-editor-bench`). It measures what opening the plug-in's editor
+// `all`: cmake/EditorBench.cmake makes the target <key>-editor-bench). It measures what opening the plug-in's editor
 // costs: one process makes N instances of the processor, each with its real editor (createPluginFilter(), then
 // createEditorIfNeeded(): the path a host takes, so the editor is the one the VST3 and the AU make, FunkGui's
 // EditorHost on the GPU, or the CPU host in a build with FP_WITH_GPU off), puts each in a window of its own, one after
@@ -84,7 +84,7 @@ namespace
 
     Options gOptions;
 
-    // ---- the process's memory ----------------------------------------------------------------------------------------
+    // ---- the process's memory --------------------------------------------------------------------------------------
     struct Memory
     {
         long long rss = -1;                              // resident bytes
@@ -97,7 +97,8 @@ namespace
 #if defined(__APPLE__)
         mach_task_basic_info_data_t basic{};
         mach_msg_type_number_t n = MACH_TASK_BASIC_INFO_COUNT;
-        if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, reinterpret_cast<task_info_t>(&basic), &n) == KERN_SUCCESS)
+        if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, reinterpret_cast<task_info_t>(&basic), &n)
+            == KERN_SUCCESS)
             m.rss = static_cast<long long>(basic.resident_size);
         task_vm_info_data_t vm{};
         n = TASK_VM_INFO_COUNT;
@@ -260,7 +261,7 @@ namespace
 #endif
     }
 
-    // ---- the run: one instance after another on the message thread ---------------------------------------------------
+    // ---- the run: one instance after another on the message thread -------------------------------------------------
     class Run final : private juce::Timer
     {
     public:
@@ -311,7 +312,8 @@ namespace
             Instance* raw = in.get();
             in->holder->onPainted = [raw] {
 #if !FP_BENCH_GPU
-                if (auto* host = dynamic_cast<playground::ui::SoftEditorHost*>(raw->editor); host != nullptr && host->ticks() > 0)
+                auto* host = dynamic_cast<playground::ui::SoftEditorHost*>(raw->editor);
+                if (host != nullptr && host->ticks() > 0)
                     ++raw->paints;
 #else
                 (void)raw;
@@ -341,7 +343,8 @@ namespace
                     in.firstAt = now;
                     in.firstFrameMs = now - in.begun;
                     in.framesAtFirst = frames;
-                    std::fprintf(stderr, "editor-bench: instance %d: first frame after %.1f ms\n", in.index, in.firstFrameMs);
+                    std::fprintf(stderr, "editor-bench: instance %d: first frame after %.1f ms\n", in.index,
+                                 in.firstFrameMs);
                     phase_ = Phase::settling;
                 }
                 else if (now - in.begun > gOptions.timeoutMs)
@@ -415,8 +418,8 @@ namespace
             {
                 std::vector<double> sorted = firsts;
                 std::sort(sorted.begin(), sorted.end());
-                const double median = sorted.size() % 2 == 1 ? sorted[sorted.size() / 2]
-                                                             : 0.5 * (sorted[sorted.size() / 2 - 1] + sorted[sorted.size() / 2]);
+                const std::size_t mid = sorted.size() / 2;
+                const double median = sorted.size() % 2 == 1 ? sorted[mid] : 0.5 * (sorted[mid - 1] + sorted[mid]);
                 o += "  \"first_frame_ms\": {\"first\": " + number(firsts.front()) + ", \"median\": " + number(median)
                    + ", \"max\": " + number(sorted.back()) + "},\n";
             }
@@ -490,7 +493,7 @@ namespace
 
     juce::JUCEApplicationBase* createApp() { return new App(); }
 
-    // ---- the command line and the sandbox ----------------------------------------------------------------------------
+    // ---- the command line and the sandbox --------------------------------------------------------------------------
     int usage(const char* why)
     {
         if (why != nullptr)
@@ -577,7 +580,8 @@ namespace
         char* end = nullptr;
         errno = 0;
         const double v = std::strtod(s, &end);
-        if (errno != 0 || end == s || *end != '\0' || v < lo || v > hi || v != static_cast<double>(static_cast<long long>(v)))
+        if (errno != 0 || end == s || *end != '\0' || v < lo || v > hi
+            || v != static_cast<double>(static_cast<long long>(v)))
             return false;
         out = v;
         return true;
@@ -610,13 +614,18 @@ namespace
                 ++i;
             }
             else
-                return usage(("not understood: " + a + (hasValue ? " " + std::string(argv[i + 1]) : std::string())).c_str());
+            {
+                const std::string value = hasValue ? " " + std::string(argv[i + 1]) : std::string();
+                const std::string what = "not understood: " + a + value;
+                return usage(what.c_str());
+            }
         }
         if (gOptions.sandbox.empty())
             return usage("--sandbox is required: the bench never runs with the user's folders");
 #if !defined(__APPLE__) && !defined(_WIN32)
         if (const char* d = std::getenv("DISPLAY"); d == nullptr || *d == '\0')
-            return usage("no X display ($DISPLAY unset): an editor's window needs one (a desktop, or Xvfb with a window manager)");
+            return usage("no X display ($DISPLAY unset): an editor's window needs one (a desktop, or Xvfb "
+                         "with a window manager)");
 #endif
         std::string why;
         if (!makeSandbox(gOptions.sandbox, why))

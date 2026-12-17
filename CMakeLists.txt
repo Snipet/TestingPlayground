@@ -982,31 +982,6 @@ namespace @FP_NAMESPACE@
   # ---- the probes and their tests (cmake/Probes.cmake) ---------------------------------------------------------------
   fp_add_probes(${key})
 
-  # ---- the editor bench: a developer's tool, outside `all`, never installed, never run by a test ------------------
-  # Tools/editor-bench/: <Name>EditorBench makes N instances of this product's processor, each with its real editor,
-  # opened one after another in windows, and prints the time each takes to its first frame and the process's memory as
-  # JSON (README, "Measuring a build"; .github/workflows/measure.yml runs it). It links the plugin's own shared code
-  # (the static library JUCE's format wrappers link), so the editor is the one a host gets: FunkGui's EditorHost, or
-  # the CPU host with FP_WITH_GPU off. `cmake --build <build> --target <key>-editor-bench`, then
-  # <build>/<Name>EditorBench --sandbox <dir> --editors N.
-  set(_fp_bench ${key}-editor-bench)
-  add_executable(${_fp_bench} EXCLUDE_FROM_ALL ${PROJECT_SOURCE_DIR}/Tools/editor-bench/main.cpp)
-  fp_warn_sources(${PROJECT_SOURCE_DIR}/Tools/editor-bench/main.cpp)
-  set_target_properties(${_fp_bench} PROPERTIES OUTPUT_NAME ${PRODUCT_NAME}EditorBench
-                                                RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
-  # The shared code's include folders and definitions, as JUCE gives its format wrappers (JUCEUtils.cmake's
-  # _juce_link_plugin_wrapper), so the bench reads the headers as the plugin's own sources were compiled.
-  target_include_directories(${_fp_bench} PRIVATE $<TARGET_PROPERTY:${PRODUCT_NAME},INCLUDE_DIRECTORIES>)
-  target_compile_definitions(${_fp_bench} PRIVATE $<TARGET_PROPERTY:${PRODUCT_NAME},COMPILE_DEFINITIONS>
-                                                  FP_BENCH_GPU=$<BOOL:${FP_WITH_GPU}>)
-  if(FP_SHADERC)
-    target_compile_definitions(${_fp_bench} PRIVATE "FP_BENCH_SHADERC=\"${FP_SHADERC}\"")
-  endif()
-  target_link_libraries(${_fp_bench} PRIVATE ${PRODUCT_NAME} fp_flags)
-  if(FP_WINDOWS)
-    target_link_libraries(${_fp_bench} PRIVATE psapi)   # GetProcessMemoryInfo
-  endif()
-
   # `<key>`: this product alone (its plugin's formats, its extension and its probes); the presets dev-<key> build it.
   add_custom_target(${key})
   add_dependencies(${key} ${PRODUCT_NAME}_All ${FP_MCP}_mcpb ${PRODUCT_NAME}_probes)
@@ -1040,6 +1015,15 @@ if(APPLE)
   target_include_directories(wheel-dump PRIVATE ${FP_SOURCE_ROOT})
   target_link_libraries(wheel-dump PRIVATE fp_flags fp_warnings "-framework IOKit" "-framework CoreFoundation")
 endif()
+
+# ---- the editor bench: a developer's tool, outside `all`, one a product (cmake/EditorBench.cmake) -------------------
+# Tools/editor-bench/: <Name>EditorBench, the time each editor takes to its first frame and the process's memory with
+# one and with several open (README, "Measuring a build"; .github/workflows/measure.yml). `cmake --build <build>
+# --target <key>-editor-bench`, then <build>/<Name>EditorBench --sandbox <dir> --editors N.
+include(EditorBench)
+foreach(_k IN LISTS _fp_products)
+  fp_add_editor_bench(${_k})
+endforeach()
 
 message(STATUS "${PROJECT_NAME}: ${_fp_products}; ${CMAKE_BUILD_TYPE}, LTO ${FP_LTO}, Werror ${FP_WERROR}, "
                "${FP_ARCH}, editor on the ${_fp_editor_on}")
