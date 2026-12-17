@@ -84,6 +84,9 @@ namespace playground::ui
         // keys and sends no ups.
         bool keyStateChanged(bool isKeyDown) override;
         void focusLost(FocusChangeType) override;
+        // As FunkGui's EditorHost: an editor that leaves its window forgets its held keys, with no keyUp, so a host
+        // that moves the editor to another window never sends the Panel a release for a press made in the old one.
+        void parentHierarchyChanged() override;
         bool isInterestedInFileDrag(const juce::StringArray&) override;
         void filesDropped(const juce::StringArray&, int, int) override;
         void fileDragEnter(const juce::StringArray&, int, int) override;

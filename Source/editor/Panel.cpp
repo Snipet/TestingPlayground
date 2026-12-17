@@ -10047,6 +10047,8 @@ namespace playground::ui
         // F1 to F12 and Insert, which FunkGui's hosts deliver since v0.29.0 (the keys after Key::space): never the
         // editor's. Answered false before anything else (no input noted, nothing drawn again), so the plug-in's host
         // keeps them, as it did when FunkGui never asked.
+        static_assert(static_cast<int>(funkgui::Key::f1) == static_cast<int>(funkgui::Key::space) + 1,
+                      "the keys after space are v0.29.0's F1 to F12 and Insert");
         if (static_cast<int>(e.key) > static_cast<int>(funkgui::Key::space))
             return false;
         noteInput();

@@ -25,6 +25,12 @@ settled here, and where each workaround is so that it can be removed.
   held to the GPU build's), and the same 4 fail at `main` on the same rows with the same numbers: not the pin's,
   left as they are.
 
+- **This container's own workarounds** (none committed): the proxy refuses GitHub's archive URLs, so FMinus's pinned
+  PFFFT (marton78/pffft at `aa16fd3d`) was put in FMinus's deps cache by a git clone of that commit, its marker
+  holding FMinus's pinned SHA-256 (the archive `git archive` makes of that commit has exactly that SHA-256, 184,640
+  bytes); FMinus's prebuilt Bison needs `libtextstyle.so.0`, which Ubuntu 24.04 lacks, so the system's Bison 3.8.2
+  ran in its place; the builds ran as a user of their own, as GitHub's Linux job does.
+
 ## 1. Regressions against v0.27.0
 
 **Nothing found** on Linux.

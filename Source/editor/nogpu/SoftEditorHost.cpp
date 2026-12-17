@@ -531,6 +531,13 @@ namespace playground::ui
         juce::AudioProcessorEditor::focusLost(cause);
     }
 
+    void SoftEditorHost::parentHierarchyChanged()
+    {
+        if (getPeer() == nullptr)
+            heldKeys_.clear();                       // it left its window: its held keys go, with no keyUp
+        juce::AudioProcessorEditor::parentHierarchyChanged();
+    }
+
     // FunkGui v0.29.0's HostServices::dpi(): the next frame's dpi, as frame() makes it.
     float SoftEditorHost::dpi() const
     {

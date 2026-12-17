@@ -1214,13 +1214,15 @@ namespace playground::installer
         using funkgui::Key;
         // F1 to F12 and Insert, which FunkGui's hosts deliver since v0.29.0 (the keys after Key::space): never the
         // installer's, answered false before anything else, as when FunkGui never asked.
+        static_assert(static_cast<int>(Key::f1) == static_cast<int>(Key::space) + 1,
+                      "the keys after space are v0.29.0's F1 to F12 and Insert");
         if (static_cast<int>(e.key) > static_cast<int>(Key::space))
             return false;
         const auto cs = controls();
         const int i = focusIndex(cs);
         switch (e.key)
         {
-            // F1 to F12 and Insert (FunkGui v0.29.0 delivers them): the plug-in's host keeps them, as before.
+            // F1 to F12 and Insert (FunkGui v0.29.0 delivers them): never the installer's, answered false.
             case Key::f1: case Key::f2: case Key::f3: case Key::f4: case Key::f5: case Key::f6:
             case Key::f7: case Key::f8: case Key::f9: case Key::f10: case Key::f11: case Key::f12: case Key::insert:
                 return false;
