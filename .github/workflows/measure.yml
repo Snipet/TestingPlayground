@@ -1,0 +1,512 @@
+# Measures a ref's Release build on macOS (Apple silicon), Windows (x64, clang-cl) and Linux (x86-64, in an Arch Linux
+# container), so that two refs (a dependency's pin before and after, say) can be compared with the same tools. Started
+# by hand (Actions, Measure, Run workflow; or gh workflow run measure.yml -f ref=<branch, tag or commit>), and on a pull
+# request that changes the tools themselves (this file, Tools/editor-bench/, cmake/EditorBench.cmake,
+# scripts/measure.py), which tests them and gives a first baseline. It changes nothing a user of the plug-ins sees,
+# reads no secret, signs nothing and attaches nothing to any release. Each platform's job:
+#
+#   1. builds both products in Release (the release presets: LTO on macOS and Linux, as release.yml builds them; on
+#      macOS unsigned and un-notarized, the installer app and its payload as `all` makes them), from a cold compiler
+#      (no ccache: the times are the build's), timing the configure and the build. bgfx's shader compiler comes from
+#      build.yml's cache when it holds the pinned one (restored, never saved here: the summary says which);
+#   2. sizes (scripts/measure.py sizes): each product's VST3 and AU, their binaries as built and stripped (a copy), the
+#      Standalone, the Claude Desktop extension (.mcpb), the MCP server, the GUI sandbox's helper, the headless renderer
+#      and the installer, in bytes;
+#   3. macOS: the Objective-C classes each bundle's binary defines (scripts/measure.py objc); the two products must
+#      share none (a host loads both into one process);
+#   4. pluginval (Tracktion's, pinned below by tag and checked by SHA-256) on each product's VST3, and on macOS each
+#      AU, at strictness 5 (its default, which its help calls the minimum recommended for compatibility; higher levels
+#      add fuzzing) with its GUI tests on (the editor is what a FunkGui move changes), stopped when no test has said
+#      anything for 5 minutes (its --timeout-ms: the plug-ins compile their program at run time, and pluginval makes
+#      many instances), its log kept;
+#   5. macOS: auval -strict on both Audio Units, their type, subtype and manufacturer from products/<key>.cmake, the
+#      components copied into this runner's ~/Library/Audio/Plug-Ins/Components (a throwaway machine) and nowhere else;
+#   6. the editor bench (Tools/editor-bench/main.cpp) at 1 and at 8 editors, `bench_runs` times each, its JSON kept.
+#
+# The validators and the bench run in the probes' sandbox (cmake/Probes.cmake): <PREFIX>PREFS_DIR a folder of the run's,
+# <PREFIX>FACTORY, UPDATES and WHATSNEW off, <PREFIX>MCP_DIR in it, so nothing reaches the website and no store is a
+# user's. On Linux every window opens on Xvfb with openbox and Mesa's software Vulkan (lavapipe), whose timings compare
+# only with themselves; Windows' runners have no GPU (Direct3D 11 runs on WARP).
+#
+# The same tools on both sides: the tools are this workflow's own commit's (checked out apart, in .measure-tools/), put
+# into the measured tree before it is configured (Tools/editor-bench/, cmake/EditorBench.cmake, and the include and the
+# loop at the end of CMakeLists.txt when the tree has none), so a ref from before the bench is measured by the bench of
+# the commit that runs the workflow. The summary names both commits and says when the bench was grafted.
+#
+# A failure hides nothing: each measurement runs whatever the one before it said (only a failed build stops what needs
+# its bundles), each verdict is a row of the job's summary, and the job fails at its end when any of them failed. Each
+# platform's results, as JSON and logs, are the artifact measure-<platform> (30 days).
+#
+# Each action is pinned to its release's full commit SHA, with the tag in a comment: a tag can be moved, a SHA cannot.
+name: Measure
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "The branch, tag or commit to measure"
+        type: string
+        required: true
+        default: main
+      platforms:
+        description: "The platforms to measure: all, or some of macos-arm64 windows-x64 linux-x64"
+        type: string
+        default: all
+      bench_runs:
+        description: "How many times the editor bench runs at each count of editors (1 to 10)"
+        type: string
+        default: "3"
+  pull_request:
+    paths:
+      - .github/workflows/measure.yml
+      - Tools/editor-bench/**
+      - cmake/EditorBench.cmake
+      - scripts/measure.py
+
+# nothing by default; each job asks for what it needs
+permissions: {}
+
+concurrency:
+  group: measure-${{ github.ref }}-${{ inputs.ref || 'pr' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # pluginval: its release's tag and each archive's SHA-256, written here so that a replaced archive fails the run; a
+  # new version changes all four lines
+  PLUGINVAL_VERSION: v1.0.4
+  PLUGINVAL_SHA256_LINUX: c01c49d8063965c4c2dea8324468336768f5c9139e0b1caebde14c2400b55352
+  PLUGINVAL_SHA256_MACOS: 3c4c533bda0c5059eea3ddaea752d757ee2025041f0f47e6bcb0e87f6082b29f
+  PLUGINVAL_SHA256_WINDOWS: c08e61ce3b96db41636f8ec7e76f4c7e2c13ebdac7fa1b5a1f52b4f32ec715ab
+  PLUGINVAL_STRICTNESS: "5"
+  PLUGINVAL_TIMEOUT_MS: "300000"
+
+jobs:
+  # the platforms to measure, every one but by hand with `platforms`; the bench's runs, checked
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.platforms.outputs.matrix }}
+      runs: ${{ steps.platforms.outputs.runs }}
+    steps:
+      # jobs: the build's at once
+      - id: platforms
+        shell: bash
+        env:
+          ONLY: ${{ inputs.platforms || 'all' }}
+          RUNS: ${{ inputs.bench_runs || '3' }}
+          ALL: >-
+            [
+              {"platform": "macos-arm64", "os": "macos-latest", "preset": "release", "jobs": 3},
+              {"platform": "windows-x64", "os": "windows-latest", "preset": "windows-release", "jobs": 4},
+              {"platform": "linux-x64", "os": "ubuntu-latest", "preset": "linux-release", "jobs": 4,
+               "container": "archlinux:base-devel"}
+            ]
+        run: |
+          names=$(printf '%s\n' "$ONLY" | tr ', ' '\n\n' | sed '/^$/d' | sort -u)
+          if [ -z "$names" ] || [ "$names" = all ]; then
+            matrix=$(jq -c . <<< "$ALL")
+          else
+            for n in $names; do
+              jq -e --arg n "$n" 'any(.[]; .platform == $n)' <<< "$ALL" > /dev/null || {
+                echo "::error::no platform $n: platforms takes all, or some of $(jq -r 'map(.platform) | join(" ")' <<< "$ALL")"
+                exit 1; }
+            done
+            matrix=$(jq -c --arg names "$names" '($names | split("\n")) as $n | map(select(.platform as $p | any($n[]; . == $p)))' <<< "$ALL")
+          fi
+          if ! [[ "$RUNS" =~ ^([1-9]|10)$ ]]; then
+            echo "::error::bench_runs is '$RUNS': a whole number from 1 to 10"
+            exit 1
+          fi
+          echo "measuring: $(jq -r 'map(.platform) | join(" ")' <<< "$matrix"), the bench $RUNS times at each count"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "runs=$RUNS" >> "$GITHUB_OUTPUT"
+
+  measure:
+    name: ${{ matrix.platform }}
+    needs: plan
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 360
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Packages (Arch Linux)
+        if: runner.os == 'Linux'
+        run: |
+          pacman -Syu --noconfirm --needed \
+            git clang lld cmake ninja python pkgconf which binutils unzip \
+            alsa-lib jack2 ladspa curl \
+            freetype2 fontconfig ttf-dejavu \
+            libx11 libxext libxrandr libxinerama libxcursor libxrender libxcomposite libxkbcommon \
+            libglvnd mesa glu glib2 sqlite libsecret \
+            vulkan-icd-loader vulkan-headers vulkan-swrast \
+            xorg-server-xvfb xorg-xauth openbox
+          git config --system --add safe.directory '*'
+          echo "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json" >> "$GITHUB_ENV"
+
+      - name: Visual Studio's environment and its clang-cl (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $clang = 'Microsoft.VisualStudio.Component.VC.Llvm.Clang'
+          $vs = & $vswhere -latest -products * -requires $clang -property installationPath
+          if (-not $vs) { throw "no Visual Studio with its C++ Clang tools" }
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') {
+              "$($matches[1])=$($matches[2])" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+            }
+          }
+          "$vs\VC\Tools\Llvm\x64\bin" | Out-File $env:GITHUB_PATH -Append -Encoding utf8   # its clang-cl first
+
+      # the ref measured, at the workspace's root
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      # the tools, this workflow's own commit's, apart
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .measure-tools
+          persist-credentials: false
+          sparse-checkout: |
+            Tools/editor-bench
+            cmake/EditorBench.cmake
+            scripts/measure.py
+          sparse-checkout-cone-mode: false
+
+      # the run's folders (outside the checkout: the env context gives the container's own path on Linux), the commits,
+      # the pins, and the tools put into the measured tree
+      - name: The run's folders, and the same tools on both sides
+        id: setup
+        env:
+          REF: ${{ inputs.ref || github.ref }}
+        run: |
+          py=python3; if [ "$RUNNER_OS" = Windows ]; then py=python; fi
+          work="$RUNNER_TEMP"
+          if [ "$RUNNER_OS" = Windows ]; then work=$(cygpath -m "$work"); fi
+          out="$work/measure"
+          deps="$work/fp-deps"
+          mkdir -p "$out/pluginval" "$out/bench" "$deps/tools" "$work/sandbox"
+          {
+            echo "PY=$py"
+            echo "WORK=$work"
+            echo "OUT=$out"
+            echo "FP_CI_DEPS=$deps"
+            echo "BUILD=build-${{ matrix.preset }}"
+            echo "TOOLS=$GITHUB_WORKSPACE/.measure-tools"
+          } >> "$GITHUB_ENV"
+          tag=$(sed -nE 's/^set\(FP_BGFX_TAG +([^ )]+)\).*/\1/p' cmake/Deps.cmake)
+          sha=$(sed -nE 's/^set\(FP_BGFX_SHA +([0-9a-f]+)\).*/\1/p' cmake/Deps.cmake)
+          funkgui=$(sed -nE 's/^set\(FP_FUNKGUI_TAG +([^ )]+)\).*/\1/p' cmake/Deps.cmake)
+          echo "bgfx_tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "bgfx_sha=$sha" >> "$GITHUB_OUTPUT"
+          measured=$(git rev-parse HEAD)
+          tools=$(git -C .measure-tools rev-parse HEAD)
+          grafted=no
+          if [ "$measured" != "$tools" ]; then
+            rm -rf Tools/editor-bench
+            mkdir -p Tools
+            cp -R .measure-tools/Tools/editor-bench Tools/editor-bench
+            cp .measure-tools/cmake/EditorBench.cmake cmake/EditorBench.cmake
+            if ! grep -q '^include(EditorBench)' CMakeLists.txt; then
+              { echo; printf '%s\n' 'include(EditorBench)' 'foreach(_k IN LISTS _fp_products)' \
+                  '  fp_add_editor_bench(${_k})' 'endforeach()'; } >> CMakeLists.txt
+              grafted=yes
+            elif ! git diff --quiet -- Tools/editor-bench cmake/EditorBench.cmake; then
+              grafted="its files only"
+            fi
+          fi
+          echo "measured $REF at $measured with the tools of $tools (grafted: $grafted)"
+          {
+            echo "## Measure: ${{ matrix.platform }}"
+            echo
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| Ref measured | \`$REF\` at \`$measured\` |"
+            echo "| Tools (this workflow's commit) | \`$tools\`; the bench grafted into the tree: $grafted |"
+            echo "| FunkGui pin | $funkgui |"
+            echo "| pluginval | $PLUGINVAL_VERSION, strictness $PLUGINVAL_STRICTNESS, GUI tests on, stopped after $((PLUGINVAL_TIMEOUT_MS / 1000)) s of silence |"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+          "$py" .measure-tools/scripts/measure.py products | tr -d '\r' > "$out/products.tsv"
+          cat "$out/products.tsv"
+
+      - name: Restore the shader compiler (build.yml's cache)
+        id: shaderc
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.FP_CI_DEPS }}/tools/shaderc-${{ steps.setup.outputs.bgfx_tag }}
+          key: shaderc-${{ matrix.platform }}-${{ steps.setup.outputs.bgfx_sha }}
+
+      - name: FMinus's LLVM, Bison and Flex (prebuilt)
+        run: |
+          llvm=$(sed -nE 's/^set\(FP_FMINUS_LLVM +([0-9.]+)\).*/\1/p' cmake/Deps.cmake)
+          [ -n "$llvm" ] || { echo "no FP_FMINUS_LLVM in cmake/Deps.cmake"; exit 1; }
+          name="fminus-deps-llvm-${llvm}-${{ matrix.platform }}.tar.gz"
+          url="https://github.com/Snipet/FMinus/releases/download/deps-llvm-${llvm}/${name}"
+          cd "$RUNNER_TEMP"   # relative names below: Git Bash's tar takes D:\... for a remote host
+          curl -fsSL --retry 3 -o "$name" "$url"
+          curl -fsSL --retry 3 -o "$name.sha256" "$url.sha256"
+          if command -v sha256sum >/dev/null; then sha256sum -c "$name.sha256"; else shasum -a 256 -c "$name.sha256"; fi
+          mkdir -p fminus-deps/install
+          tar -xzf "$name" -C fminus-deps/install
+          rm -f "$name"
+          dir="$RUNNER_TEMP/fminus-deps"
+          if [ "$RUNNER_OS" = Windows ]; then dir=$(cygpath -m "$dir"); fi
+          echo "FP_FMINUS_DEPS_DIR=$dir" >> "$GITHUB_ENV"
+
+      # the configure and the build, each timed (wall clock, seconds)
+      - name: Release build
+        id: build
+        env:
+          SHADERC_HIT: ${{ steps.shaderc.outputs.cache-hit }}
+        run: |
+          t0=$(date +%s)
+          cmake --preset ${{ matrix.preset }} -DFP_FMINUS_DEPS_DIR="$FP_FMINUS_DEPS_DIR" -DFP_DEPS_DIR="$FP_CI_DEPS"
+          t1=$(date +%s)
+          cmake --build --preset ${{ matrix.preset }} --parallel ${{ matrix.jobs }}
+          t2=$(date +%s)
+          shaderc=built; if [ "$SHADERC_HIT" = true ]; then shaderc="prebuilt (build.yml's cache)"; fi
+          printf '{"platform": "%s", "preset": "%s", "jobs": %s, "configure_s": %d, "build_s": %d, "shaderc": "%s"}\n' \
+            "${{ matrix.platform }}" "${{ matrix.preset }}" "${{ matrix.jobs }}" $((t1 - t0)) $((t2 - t1)) "$shaderc" \
+            | tee "$OUT/build-time.json"
+          {
+            echo "### Release build"
+            echo
+            echo "| Configure | Build | Jobs | Shader compiler |"
+            echo "| ---: | ---: | ---: | --- |"
+            echo "| $((t1 - t0)) s | $((t2 - t1)) s | ${{ matrix.jobs }} | $shaderc |"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Sizes
+        id: sizes
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        run: |
+          "$PY" "$TOOLS/scripts/measure.py" sizes --build "$BUILD" --platform "${{ matrix.platform }}" \
+            --json "$OUT/sizes.json" --md "$GITHUB_STEP_SUMMARY"
+
+      - name: Objective-C classes (macOS)
+        id: objc
+        if: steps.build.outcome == 'success' && runner.os == 'macOS'
+        continue-on-error: true
+        run: |
+          "$PY" "$TOOLS/scripts/measure.py" objc --build "$BUILD" --json "$OUT/objc.json" --md "$GITHUB_STEP_SUMMARY"
+
+      - name: pluginval, checked
+        id: pluginval_get
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        run: |
+          case "$RUNNER_OS" in
+            Linux) name=pluginval_Linux.zip; sha=$PLUGINVAL_SHA256_LINUX ;;
+            macOS) name=pluginval_macOS.zip; sha=$PLUGINVAL_SHA256_MACOS ;;
+            Windows) name=pluginval_Windows.zip; sha=$PLUGINVAL_SHA256_WINDOWS ;;
+          esac
+          cd "$RUNNER_TEMP"   # relative names below
+          curl -fsSL --retry 3 -o "$name" "https://github.com/Tracktion/pluginval/releases/download/$PLUGINVAL_VERSION/$name"
+          if command -v sha256sum >/dev/null; then echo "$sha  $name" | sha256sum -c; else echo "$sha  $name" | shasum -a 256 -c; fi
+          rm -rf pluginval && mkdir pluginval
+          case "$RUNNER_OS" in
+            Linux) unzip -q "$name" -d pluginval; exe="$RUNNER_TEMP/pluginval/pluginval" ;;
+            macOS) ditto -x -k "$name" pluginval; exe="$RUNNER_TEMP/pluginval/pluginval.app/Contents/MacOS/pluginval" ;;
+            Windows) "$PY" -m zipfile -e "$name" pluginval; exe=$(cygpath -m "$RUNNER_TEMP/pluginval/pluginval.exe") ;;
+          esac
+          chmod +x "$exe" 2> /dev/null || true
+          echo "PLUGINVAL=$exe" >> "$GITHUB_ENV"
+
+      # each product's VST3, and its AU on macOS, in the probes' sandbox; every one runs whatever the last said
+      - name: pluginval
+        id: pluginval
+        if: steps.pluginval_get.outcome == 'success'
+        continue-on-error: true
+        run: |
+          # Linux: a headless desktop for the windows (Xvfb and openbox), stopped when the step ends
+          if [ "$RUNNER_OS" = Linux ]; then
+            Xvfb :99 -screen 0 1920x1080x24 -nolisten tcp > "$OUT/xvfb-$GITHUB_ACTION.log" 2>&1 & xvfb=$!
+            for i in $(seq 100); do if [ -S /tmp/.X11-unix/X99 ]; then break; fi; sleep 0.1; done
+            export DISPLAY=:99
+            openbox > "$OUT/openbox-$GITHUB_ACTION.log" 2>&1 & wm=$!
+            trap 'kill "$wm" "$xvfb" 2> /dev/null || true' EXIT
+            sleep 1
+          fi
+          rows=""; failed=0
+          while IFS=$'\t' read -r key name kind autype code mfr prefix; do
+            formats="VST3"; if [ "$RUNNER_OS" = macOS ]; then formats="VST3 AU"; fi
+            for fmt in $formats; do
+              ext=vst3; if [ "$fmt" = AU ]; then ext=component; fi
+              plugin="$BUILD/${name}_artefacts/Release/$fmt/$name.$ext"
+              sb="$WORK/sandbox/pluginval-$key-$fmt"
+              log="$OUT/pluginval/$key-$fmt.log"
+              if [ "$RUNNER_OS" = Windows ]; then plugin=$(cygpath -m "$plugin"); fi
+              mkdir -p "$sb" "$OUT/pluginval/$key-$fmt"
+              t0=$(date +%s)
+              rc=0
+              env "${prefix}PREFS_DIR=$sb" "${prefix}FACTORY=off" "${prefix}UPDATES=off" "${prefix}WHATSNEW=off" \
+                  "${prefix}MCP_DIR=$sb/mcp" \
+                "$PLUGINVAL" --strictness-level "$PLUGINVAL_STRICTNESS" --timeout-ms "$PLUGINVAL_TIMEOUT_MS" --verbose \
+                  --output-dir "$OUT/pluginval/$key-$fmt" --validate "$plugin" < /dev/null > "$log" 2>&1 || rc=$?
+              t1=$(date +%s)
+              if [ "$rc" = 0 ]; then verdict=passed; else verdict="**failed** (exit $rc)"; failed=1; fi
+              # the failing tests' lines, for the summary (the log has everything)
+              why=$(grep -E '^!!! |FAILED|\*\*\* FAILED' "$log" | head -n 5 | sed 's/|/\\|/g' | tr '\n' ' ' || true)
+              echo "$name $fmt: $verdict in $((t1 - t0)) s"
+              tail -n 30 "$log"
+              rows="$rows| $name | $fmt | $verdict | $((t1 - t0)) s | $why |"$'\n'
+            done
+          done < "$OUT/products.tsv"
+          {
+            echo "### pluginval $PLUGINVAL_VERSION (strictness $PLUGINVAL_STRICTNESS, GUI tests on)"
+            echo
+            echo "| Product | Format | Verdict | Time | First failures |"
+            echo "| --- | --- | --- | ---: | --- |"
+            printf '%s' "$rows"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $failed
+
+      # the components into this runner's own Components folder (a throwaway machine), registered, validated
+      - name: auval (macOS)
+        id: auval
+        if: steps.build.outcome == 'success' && runner.os == 'macOS'
+        continue-on-error: true
+        run: |
+          components="$HOME/Library/Audio/Plug-Ins/Components"
+          mkdir -p "$components"
+          while IFS=$'\t' read -r key name kind autype code mfr prefix; do
+            rm -rf "$components/$name.component"
+            ditto "$BUILD/${name}_artefacts/Release/AU/$name.component" "$components/$name.component" < /dev/null
+          done < "$OUT/products.tsv"
+          killall -9 AudioComponentRegistrar 2> /dev/null || true
+          auval -a > "$OUT/auval-list.txt" 2>&1 || true
+          rows=""; failed=0
+          while IFS=$'\t' read -r key name kind autype code mfr prefix; do
+            sb="$WORK/sandbox/auval-$key"
+            mkdir -p "$sb"
+            log="$OUT/auval-$key.log"
+            rc=0
+            env "${prefix}PREFS_DIR=$sb" "${prefix}FACTORY=off" "${prefix}UPDATES=off" "${prefix}WHATSNEW=off" \
+                "${prefix}MCP_DIR=$sb/mcp" \
+              auval -strict -v "$autype" "$code" "$mfr" < /dev/null > "$log" 2>&1 || rc=$?
+            if [ "$rc" = 0 ] && grep -q 'AU VALIDATION SUCCEEDED' "$log"; then verdict=passed
+            else verdict="**failed** (exit $rc)"; failed=1; fi
+            why=$(grep -E 'FATAL|ERROR|FAIL' "$log" | head -n 5 | sed 's/|/\\|/g' | tr '\n' ' ' || true)
+            echo "$name ($autype $code $mfr): $verdict"
+            tail -n 30 "$log"
+            rows="$rows| $name | \`$autype $code $mfr\` | $verdict | $why |"$'\n'
+          done < "$OUT/products.tsv"
+          {
+            echo "### auval -strict"
+            echo
+            echo "| Product | Type, subtype, manufacturer | Verdict | First errors |"
+            echo "| --- | --- | --- | --- |"
+            printf '%s' "$rows"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $failed
+
+      # its targets after the build's timing: a bench is no part of what users get
+      - name: Editor bench, built
+        id: bench_build
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        run: |
+          targets=$(cut -f1 "$OUT/products.tsv" | sed 's/$/-editor-bench/' | tr '\n' ' ')
+          cmake --build --preset ${{ matrix.preset }} --parallel ${{ matrix.jobs }} --target $targets
+
+      - name: Editor bench, at 1 and at 8
+        id: bench
+        if: steps.bench_build.outcome == 'success'
+        continue-on-error: true
+        env:
+          RUNS: ${{ needs.plan.outputs.runs }}
+        run: |
+          # Linux: a headless desktop for the windows (Xvfb and openbox), stopped when the step ends
+          if [ "$RUNNER_OS" = Linux ]; then
+            Xvfb :99 -screen 0 1920x1080x24 -nolisten tcp > "$OUT/xvfb-$GITHUB_ACTION.log" 2>&1 & xvfb=$!
+            for i in $(seq 100); do if [ -S /tmp/.X11-unix/X99 ]; then break; fi; sleep 0.1; done
+            export DISPLAY=:99
+            openbox > "$OUT/openbox-$GITHUB_ACTION.log" 2>&1 & wm=$!
+            trap 'kill "$wm" "$xvfb" 2> /dev/null || true' EXIT
+            sleep 1
+          fi
+          failed=0
+          while IFS=$'\t' read -r key name kind autype code mfr prefix; do
+            exe="$BUILD/${name}EditorBench"; if [ "$RUNNER_OS" = Windows ]; then exe="$exe.exe"; fi
+            for n in 1 8; do
+              for r in $(seq "$RUNS"); do
+                sb="$WORK/sandbox/bench-$key-n$n-r$r"
+                json="$OUT/bench/bench-$key-n$n-r$r.json"
+                rc=0
+                "$exe" --sandbox "$sb" --editors "$n" < /dev/null > "$json" 2> "$OUT/bench/bench-$key-n$n-r$r.log" || rc=$?
+                echo "$name, $n editors, run $r: exit $rc"
+                tail -n 3 "$OUT/bench/bench-$key-n$n-r$r.log"
+                if [ "$rc" != 0 ]; then failed=1; fi
+              done
+            done
+          done < "$OUT/products.tsv"
+          "$PY" "$TOOLS/scripts/measure.py" bench --dir "$OUT/bench" --md "$GITHUB_STEP_SUMMARY"
+          exit $failed
+
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: measure-${{ matrix.platform }}
+          path: ${{ env.OUT }}
+          retention-days: 30
+          if-no-files-found: warn
+
+      # every verdict a row; the job fails when one failed
+      - name: Verdicts
+        if: always()
+        env:
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+          SIZES: ${{ steps.sizes.outcome }}
+          OBJC: ${{ steps.objc.outcome }}
+          PLUGINVAL_GET: ${{ steps.pluginval_get.outcome }}
+          PLUGINVAL: ${{ steps.pluginval.outcome }}
+          AUVAL: ${{ steps.auval.outcome }}
+          BENCH_BUILD: ${{ steps.bench_build.outcome }}
+          BENCH: ${{ steps.bench.outcome }}
+        run: |
+          bad=0
+          row() {
+            case "$2" in
+              success) v=passed ;;
+              failure) v="**failed**"; bad=1 ;;
+              skipped|"") v="not run" ;;
+              *) v="$2" ;;
+            esac
+            echo "| $1 | $v |"
+          }
+          {
+            echo "### Verdicts"
+            echo
+            echo "| Step | Outcome |"
+            echo "| --- | --- |"
+            row "Release build" "$BUILD_OUTCOME"
+            row "Sizes" "$SIZES"
+            if [ "$RUNNER_OS" = macOS ]; then row "Objective-C classes apart" "$OBJC"; fi
+            row "pluginval downloaded and checked" "$PLUGINVAL_GET"
+            row "pluginval" "$PLUGINVAL"
+            if [ "$RUNNER_OS" = macOS ]; then row "auval" "$AUVAL"; fi
+            row "Editor bench built" "$BENCH_BUILD"
+            row "Editor bench" "$BENCH"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for o in "$BUILD_OUTCOME" "$SIZES" "$OBJC" "$PLUGINVAL_GET" "$PLUGINVAL" "$AUVAL" "$BENCH_BUILD" "$BENCH"; do
+            if [ "$o" = failure ]; then bad=1; fi
+          done
+          exit $bad
