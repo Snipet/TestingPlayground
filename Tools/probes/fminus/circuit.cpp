@@ -1391,7 +1391,9 @@ namespace
             const bool running = store.inFlight(potKey);
             live.compiler->request(pg::singleFile(silentMain()));
             live.compiler->wait();
-            const bool ended = untilWorked([&] { return !store.inFlight(potKey); }) == Waited::done;
+            // The tester releases the key before it clears what it runs (SelfTester::test), so the key free alone may
+            // come a moment before the tester is idle: wait for both.
+            const bool ended = untilWorked([&] { return !store.inFlight(potKey) && !live.compiler->selfTesting(); }) == Waited::done;
             std::printf("refresh: dropped while testing: started %d, running %d, ended %d, %d test(s), stored %d\n", started ? 1 : 0,
                         running ? 1 : 0, ended ? 1 : 0, live.compiler->selfTests(), store.find(potKey) ? 1 : 0);
             P.eq("refresh.drop_cancels", started && running && ended && live.compiler->selfTests() == 1 && !live.compiler->selfTesting()
