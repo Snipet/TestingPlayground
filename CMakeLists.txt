@@ -1021,5 +1021,14 @@ if(APPLE)
   target_link_libraries(wheel-dump PRIVATE fp_flags fp_warnings "-framework IOKit" "-framework CoreFoundation")
 endif()
 
+# ---- the editor bench: a developer's tool, outside `all`, one a product (cmake/EditorBench.cmake) -------------------
+# Tools/editor-bench/: <Name>EditorBench, the time each editor takes to its first frame and the process's memory with
+# one and with several open (README, "Measuring a build"; .github/workflows/measure.yml). `cmake --build <build>
+# --target <key>-editor-bench`, then <build>/<Name>EditorBench --sandbox <dir> --editors N.
+include(EditorBench)
+foreach(_k IN LISTS _fp_products)
+  fp_add_editor_bench(${_k})
+endforeach()
+
 message(STATUS "${PROJECT_NAME}: ${_fp_products}; ${CMAKE_BUILD_TYPE}, LTO ${FP_LTO}, Werror ${FP_WERROR}, "
                "${FP_ARCH}, editor on the ${_fp_editor_on}")
