@@ -23,6 +23,10 @@
   measure.py sizes-diff --a <json> --b <json> [--a-name] [--b-name] [--shaderc <words>] [--json] [--md]
       Two `sizes --json` reports side by side with the differences, the binaries first: they are what compares.
 
+  measure.py stack <file>... [--lldb] [--frames N] [--md <file>]
+      The crashed thread's first frames (25 unless said) of each macOS crash report (.ips), or with --lldb of each
+      saved lldb output (`thread backtrace all` after the process stopped on its fault).
+
   measure.py graft --tree <dir> --tools <dir>
       The editor bench and its CMake (the tools') put into the tree measured, the include appended to its
       CMakeLists.txt when it has none; prints no, yes or "its files only".
@@ -449,6 +453,64 @@ def graft(args):
     return 0
 
 
+def crashed_frames_ips(path, count):
+    """(title, [frame lines]) of a macOS crash report (.ips: a JSON header line, then the report's JSON): the thread
+    that crashed, its first `count` frames, each as image`symbol + offset."""
+    text = open(path, encoding="utf-8", errors="replace").read()
+    header, _, body = text.partition("\n")
+    try:
+        head, report = json.loads(header), json.loads(body)
+    except ValueError as e:
+        return ("%s: not a crash report this script reads (%s)" % (os.path.basename(path), e), [])
+    images = report.get("usedImages", [])
+    threads = report.get("threads", [])
+    crashed = next((t for t in threads if t.get("triggered")), None)
+    if crashed is None and isinstance(report.get("faultingThread"), int) and report["faultingThread"] < len(threads):
+        crashed = threads[report["faultingThread"]]
+    exc = report.get("exception", {})
+    title = "%s: %s %s, thread %s%s" % (
+        os.path.basename(path), exc.get("type", "?"), exc.get("signal", ""),
+        report.get("faultingThread", "?"),
+        (" (" + crashed["queue"] + ")") if crashed and crashed.get("queue") else "")
+    lines = []
+    for i, f in enumerate((crashed or {}).get("frames", [])[:count]):
+        img = images[f["imageIndex"]] if isinstance(f.get("imageIndex"), int) and f["imageIndex"] < len(images) else {}
+        name = img.get("name") or os.path.basename(img.get("path", "")) or "?"
+        sym = f.get("symbol")
+        where = ("%s + %s" % (sym, f.get("symbolLocation", 0))) if sym else "0x%x" % f.get("imageOffset", 0)
+        lines.append("%2d  %s  %s" % (i, name, where))
+    del head
+    return (title, lines)
+
+
+def crashed_frames_lldb(path, count):
+    """(title, [frame lines]) of lldb's output after a stop: the last block of the thread marked `*` (the one
+    `thread backtrace all` printed, after the shorter one the stop printed), its first frames."""
+    lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
+    best, block = (None, []), None
+    for line in lines:
+        if re.match(r"^\* thread #\d+", line.strip()) and not re.match(r"^\s*\*?\s*frame #", line):
+            block = (os.path.basename(path) + ": " + line.strip()[2:], [])
+            continue
+        if block is not None and re.match(r"^\s*\*?\s*frame #\d+", line):
+            if len(block[1]) < count:
+                block[1].append(line.strip().lstrip("* ").strip())
+            best = block
+            continue
+        block = None
+    title, frames = best
+    return (title or os.path.basename(path) + ": no stopped thread in this output", frames)
+
+
+def stack(args):
+    md = []
+    for path in args.files:
+        title, frames = (crashed_frames_lldb if args.lldb else crashed_frames_ips)(path, args.frames)
+        md += ["#### " + title, "", "```"] + (frames or ["(no frames)"]) + ["```", ""]
+    write(args, None, md)
+    return 0
+
+
 def objc(args):
     """A host loads the plug-in bundles (every VST3 and AU, of both products) into one process, where a class name is
     process-wide: a name two products' plug-in bundles both define fails. Each Standalone is a process of its own, so
@@ -554,6 +616,11 @@ def main():
     sd.add_argument("--shaderc", default="")
     sd.add_argument("--json")
     sd.add_argument("--md")
+    st = sub.add_parser("stack")
+    st.add_argument("files", nargs="+")
+    st.add_argument("--lldb", action="store_true")
+    st.add_argument("--frames", type=int, default=25)
+    st.add_argument("--md")
     g = sub.add_parser("graft")
     g.add_argument("--tree", required=True)
     g.add_argument("--tools", required=True)
@@ -564,7 +631,7 @@ def main():
     o.add_argument("--md")
     args = p.parse_args()
     return {"sizes": sizes, "bench": bench, "objc": objc, "products": list_products, "pair": pair,
-            "sizes-diff": sizes_diff, "graft": graft}[args.cmd](args)
+            "sizes-diff": sizes_diff, "graft": graft, "stack": stack}[args.cmd](args)
 
 
 if __name__ == "__main__":

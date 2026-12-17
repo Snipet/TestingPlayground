@@ -2902,7 +2902,9 @@ artifact `measure-<platform>` (JSON and logs, 30 days):
   its GUI tests on) on every VST3, and on macOS every AU, and `auval -strict` on both Audio Units (the Audio Units
   copied into the runner's own Components folder and registered first: pluginval and auval find one only so);
 - the editor bench at 1 and at 8 editors (a run that exits with an error, even after it wrote its numbers, counts as
-  failed and is left out of them).
+  failed and is left out of them; on macOS its crash report is kept and its crashed thread's frames shown), and on
+  macOS with `-f crash_hunt=<count>` each product's bench at 1 editor that many times under `lldb`, every crash's
+  backtrace kept.
 
 Two runs land on two of GitHub's machines, which differ more than a pin may change the figures: to compare, give
 `-f baseline_ref=<the other side>` (a pull request that changes the tools does so with its base), and the same runner

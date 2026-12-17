@@ -412,14 +412,15 @@ place (its `products/<key>.cmake`, and its names in the docs).
   folder, extension, icons and `product.env`, and `install.sh`, which is `scripts/linux-install.sh`; README, "Linux").
   An agent may make it and run its `install.sh` only with `HOME` (and `XDG_DATA_HOME`) pointing at a folder of its own,
   never the user's home: `plugin.linux` INSTALL runs it so.
-- **Measuring a build** (`.github/workflows/measure.yml`, by hand: `ref`, `platforms`, `bench_runs`, `baseline_ref`;
+- **Measuring a build** (`.github/workflows/measure.yml`, by hand: `ref`, `platforms`, `bench_runs`, `baseline_ref`, `crash_hunt`;
   and on a pull request that changes its tools, paired with its base): on each platform the Release build of both products from a cold compiler, timed;
   the sizes (`scripts/measure.py sizes`: the bundles, their binaries as built and stripped, the Standalone, the .mcpb,
   the server, the sandbox's helper, the renderer, the installer); on macOS the Objective-C classes each bundle defines
   (`measure.py objc`: a class two products' VST3s or AUs share fails; the Standalones', two processes, are only
   listed); pluginval (pinned by tag and SHA-256 in the workflow,
   strictness 5, GUI tests on) on every VST3 and AU, `auval -strict` on the Audio Units (copied into the runner's own
-  `~/Library/Audio/Plug-Ins/Components` alone); the editor bench at 1 and 8; every verdict a summary row, one
+  `~/Library/Audio/Plug-Ins/Components` alone); the editor bench at 1 and 8 (a run that exits with an error fails, on macOS its crash report kept; `crash_hunt`:
+  each product's bench at 1 editor that many times under `lldb`, the backtraces kept); every verdict a summary row, one
   failure hiding no other measurement, the results the artifact `measure-<platform>`. The validators and the bench run
   in the probes' sandbox. The tools are the workflow's commit's, grafted into the measured tree when it differs, so two
   refs are measured alike. Paired mode (`baseline_ref`): the baseline built on the same runner in `.measure-base/`

@@ -70,6 +70,10 @@ on:
         description: "Optional: a branch, tag or commit to build on the same runner and compare with (paired mode)"
         type: string
         default: ""
+      crash_hunt:
+        description: "macOS: run each product's bench at 1 editor this many times under lldb (0: off; 0 to 200)"
+        type: string
+        default: "0"
   pull_request:
     paths:
       - .github/workflows/measure.yml
@@ -102,6 +106,7 @@ jobs:
     outputs:
       matrix: ${{ steps.platforms.outputs.matrix }}
       runs: ${{ steps.platforms.outputs.runs }}
+      hunt: ${{ steps.platforms.outputs.hunt }}
     steps:
       # jobs: the build's at once
       - id: platforms
@@ -109,6 +114,7 @@ jobs:
         env:
           ONLY: ${{ inputs.platforms || 'all' }}
           RUNS: ${{ inputs.bench_runs || '3' }}
+          HUNT: ${{ inputs.crash_hunt || '0' }}
           ALL: >-
             [
               {"platform": "macos-arm64", "os": "macos-latest", "preset": "release", "jobs": 3},
@@ -135,6 +141,11 @@ jobs:
           echo "measuring: $(jq -r 'map(.platform) | join(" ")' <<< "$matrix"), the bench $RUNS times at each count"
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           echo "runs=$RUNS" >> "$GITHUB_OUTPUT"
+          if ! [[ "$HUNT" =~ ^([0-9]|[1-9][0-9]|1[0-9][0-9]|200)$ ]]; then
+            echo "::error::crash_hunt is '$HUNT': a whole number from 0 to 200"
+            exit 1
+          fi
+          echo "hunt=$HUNT" >> "$GITHUB_OUTPUT"
 
   measure:
     name: ${{ matrix.platform }}
@@ -578,14 +589,43 @@ jobs:
           failed=0
           # one run: its JSON, its log and its exit beside them (a run that wrote its numbers and then crashed is no
           # good run); $1 the side's folder under $OUT and the sandbox's prefix, $2 the bench
+          # macOS: a run that exits with an error leaves a crash report (.ips) in DiagnosticReports, written by
+          # ReportCrash a little after the process went; it is waited for (20 s at most), kept, and its crashed
+          # thread's frames printed and put in the summary
+          mkdir -p "$OUT/crash"
+          crashes="$OUT/crash/summary.md"; : > "$crashes"
+          reports="$HOME/Library/Logs/DiagnosticReports"
           one() {
             local side=$1 exe=$2 stem="bench-$key-n$n-r$r" rc=0
+            if [ "$RUNNER_OS" = macOS ]; then touch "$WORK/crash-mark"; sleep 1; fi
             "$exe" --sandbox "$WORK/sandbox/$side-$key-n$n-r$r" --editors "$n" < /dev/null \
               > "$OUT/$side/$stem.json" 2> "$OUT/$side/$stem.log" || rc=$?
             echo "$rc" > "$OUT/$side/$stem.exit"
             echo "$side: $name, $n editors, run $r: exit $rc"
             tail -n 3 "$OUT/$side/$stem.log"
-            if [ "$rc" != 0 ]; then failed=1; fi
+            if [ "$rc" != 0 ]; then
+              failed=1
+              if [ "$RUNNER_OS" = macOS ]; then
+                local found="" i
+                for i in $(seq 20); do
+                  found=$(find "$reports" -maxdepth 1 -name "$(basename "$exe")*.ips" -newer "$WORK/crash-mark" \
+                    2> /dev/null | head -n 1)
+                  if [ -n "$found" ]; then break; fi
+                  sleep 1
+                done
+                if [ -n "$found" ]; then
+                  sleep 1   # written whole
+                  cp "$found" "$OUT/crash/$side-$stem.ips"
+                  echo "**$side: $name, $n editors, run $r: exit $rc** (its report: crash/$side-$stem.ips, its stderr:" \
+                    "$side/$stem.log)" >> "$crashes"
+                  "$PY" "$TOOLS/scripts/measure.py" stack "$OUT/crash/$side-$stem.ips" --md "$crashes"
+                else
+                  echo "**$side: $name, $n editors, run $r: exit $rc**: no crash report within 20 s (its stderr:" \
+                    "$side/$stem.log)" | tee -a "$crashes"
+                  echo >> "$crashes"
+                fi
+              fi
+            fi
           }
           # paired mode: the baseline's run and the measured one in turn (A, B, A, B, ...), so each pair shares the
           # runner's state of its moment
@@ -614,7 +654,57 @@ jobs:
               --b-name "${{ inputs.ref || github.ref }}" --json "$OUT/bench-paired.json" --md "$GITHUB_STEP_SUMMARY"
           fi
           "$PY" "$TOOLS/scripts/measure.py" bench --dir "$OUT/bench" --md "$GITHUB_STEP_SUMMARY"
+          if [ -s "$crashes" ]; then
+            { echo "### The bench's crashes (macOS crash reports)"; echo; cat "$crashes"; } >> "$GITHUB_STEP_SUMMARY"
+          fi
           exit $failed
+
+      # macOS, on request (`crash_hunt`): each product's bench at 1 editor, that many times, under lldb, which stops the
+      # process on its fault and prints every thread's backtrace (-k: only when it stopped); a run that ends on its own
+      # leaves lldb at once. Each run's lldb output and the bench's own JSON and stderr are kept; a crash's stopped
+      # thread printed. Counted, not judged: a crash here fails the step, as one in the bench does.
+      - name: Crash hunt under lldb (macOS)
+        id: hunt
+        if: steps.bench_build.outcome == 'success' && runner.os == 'macOS' && needs.plan.outputs.hunt != '0'
+        continue-on-error: true
+        timeout-minutes: 90
+        env:
+          HUNT: ${{ needs.plan.outputs.hunt }}
+        run: |
+          mkdir -p "$OUT/hunt"
+          lldb --version
+          sum="$OUT/hunt/summary.md"
+          { echo "### Crash hunt: each product's bench at 1 editor, $HUNT times under lldb"; echo; } > "$sum"
+          total_crashed=0
+          while IFS=$'\t' read -r key name kind autype code mfr prefix; do
+            exe="$GITHUB_WORKSPACE/$BUILD/${name}EditorBench"
+            crashed=0; other=0
+            for r in $(seq "$HUNT"); do
+              stem="$OUT/hunt/$key-r$r"
+              sb="$WORK/sandbox/hunt-$key-r$r"
+              lldb --batch \
+                -o "process launch -i /dev/null -o $stem.json -e $stem.log" \
+                -k "thread backtrace all" -k "quit 1" \
+                -- "$exe" --sandbox "$sb" --editors 1 < /dev/null > "$stem.lldb" 2>&1 || true
+              status=$(sed -nE 's/.*exited with status = (-?[0-9]+).*/\1/p' "$stem.lldb" | tail -n 1)
+              if grep -q 'stop reason = ' "$stem.lldb"; then
+                crashed=$((crashed + 1))
+                echo "$name run $r: stopped on a fault"
+                "$PY" "$TOOLS/scripts/measure.py" stack --lldb "$stem.lldb" --md "$sum"
+              elif [ "$status" = 0 ]; then
+                echo "$name run $r: exit 0"
+              else
+                other=$((other + 1))
+                echo "$name run $r: no fault, exit ${status:-unknown} (lldb's output: hunt/$key-r$r.lldb)"
+                tail -n 5 "$stem.lldb"
+              fi
+            done
+            echo "**$name: $HUNT runs, $crashed crashed, $other ended otherwise than with exit 0.**" | tee -a "$sum"
+            echo >> "$sum"
+            total_crashed=$((total_crashed + crashed + other))
+          done < "$OUT/products.tsv"
+          cat "$sum" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$total_crashed" != 0 ]; then exit 1; fi
 
       - name: Keep the results
         if: always()
@@ -639,6 +729,7 @@ jobs:
           AUVAL: ${{ steps.auval.outcome }}
           BENCH_BUILD: ${{ steps.bench_build.outcome }}
           BENCH: ${{ steps.bench.outcome }}
+          HUNT: ${{ steps.hunt.outcome }}
         run: |
           bad=0
           row() {
@@ -664,8 +755,9 @@ jobs:
             if [ "$RUNNER_OS" = macOS ]; then row "Audio Units registered" "$AU_INSTALL"; row "auval" "$AUVAL"; fi
             row "Editor bench built" "$BENCH_BUILD"
             row "Editor bench" "$BENCH"
+            if [ "$RUNNER_OS" = macOS ] && [ "$HUNT" != skipped ] && [ -n "$HUNT" ]; then row "Crash hunt under lldb" "$HUNT"; fi
           } >> "$GITHUB_STEP_SUMMARY"
-          for o in "$BUILD_BASE" "$BUILD_OUTCOME" "$SIZES" "$OBJC" "$PLUGINVAL_GET" "$PLUGINVAL" "$AU_INSTALL" "$AUVAL" "$BENCH_BUILD" "$BENCH"; do
+          for o in "$BUILD_BASE" "$BUILD_OUTCOME" "$SIZES" "$OBJC" "$PLUGINVAL_GET" "$PLUGINVAL" "$AU_INSTALL" "$AUVAL" "$BENCH_BUILD" "$BENCH" "$HUNT"; do
             if [ "$o" = failure ]; then bad=1; fi
           done
           exit $bad
