@@ -29,6 +29,8 @@
 //   UNINSTALL every copy listed, Move to Trash moves them (to the root's Trash), the Done page says so
 //   ERROR     the Done page of a failed run says why, keeps the old copy, names the log and how to get Claude Desktop
 //             (its button is off), and Back returns to Choose to try again
+//   FKEYS     F1 to F12 and Insert, which FunkGui's EditorHost delivers since v0.29.0: answered false on Welcome and
+//             Choose, plain, with a modifier and repeated, nothing noted or drawn again, the page as it was
 //   NOTES     a host and a Standalone open, and copies in the other scope, are named on Choose in both scopes (one line
 //             each, whole in its accessibility title) and on Uninstall
 // On Windows (its own body, below): the same pages and checks over its three parts and folders (Engine.h): installed
@@ -42,6 +44,7 @@
 #include "installer/Engine.h"
 #include "installer/Panel.h"
 
+#include <funkgui/canvas/FrameCompare.h>
 #include <funkgui/canvas/PrimList.h>
 #include <funkgui/panel/HeadlessGuiScope.h>
 #include <funkgui/panel/HeadlessHost.h>
@@ -61,6 +64,32 @@ namespace
     namespace pi = playground::installer;
     using Act = pi::Panel::Act;
     using Page = pi::Panel::Page;
+
+    // FKEYS: F1 to F12 and Insert, never the installer's (as gui.keys holds the editor's).
+    void functionKeys(funkgui::test::Probe& P, pi::Panel& panel, funkgui::HeadlessHost& host, const std::string& place)
+    {
+        host.tick(2);
+        host.settle();
+        const auto page = panel.page();
+        const funkgui::PrimList before = host.draw();
+        const bool needed = panel.needsDraw(), full = panel.wantsFullRate();
+        int answered = 0;
+        for (const funkgui::Key k : { funkgui::Key::f1, funkgui::Key::f5, funkgui::Key::f12, funkgui::Key::insert })
+            for (int m = 0; m < 3; ++m)
+            {
+                funkgui::KeyEvent e;
+                e.key = k;
+                e.mods.shift = m == 1;
+                e.mods.cmd = m == 2;
+                answered += panel.key(e) ? 1 : 0;
+                e.repeat = true;
+                answered += panel.key(e) ? 1 : 0;
+            }
+        P.eq("fkeys." + place + ".not_taken", answered, 0);
+        P.eq("fkeys." + place + ".nothing_noted", panel.needsDraw() == needed && panel.wantsFullRate() == full ? 1 : 0, 1);
+        P.eq("fkeys." + place + ".same_frame", funkgui::sameDrawing(before, host.draw()) ? 1 : 0, 1);
+        P.eq("fkeys." + place + ".same_page", panel.page() == page ? 1 : 0, 1);
+    }
 
     class FakePort final : public pi::AppPort
     {
@@ -258,6 +287,7 @@ PROBE(installer, gui)
     P.eq("welcome.versions_shown", anyLine(panel, "version 1.2.0") ? 1 : 0, 1);
     P.eq("welcome.both_products", anyLine(panel, "ToneSynth") && anyLine(panel, "Tone") ? 1 : 0, 1);
     shoot(P, panel, host, "gui.installer.welcome");
+    functionKeys(P, panel, host, "welcome");
 
     // ---- KEYS, CHOOSE ------------------------------------------------------------------------------------------------
     host.keys("return");
@@ -270,6 +300,7 @@ PROBE(installer, gui)
     host.keys("return");
     P.eq("keys.held_presses_nothing", panel.page() == Page::choose && !panel.busy() ? 1 : 0, 1);
     port.held = false;
+    functionKeys(P, panel, host, "choose");
     host.keys("escape");
     host.settle();
     P.eq("keys.escape_goes_back", panel.page() == Page::welcome ? 1 : 0, 1);
@@ -540,6 +571,7 @@ PROBE(installer, gui)
     P.eq("welcome.versions_shown", anyLine(panel, "version 1.2.0") ? 1 : 0, 1);
     P.eq("welcome.both_products", anyLine(panel, "ToneSynth") && anyLine(panel, "Tone") ? 1 : 0, 1);
     shoot(P, panel, host, "gui.installer.welcome");
+    functionKeys(P, panel, host, "welcome");
 
     // ---- KEYS, CHOOSE ------------------------------------------------------------------------------------------------
     host.keys("return");
@@ -552,6 +584,7 @@ PROBE(installer, gui)
     host.keys("return");
     P.eq("keys.held_presses_nothing", panel.page() == Page::choose && !panel.busy() ? 1 : 0, 1);
     port.held = false;
+    functionKeys(P, panel, host, "choose");
     host.keys("escape");
     host.settle();
     P.eq("keys.escape_goes_back", panel.page() == Page::welcome ? 1 : 0, 1);

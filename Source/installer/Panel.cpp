@@ -1211,10 +1211,18 @@ namespace playground::installer
     bool Panel::key(const funkgui::KeyEvent& e)
     {
         using funkgui::Key;
+        // F1 to F12 and Insert, which FunkGui's hosts deliver since v0.29.0 (the keys after Key::space): never the
+        // installer's, answered false before anything else, as when FunkGui never asked.
+        if (static_cast<int>(e.key) > static_cast<int>(Key::space))
+            return false;
         const auto cs = controls();
         const int i = focusIndex(cs);
         switch (e.key)
         {
+            // F1 to F12 and Insert (FunkGui v0.29.0 delivers them): the plug-in's host keeps them, as before.
+            case Key::f1: case Key::f2: case Key::f3: case Key::f4: case Key::f5: case Key::f6:
+            case Key::f7: case Key::f8: case Key::f9: case Key::f10: case Key::f11: case Key::f12: case Key::insert:
+                return false;
             case Key::enter:
                 // One press, one button: a held Return's repeats, and a Return as a page appears, press nothing.
                 if (returnLatched_ || now_ - shownAt_ < kHold)
