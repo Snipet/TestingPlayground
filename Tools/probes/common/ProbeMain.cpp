@@ -17,6 +17,8 @@
 // functions and lines from the probe's PDB, on stderr. The process then ends as it would have.
 #include "Probe.h"
 
+#include "editor/DrawChecks.h"
+
 #include <funkgui/core/Config.h>
 
 #include <algorithm>
@@ -455,5 +457,21 @@ int main(int argc, char** argv)
             P.harnessError("uncaught exception of unknown type");
         }
     }
-    return P.finish();
+    int rc = P.finish();
+    // Every Panel frame this probe drew, checked for Canvas calls FunkGui refused for a number that was not finite
+    // (editor/DrawChecks.h; FunkGui v0.29.0): none may be. Said after the probe's own rows, which its body has finished.
+    const uint64_t frames = playground::drawchecks::frames.load(), rejected = playground::drawchecks::rejected.load();
+    if (rejected > 0)
+    {
+        std::printf("FAIL       canvas.rejected  %llu Canvas call(s) refused for a value that is not finite, in %llu of "
+                    "%llu Panel frames (editor/DrawChecks.h)\n",
+                    static_cast<unsigned long long>(rejected),
+                    static_cast<unsigned long long>(playground::drawchecks::framesRejecting.load()),
+                    static_cast<unsigned long long>(frames));
+        if (rc == 0)
+            rc = 1;                                      // a spec row's failure (the harness's exit 1)
+    }
+    else if (frames > 0)
+        std::printf("PASS       canvas.rejected  0 in %llu Panel frames\n", static_cast<unsigned long long>(frames));
+    return rc;
 }

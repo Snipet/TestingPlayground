@@ -19,7 +19,7 @@ namespace playground::chatimages
 {
     namespace
     {
-        std::atomic<uint32_t> lastId{ 0x5c000000u };
+        std::atomic<uint32_t> lastId{ kFirstId };
 
         bool startsWith(const std::vector<uint8_t>& b, std::initializer_list<uint8_t> sig)
         {
@@ -363,7 +363,16 @@ namespace playground::chatimages
 #endif
     }
 
-    uint32_t nextId() { return lastId.fetch_add(1, std::memory_order_relaxed) + 1; }
+    uint32_t nextId()
+    {
+        uint32_t last = lastId.load(std::memory_order_relaxed);
+        for (;;)
+        {
+            const uint32_t next = last + 1u < kIdLimit ? last + 1u : kFirstId + 1u;   // never into FunkGui's own ids
+            if (lastId.compare_exchange_weak(last, next, std::memory_order_relaxed))
+                return next;
+        }
+    }
 
     std::size_t decodes() { return decoded.load(std::memory_order_relaxed); }
 

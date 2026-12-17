@@ -7,6 +7,7 @@
 #include "editor/CodeAssist.h"
 #include "editor/DialLayout.h"
 #include "editor/DisplayItem.h"
+#include "editor/DrawChecks.h"
 #include "editor/Dropdown.h"
 #include "editor/GuiItems.h"
 #include "editor/GuiView.h"
@@ -9302,6 +9303,7 @@ namespace playground::ui
 
     void Panel::draw(funkgui::Canvas& c, const funkgui::Theme& hostTheme)
     {
+        FP_COUNT_REJECTED(c);                            // probes only: DrawChecks.h
         // What this frame draws is what needsDraw() compares with from now on.
         undrawn_ = false;
         settling_ = false;

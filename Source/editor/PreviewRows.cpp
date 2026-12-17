@@ -8,6 +8,7 @@
 #include "editor/ChatStyle.h"
 #include "editor/DialLayout.h"
 #include "editor/DisplayItem.h"
+#include "editor/DrawChecks.h"
 #include "editor/GuiView.h"
 #include "editor/Items.h"
 #include "editor/Looks.h"
@@ -200,6 +201,7 @@ namespace playground::preview
             }
             void draw(funkgui::Canvas& c, const funkgui::Theme& hostTheme) override
             {
+                FP_COUNT_REJECTED(c);                            // probes only: DrawChecks.h
                 const funkgui::Theme th = ui::productTheme(hostTheme);
                 const ui::chat::Palette pal = ui::chat::palette(th);
                 c.rrect(0.0f, 0.0f, static_cast<float>(width()), static_cast<float>(height()), 0.0f, pal.card);

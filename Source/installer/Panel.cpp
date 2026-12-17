@@ -2,6 +2,7 @@
 #include "installer/Panel.h"
 
 #include "editor/ChatStyle.h"
+#include "editor/DrawChecks.h"
 #include "editor/LogoMark.h"
 #include "editor/Theme.h"
 
@@ -1475,6 +1476,7 @@ namespace playground::installer
 
     void Panel::draw(funkgui::Canvas& c, const funkgui::Theme& th)
     {
+        FP_COUNT_REJECTED(c);                            // probes only: DrawChecks.h
         const chat::Palette p = chat::palette(th);
         const Layout L = layout();
         c.rrect(0.0f, 0.0f, kW, kH, 0.0f, th.ground);
