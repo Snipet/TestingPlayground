@@ -46,17 +46,23 @@ settled here, and where each workaround is so that it can be removed.
   6,190,696 (5,389,992 -> 5,432,712), the effect's `.mcpb` 30,279,624 -> 30,311,268. A cold Release build: here 975
   -> 958 s, on the tools session's machine 1,096 -> 1,284 s, one run each, so the build's time is unsettled.
 - **GitHub's runners at the pin** (the Measure workflow, on `main` since 1caa50c):
-  - pluginval 1.0.4 (strictness 5, GUI tests on) passed both VST3s on Windows, Linux and macOS; `auval -strict`
-    passed both Audio Units; pluginval's AU rows did not run (the workflow's fault: the component was not installed
-    before pluginval looked for it; being fixed); no Objective-C class is shared by the two products' plug-in bundles.
+  - pluginval 1.0.4 (strictness 5, GUI tests on) passed both VST3s on Windows, Linux and macOS, and both Audio Units
+    on macOS (Measure run 50161161501, once the workflow installed the component before pluginval looked for it; an
+    earlier run's AU rows did not run); `auval -strict` passed both Audio Units; no Objective-C class is shared by the
+    two products' plug-in bundles.
   - The effect's VST3 binary, `main` -> pin: 72,545,792 -> 72,941,568 bytes (Windows), 96,505,616 -> 96,756,656
     (Linux, GitHub's Arch runner; this container's Ubuntu clang gave about 100 KB less instead), 66,082,832 ->
     66,090,144 (macOS). The GUI sandbox's helper: 11,169,280 -> 12,241,408 (Windows), 6,196,384 -> 6,280,672
     (Linux), 4,147,416 -> 4,219,608 (macOS).
   - The editor's first frame, the later runs' median: Windows (WARP) 1,082 -> 989 ms, Linux (lavapipe) 210 -> 204 ms;
-    each later editor of eight 37 -> 37 ms (Windows) and 65 -> 67 ms (Linux); memory unchanged. macOS (Metal) not
-    comparable yet: 203 -> 344 ms, but the pin's runner was slower in the processor's own start too (49-67 -> 81-249
-    ms); a paired run on one machine is being added.
+    each later editor of eight 37 -> 37 ms (Windows) and 65 -> 67 ms (Linux); memory unchanged. macOS (Metal), `main`
+    and the pin built and run in turn on one runner (run 50161161501): the effect's first editor 205 (179-242) -> 226
+    (177-285) ms, the paired difference +26 (-40 to +71); with eight, the first 256 -> 193 ms and each later 35 -> 32
+    ms; the synth's 198 -> 180 and 242 -> 232 ms, each later 36 -> 38 ms; memory unchanged. No slowdown: an earlier
+    203 -> 344 ms was two runners, not the pin.
+  - The same run, with the shader compiler built on both sides so the bundles compare: the effect's VST3 bundle
+    85,339,330 -> 85,350,626 bytes (+11,296), its binary +7,312, the installer app +209,305; a cold Release build on
+    that runner 1,333 -> 1,465 s (+10 %, one run each).
 - **Not done yet:** no DAW session has been run (the owner's to do); macOS's and Windows' probe pictures and the
   GPU-drawn pixels are not compared yet (a comparison on GitHub's Mac and Windows runners is under way).
 
@@ -120,6 +126,78 @@ SoftRaster draws them: macOS's and Windows' probe pictures, and every GPU-drawn 
   changed. Workaround: `SoftEditorHost::sameAsLast` copies the new frame's `seconds` into the one it compares with.
   A flag on `sameDrawing` (or a SoftRaster-aware variant) would remove it.
 - Known, not rediscovered: no input method under `EditorHost`, no `setWindowTitle()` there, every frame drawn on Linux.
+
+## Found during the move, present at v0.27.0 too: macOS crashes when the editor is closed from a message delivered inside a frame
+
+Not one of the three kinds above: by reading, the code involved is the same at v0.27.0 and at the pin, so this is no
+regression unless the counts below come to say so. Nothing is patched in FunkGui from here, and the plug-in has no
+workaround: a host deletes or re-parents the editor when it chooses.
+
+- **The stack** (Measure run 50161161501, macOS arm64, Metal, the branch at 4337fe3; the synth's editor bench with one
+  editor under lldb, run 3 of 40; EXC_BAD_ACCESS at address 0x0 on the message thread), innermost first:
+
+  ```
+  bgfx::Context::flip() + 44
+  bgfx::Context::renderFrame(int)
+  bgfx::Context::swap()
+  bgfx::Context::frame(unsigned char)
+  bgfx::Context::shutdown()
+  bgfx::shutdown()
+  funkgui::BgfxContext::release(void*)
+  funkgui::EditorHost::parentHierarchyChanged()
+  juce::Component::internalHierarchyChanged() / removeChildComponent / juce::ResizableWindow::clearContentComponent()
+  (the bench) Run::finish() <- Run::timerCallback() <- juce::Timer ... juce::MessageQueue::runLoopSourceCallback
+  CoreFoundation __CFRunLoopRun <- _CFRunLoopRunSpecificWithOptions
+  bx::Semaphore::wait(int) + 148
+  bgfx::mtl::RendererContextMtl::submit(...) + 108
+  bgfx::Context::renderFrame(int)
+  bgfx::Context::swap()
+  bgfx::Context::frame(unsigned char)
+  funkgui::FramePump::tick(double)
+  funkgui::objc::DisplayLinkTargetClass ... (the CADisplayLink's callback) <- AppKit ... -[NSApplication run]
+  ```
+
+- **The mechanism: re-entrancy.** FunkGui runs bgfx single-threaded, so `bgfx::frame()` renders on the message thread.
+  The Metal back end's submit waits on its frames semaphore, and bx's `Semaphore::wait` on macOS (bx at the pinned
+  commit 0b001f5, `src/semaphore.cpp`, the `0 > _msecs` branch, lines 109-125) waits 300 ms on the dispatch
+  semaphore. Each time that times out, it runs `CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0, true)` and waits again.
+  So when the GPU has not finished an earlier frame within 300 ms, the main run loop runs inside `bgfx::frame()` and
+  delivers whatever is queued. Here a JUCE timer closed the window:
+  - `EditorHost::parentHierarchyChanged` (no peer) called `detachSurface` -> `BgfxContext::release`, the last window,
+    so `bgfx::shutdown()` ran inside the frame still on the stack;
+  - the nested shutdown's own frame dereferenced null in `flip()`.
+
+  A host that closes or deletes the editor from an event delivered there takes the same path: `~EditorHost` calls
+  `detachSurface` too.
+- **The same at both versions, by reading** (FunkGui `b7bc1cd` = v0.27.0, `4195214` = the pin):
+  - `EditorHost::parentHierarchyChanged` with no peer calls `detachSurface()` (`src/gpu/EditorHost.cpp` 443 at
+    v0.27.0, 477 at the pin; the pin adds only `heldKeys_.clear()`). So does `~EditorHost` (297, 330).
+  - `detachSurface()` calls `BgfxContext::get().release(renderView_)` while the surface is up (426/435 at v0.27.0,
+    460/469 at the pin).
+  - `BgfxContext::release` calls `destroyResources()` and `bgfx::shutdown()` when the last window goes, with no check
+    of a frame in flight (`src/gpu/BgfxContext.cpp` 408/427 at v0.27.0, 434/453 at the pin; the function's body is the
+    same text).
+  - `src/gpu/FramePump.cpp` is the same bytes at both. `FramePump::tick` has a re-entrancy guard, `inTick_` (lines
+    226, 247, 278), but it guards only the clients' `submitFrame` calls: `inTick_` is false again before
+    `bgfx::frame()` (line 308), and nothing looks at it on the release path. Neither version has a guard against
+    `release` (or a second `bgfx::frame()`) while `FramePump::tick`'s `bgfx::frame()` is on the stack.
+  - bgfx, bx and bimg are the same commits with either pin (`cmake/Deps.cmake`).
+- **The counts, and what they do not prove.**
+  - At the pin, on GitHub's Mac runners: 3 of 10 single-editor bench runs on one machine (no stack), then 0 of 20
+    bench runs and 1 of 80 lldb runs on another.
+  - At `main` (v0.27.0): 0 of 40 bench runs (20 of them single-editor); no lldb hunt at `main` yet.
+  - The hazard exists at v0.27.0 by reading. Whether v0.29.0 makes it likelier (a longer first second of GPU work, say)
+    is not established: the paired timings above show no slowdown, and the counts are too few to tell the versions
+    apart. Two 200-run hunts, at `main` and at the pin, are under way.
+- **The smallest reproduction:** the editor bench with one editor on a slow GPU, `<Name>EditorBench --sandbox <dir>
+  --editors 1` (`Tools/editor-bench/`, README "Measuring a build"). It crashes after its first frame and its JSON, as
+  the window closes, in about 1 run in 25 on GitHub's Mac runners.
+- **What FunkGui could do** (for its owner to decide):
+  - never shut bgfx down while a frame is on the stack: `BgfxContext::release` notes that a frame is in flight and
+    defers the last window's shutdown until `FramePump::tick`'s `bgfx::frame()` returns; or
+  - not let the editor be torn down re-entrantly from inside a frame.
+
+  Either fixes a host's close and the bench alike. The plug-in cannot: the editor's deletion is the host's.
 
 ## What a later phase may use
 
