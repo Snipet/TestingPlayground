@@ -44,9 +44,21 @@ settled here, and where each workaround is so that it can be removed.
   (here, Release with LTO, as built; stripped in brackets): the effect's VST3 `.so` 96,127,880 -> 96,027,536 bytes
   (81,216,976 -> 81,109,840), its Standalone 96,580,360 -> 96,479,952, the GUI sandbox's helper 6,143,040 ->
   6,190,696 (5,389,992 -> 5,432,712), the effect's `.mcpb` 30,279,624 -> 30,311,268. A cold Release build: here 975
-  -> 958 s, on the tools session's machine 1,096 -> 1,284 s, one run each, so the build's time is unsettled. macOS and
-  Windows are not measured (the Measure workflow is not on `main` yet).
-- **Not done yet:** no validator has run at the new pin, and no DAW session has been run (the owner's to do).
+  -> 958 s, on the tools session's machine 1,096 -> 1,284 s, one run each, so the build's time is unsettled.
+- **GitHub's runners at the pin** (the Measure workflow, on `main` since 1caa50c):
+  - pluginval 1.0.4 (strictness 5, GUI tests on) passed both VST3s on Windows, Linux and macOS; `auval -strict`
+    passed both Audio Units; pluginval's AU rows did not run (the workflow's fault: the component was not installed
+    before pluginval looked for it; being fixed); no Objective-C class is shared by the two products' plug-in bundles.
+  - The effect's VST3 binary, `main` -> pin: 72,545,792 -> 72,941,568 bytes (Windows), 96,505,616 -> 96,756,656
+    (Linux, GitHub's Arch runner; this container's Ubuntu clang gave about 100 KB less instead), 66,082,832 ->
+    66,090,144 (macOS). The GUI sandbox's helper: 11,169,280 -> 12,241,408 (Windows), 6,196,384 -> 6,280,672
+    (Linux), 4,147,416 -> 4,219,608 (macOS).
+  - The editor's first frame, the later runs' median: Windows (WARP) 1,082 -> 989 ms, Linux (lavapipe) 210 -> 204 ms;
+    each later editor of eight 37 -> 37 ms (Windows) and 65 -> 67 ms (Linux); memory unchanged. macOS (Metal) not
+    comparable yet: 203 -> 344 ms, but the pin's runner was slower in the processor's own start too (49-67 -> 81-249
+    ms); a paired run on one machine is being added.
+- **Not done yet:** no DAW session has been run (the owner's to do); macOS's and Windows' probe pictures and the
+  GPU-drawn pixels are not compared yet (a comparison on GitHub's Mac and Windows runners is under way).
 
 - **This container's own workarounds** (none committed): the proxy refuses GitHub's archive URLs, so FMinus's pinned
   PFFFT (marton78/pffft at `aa16fd3d`) was put in FMinus's deps cache by a git clone of that commit, its marker
