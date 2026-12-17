@@ -178,8 +178,8 @@ To install, `cmake --workflow --preset linux-release-build`, then `scripts/packa
 - [The network and updates](#the-network-and-updates): what reaches the network and when, the offer, a new version.
 - [The headless renderer](#the-headless-renderer): render and measure from the command line.
 - [Build and run](#build-and-run): the whole build, [Windows](#windows), [Linux](#linux) and [Install](#install).
-- [Test](#test): the probes. [FMinus](#fminus): how the compiler comes in. [What is where](#what-is-where): the
-  source tree.
+- [Test](#test): the probes. [Measuring a build](#measuring-a-build): sizes, validators and the editor bench, before
+  and after a change. [FMinus](#fminus): how the compiler comes in. [What is where](#what-is-where): the source tree.
 - [A new plugin, or a new product](#a-new-plugin-or-a-new-product), [Update the DSP core](#update-the-dsp-core),
   [Theme, zoom, diagnostics](#theme-zoom-diagnostics).
 
@@ -2886,6 +2886,47 @@ which prints it and why and keeps it in the results, never left out; a row of wh
 `Tools/probes/common/Audio.h` has the signal helpers, and `Tools/probes/common/Rig.h` runs a program in an Engine as
 the processor does (the synth's notes at absolute samples).
 
+## Measuring a build
+
+Before and after a change that users would not see but could feel (a dependency's pin moved, FunkGui's above all),
+`.github/workflows/measure.yml` measures a ref the same way on all three platforms. Run it by hand (Actions, Measure,
+Run workflow; or `gh workflow run measure.yml -f ref=<branch, tag or commit>`, with `-f platforms=linux-x64` for one
+platform and `-f bench_runs=5` for more runs of the bench), once for each side, and compare the two runs' summaries.
+Each platform's job builds both products in Release from a cold compiler and reports, in its summary and in its
+artifact `measure-<platform>` (JSON and logs, 30 days):
+
+- the configure's and the build's wall time;
+- the sizes in bytes (`scripts/measure.py sizes`): each product's VST3 and AU, their binaries as built and stripped,
+  the Standalone, the Claude Desktop extension, the MCP server, the GUI sandbox's helper, the headless renderer and the
+  installer;
+- on macOS, the Objective-C classes each bundle defines, and any the two products' plug-in bundles share (none may: a
+  host loads both; the Standalones are two processes, listed only);
+- [pluginval](https://github.com/Tracktion/pluginval) (a pinned release, checked by its SHA-256, at strictness 5 with
+  its GUI tests on) on every VST3, and on macOS every AU, and `auval -strict` on both Audio Units;
+- the editor bench at 1 and at 8 editors.
+
+The tools are the workflow's own commit's: a ref from before them is measured with them put into its tree, so both
+sides are measured alike. The validators and the bench run in the probes' sandbox (no store of a user's, nothing
+fetched from the website). Linux's windows open on Xvfb with Mesa's software Vulkan, and Windows' runners have no GPU:
+their editors' times compare only with the same platform's. `build.yml` run by hand with `-f pictures=true` keeps every
+platform's probe pictures and results (`pictures-<platform>`) whatever the tests say, for comparing two runs' pictures.
+
+The editor bench is a developer's tool of its own (`Tools/editor-bench/`, outside `all`, never installed nor run by a
+test):
+
+```sh
+cmake --build --preset release --target effect-editor-bench     # or synth-editor-bench; any build folder
+build-release/TestingPlaygroundEditorBench --sandbox /tmp/bench --editors 8 > bench.json
+```
+
+It makes that many instances of the product's processor, each with the editor a host gets (FunkGui's on the GPU, or
+the CPU host in a build with `FP_WITH_GPU` off), opens them one after another in windows, lets each draw for a second
+(`--settle-ms`), and prints one JSON object: for each editor the time from its creation to its first frame shown, and
+the process's memory before, after the first editor and after the last (the resident size; macOS's physical
+footprint, Windows' private bytes). It runs only with `--sandbox`, a new or empty folder (or one it made before) that
+every store of the plugin uses instead of yours, with the website's requests off; on Linux it needs an X display with
+a window manager.
+
 ## FMinus
 
 [FMinus](https://github.com/Snipet/FMinus) (`~/audio/libraries/FMinus`) comes in through its public API,
@@ -3053,24 +3094,29 @@ Tools/probes/            tests that measure, each run for both products: fminus/
                          headless); installer/, the installer's, run once
 Tools/wheel-dump/        wheel-dump, a developer's tool (outside `all`, never installed): a connected G29's elements
                          and live values beside WheelMap.h's table ("A racing wheel")
+Tools/editor-bench/      <Name>EditorBench, a developer's tool (outside `all`, never installed): editors opened one
+                         after another, their time to the first frame and the memory, as JSON ("Measuring a build")
 scripts/                 plugin.py (the products' identities: info, add, rename, codesign, notarize), test.sh,
                          import-factory.py (factory projects from a projects folder and a name map, into a staging
                          folder of yours),
                          sync-dsp-core.sh, install.sh, package.sh (the installer .pkg; --installer: the installer
                          app's disk image), entitlements/ (the Standalones' hardened runtime, by kind),
-                         package-linux.sh (the Linux package, a .tar.gz) and linux-install.sh (its install.sh)
+                         package-linux.sh (the Linux package, a .tar.gz) and linux-install.sh (its install.sh),
+                         measure.py (measure.yml's sizes, bench tables and Objective-C classes)
 .github/workflows/       build.yml (each pull request built and tested on macOS, Windows and Linux, bgfx's shader
                          compiler and the compilers' objects kept in caches on all three (ccache on macOS and Linux,
                          sccache on Windows), saved from main; a pull request whose files are all under docs/ or
                          the root's .md files but CHANGELOG.md builds nothing, its checks passing at once (CHANGELOG.md
                          is compiled in, so a pull request that changes it builds; changed entries in docs/changelog/
                          are checked by scripts/changelog.py check even then); run by hand, `platforms` builds only
-                         the platforms named), release.yml (a v* tag's installers for macOS,
+                         the platforms named, and `pictures` keeps the probes' pictures whatever the tests say),
+                         measure.yml (a ref's Release build measured on all three: build time, sizes, pluginval,
+                         auval, the editor bench; "Measuring a build"), release.yml (a v* tag's installers for macOS,
                          Windows and Linux, as a draft release), publish-downloads.yml (a published release's files
                          to the website), runners.yml (what the hosted runners offer)
 cmake/                   Deps.cmake (the pins), Flags.cmake, Probes.cmake (the probes and lints), Product.h.in,
                          Installer.cmake (the installer, its payload, its probes) and InstallerPayload.cmake (the
-                         payload put in the app), the lints
+                         payload put in the app), EditorBench.cmake (the editor bench's targets), the lints
 ```
 
 ## A new plugin, or a new product
