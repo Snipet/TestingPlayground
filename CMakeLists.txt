@@ -659,25 +659,10 @@ namespace @FP_NAMESPACE@
   funkgui_configure_product(${PRODUCT_NAME} PRODUCT ${PRODUCT_NAME} OBJC_PREFIX ${PRODUCT_OBJC_PREFIX}
                             ENV_PREFIX ${PRODUCT_ENV_PREFIX} PREFS_FOLDER ${PRODUCT_NAME})
   funkgui_compile_shaders(${PRODUCT_NAME})
-  funkgui_add_font(${PRODUCT_NAME})                       # the font's and bgfx's licences into each bundle
-  if(NOT FP_WITH_GPU)
-    # Without FunkGui's GPU layer funkgui_add_font copies nothing; the bundled face's licence (OFL) still goes beside
-    # each binary that embeds the face: the VST3's Contents/Resources/licences, the Standalone's licences/.
-    get_property(_fp_fg_root GLOBAL PROPERTY FUNKGUI_SOURCE_DIR)
-    foreach(_fmt VST3 Standalone)
-      if(TARGET ${PRODUCT_NAME}_${_fmt})
-        if(_fmt STREQUAL "VST3")
-          set(_fp_lic_dir "$<TARGET_FILE_DIR:${PRODUCT_NAME}_${_fmt}>/../Resources/licences")
-        else()
-          set(_fp_lic_dir "$<TARGET_FILE_DIR:${PRODUCT_NAME}_${_fmt}>/licences")
-        endif()
-        add_custom_command(TARGET ${PRODUCT_NAME}_${_fmt} PRE_LINK
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${_fp_lic_dir}"
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_fp_fg_root}/fonts/JetBrainsMono-LICENSE.txt" "${_fp_lic_dir}"
-            VERBATIM)
-      endif()
-    endforeach()
-  endif()
+  # The bundled face's licence (OFL, the VST3's Contents/Resources, the Standalone's licences/) and FunkGui's other
+  # licences (bgfx's, bx's, bimg's and bgfx.cmake's with the GPU layer; stb's and nanosvg's, which FunkGui::core holds
+  # since v0.29.0, always) into each bundle, with or without the GPU layer (FunkGui v0.29.0's funkgui_add_font).
+  funkgui_add_font(${PRODUCT_NAME})
 
   # XZ Embedded's licence (0BSD, Source/xz/embedded/COPYING) beside the others in each bundle, as
   # xz-embedded-COPYING.txt: the VST3's and the AU's Resources/licences, the Standalone's licences/ (macOS: its
@@ -950,7 +935,8 @@ namespace @FP_NAMESPACE@
 }
 ]=])
   # The licences of what the sandbox's helper holds, as each bundle carries them (funkgui_add_font): bgfx's, bx's,
-  # bimg's and bgfx.cmake's (FunkGui's GPU) and the bundled font's (OFL), in licences/ of the extension.
+  # bimg's and bgfx.cmake's (FunkGui's GPU), stb's and nanosvg's (FunkGui::core's, since v0.29.0) and the bundled
+  # font's (OFL), in licences/ of the extension.
   get_property(_fp_funkgui_root GLOBAL PROPERTY FUNKGUI_SOURCE_DIR)
   get_property(_fp_licence_files GLOBAL PROPERTY FUNKGUI_LICENCE_FILES)
   set(_fp_licence_files "${_fp_funkgui_root}/fonts/JetBrainsMono-LICENSE.txt" ${_fp_licence_files})
