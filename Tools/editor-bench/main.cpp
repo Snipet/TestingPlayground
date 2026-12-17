@@ -328,7 +328,7 @@ namespace
             in->shownAt = nowMs() - in->begun;
             instances_.push_back(std::move(in));
             phase_ = Phase::opening;
-            startTimer(1);
+            startTimer(1);                               // the first frame looked for every millisecond
         }
 
         void timerCallback() override
@@ -346,6 +346,7 @@ namespace
                     std::fprintf(stderr, "editor-bench: instance %d: first frame after %.1f ms\n", in.index,
                                  in.firstFrameMs);
                     phase_ = Phase::settling;
+                    startTimer(50);                      // a light look while it settles: the first frame is timed
                 }
                 else if (now - in.begun > gOptions.timeoutMs)
                 {
