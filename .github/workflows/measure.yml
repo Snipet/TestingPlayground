@@ -24,6 +24,15 @@
 #   6. the editor bench (Tools/editor-bench/main.cpp) at 1 and at 8 editors, `bench_runs` times each, its JSON and exit
 #      code kept; a run that exits with an error (a crash after its JSON too) counts as failed, its numbers left out.
 #
+# Paired mode (`baseline_ref`; a pull request's base on a pull request): GitHub's runners differ from one job to the
+# next more than a dependency's pin may change the figures, so the baseline is built on the same runner too (a tree of
+# its own, .measure-base/, before the measured one, timed alike, the same tools grafted in, shaderc got the same way on
+# both sides: the cached one only when the cache holds both pins), its sizes beside the measured ref's with the
+# differences (the binaries are the comparable figures), and the bench runs the two in turn (A, B, A, B, ...,
+# `bench_runs` pairs a product and count), its table the paired differences with the processor's and
+# createEditorIfNeeded()'s times as the control. The validators and the Objective-C check run on the measured ref alone:
+# the baseline is a reference, not under test. Without a baseline the job is as described above.
+#
 # The validators and the bench run in the probes' sandbox (cmake/Probes.cmake): <PREFIX>PREFS_DIR a folder of the run's,
 # <PREFIX>FACTORY, UPDATES and WHATSNEW off, <PREFIX>MCP_DIR in it, so nothing reaches the website and no store is a
 # user's. On Linux every window opens on Xvfb with openbox and Mesa's software Vulkan (lavapipe), whose timings compare
@@ -54,9 +63,13 @@ on:
         type: string
         default: all
       bench_runs:
-        description: "How many times the editor bench runs at each count of editors (1 to 10)"
+        description: "How many times the editor bench runs at each count of editors (1 to 10); paired, how many pairs"
         type: string
         default: "3"
+      baseline_ref:
+        description: "Optional: a branch, tag or commit to build on the same runner and compare with (paired mode)"
+        type: string
+        default: ""
   pull_request:
     paths:
       - .github/workflows/measure.yml
@@ -68,7 +81,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: measure-${{ github.ref }}-${{ inputs.ref || 'pr' }}
+  group: measure-${{ github.ref }}-${{ inputs.ref || 'pr' }}-${{ inputs.baseline_ref || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -138,6 +151,9 @@ jobs:
     defaults:
       run:
         shell: bash
+    env:
+      # paired mode: the baseline, built and benched on this same runner; a pull request's base is its baseline
+      BASELINE: ${{ inputs.baseline_ref || github.event.pull_request.base.sha || '' }}
     steps:
       - name: Packages (Arch Linux)
         if: runner.os == 'Linux'
@@ -186,6 +202,14 @@ jobs:
             scripts/measure.py
           sparse-checkout-cone-mode: false
 
+      # paired mode: the baseline, apart (a tree of its own, built in its own build folder)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.BASELINE != ''
+        with:
+          ref: ${{ env.BASELINE }}
+          path: .measure-base
+          persist-credentials: false
+
       # the run's folders (outside the checkout: the env context gives the container's own path on Linux), the commits,
       # the pins, and the tools put into the measured tree
       - name: The run's folders, and the same tools on both sides
@@ -199,11 +223,14 @@ jobs:
           out="$work/measure"
           deps="$work/fp-deps"
           mkdir -p "$out/pluginval" "$out/bench" "$deps/tools" "$work/sandbox"
+          if [ -n "$BASELINE" ]; then mkdir -p "$out/bench-base" "$work/fp-deps-base/tools"; fi
           {
             echo "PY=$py"
             echo "WORK=$work"
             echo "OUT=$out"
             echo "FP_CI_DEPS=$deps"
+            echo "FP_CI_DEPS_BASE=$work/fp-deps-base"
+            echo "BASE_TREE=$GITHUB_WORKSPACE/.measure-base"
             echo "BUILD=build-${{ matrix.preset }}"
             echo "TOOLS=$GITHUB_WORKSPACE/.measure-tools"
           } >> "$GITHUB_ENV"
@@ -216,19 +243,22 @@ jobs:
           tools=$(git -C .measure-tools rev-parse HEAD)
           grafted=no
           if [ "$measured" != "$tools" ]; then
-            rm -rf Tools/editor-bench
-            mkdir -p Tools
-            cp -R .measure-tools/Tools/editor-bench Tools/editor-bench
-            cp .measure-tools/cmake/EditorBench.cmake cmake/EditorBench.cmake
-            if ! grep -q '^include(EditorBench)' CMakeLists.txt; then
-              { echo; printf '%s\n' 'include(EditorBench)' 'foreach(_k IN LISTS _fp_products)' \
-                  '  fp_add_editor_bench(${_k})' 'endforeach()'; } >> CMakeLists.txt
-              grafted=yes
-            elif ! git diff --quiet -- Tools/editor-bench cmake/EditorBench.cmake; then
-              grafted="its files only"
-            fi
+            grafted=$("$py" .measure-tools/scripts/measure.py graft --tree . --tools .measure-tools | tr -d '\r')
           fi
           echo "measured $REF at $measured with the tools of $tools (grafted: $grafted)"
+          base_row=""
+          if [ -n "$BASELINE" ]; then
+            base=$(git -C .measure-base rev-parse HEAD)
+            base_grafted=$("$py" .measure-tools/scripts/measure.py graft --tree .measure-base --tools .measure-tools \
+              | tr -d '\r')
+            base_funkgui=$(sed -nE 's/^set\(FP_FUNKGUI_TAG +([^ )]+)\).*/\1/p' .measure-base/cmake/Deps.cmake)
+            echo "baseline $BASELINE at $base (grafted: $base_grafted)"
+            echo "base_bgfx_tag=$(sed -nE 's/^set\(FP_BGFX_TAG +([^ )]+)\).*/\1/p' .measure-base/cmake/Deps.cmake)" \
+              >> "$GITHUB_OUTPUT"
+            echo "base_bgfx_sha=$(sed -nE 's/^set\(FP_BGFX_SHA +([0-9a-f]+)\).*/\1/p' .measure-base/cmake/Deps.cmake)" \
+              >> "$GITHUB_OUTPUT"
+            base_row="| Baseline (paired mode, the same runner) | \`$BASELINE\` at \`$base\`, FunkGui $base_funkgui; the bench grafted: $base_grafted |"
+          fi
           {
             echo "## Measure: ${{ matrix.platform }}"
             echo
@@ -237,11 +267,15 @@ jobs:
             echo "| Ref measured | \`$REF\` at \`$measured\` |"
             echo "| Tools (this workflow's commit) | \`$tools\`; the bench grafted into the tree: $grafted |"
             echo "| FunkGui pin | $funkgui |"
+            if [ -n "$base_row" ]; then echo "$base_row"; fi
             echo "| pluginval | $PLUGINVAL_VERSION, strictness $PLUGINVAL_STRICTNESS, GUI tests on, stopped after $((PLUGINVAL_TIMEOUT_MS / 1000)) s of silence |"
             echo
           } >> "$GITHUB_STEP_SUMMARY"
           "$py" .measure-tools/scripts/measure.py products | tr -d '\r' > "$out/products.tsv"
           cat "$out/products.tsv"
+          if [ -n "$BASELINE" ]; then
+            (cd .measure-base && "$py" ../.measure-tools/scripts/measure.py products) | tr -d '\r' > "$out/products-base.tsv"
+          fi
 
       - name: Restore the shader compiler (build.yml's cache)
         id: shaderc
@@ -249,6 +283,34 @@ jobs:
         with:
           path: ${{ env.FP_CI_DEPS }}/tools/shaderc-${{ steps.setup.outputs.bgfx_tag }}
           key: shaderc-${{ matrix.platform }}-${{ steps.setup.outputs.bgfx_sha }}
+
+      - name: Restore the shader compiler for the baseline (build.yml's cache)
+        id: shaderc_base
+        if: env.BASELINE != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.FP_CI_DEPS_BASE }}/tools/shaderc-${{ steps.setup.outputs.base_bgfx_tag }}
+          key: shaderc-${{ matrix.platform }}-${{ steps.setup.outputs.base_bgfx_sha }}
+
+      # the build's time and its bundles' sizes depend on whether shaderc is built (cmake/Deps.cmake): paired, both
+      # sides get it the same way, the cached one only when the cache holds each side's pin, else both build it
+      - name: The shader compiler, the same way on both sides
+        id: shaderc_way
+        env:
+          HIT: ${{ steps.shaderc.outputs.cache-hit }}
+          BASE_HIT: ${{ steps.shaderc_base.outputs.cache-hit }}
+        run: |
+          way=built; if [ "$HIT" = true ]; then way=prebuilt; fi
+          if [ -n "$BASELINE" ] && [ "$HIT" != "$BASE_HIT" ]; then
+            echo "the cache holds shaderc for one side alone: both build it"
+            rm -rf "$FP_CI_DEPS/tools" "$FP_CI_DEPS_BASE/tools"
+            mkdir -p "$FP_CI_DEPS/tools" "$FP_CI_DEPS_BASE/tools"
+            way=built
+          fi
+          words="built from bgfx.cmake"; if [ "$way" = prebuilt ]; then words="prebuilt (build.yml's cache)"; fi
+          if [ -n "$BASELINE" ]; then words="$words, on both sides"; fi
+          echo "way=$words" >> "$GITHUB_OUTPUT"
+          echo "shader compiler: $words"
 
       - name: FMinus's LLVM, Bison and Flex (prebuilt)
         run: |
@@ -267,27 +329,50 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then dir=$(cygpath -m "$dir"); fi
           echo "FP_FMINUS_DEPS_DIR=$dir" >> "$GITHUB_ENV"
 
+      # paired mode: the baseline's configure and build first, timed alike, in its own tree and build folder
+      - name: Release build, the baseline
+        id: build_base
+        if: env.BASELINE != ''
+        continue-on-error: true
+        env:
+          SHADERC_WAY: ${{ steps.shaderc_way.outputs.way }}
+        working-directory: .measure-base
+        run: |
+          t0=$(date +%s)
+          cmake --preset ${{ matrix.preset }} -DFP_FMINUS_DEPS_DIR="$FP_FMINUS_DEPS_DIR" -DFP_DEPS_DIR="$FP_CI_DEPS_BASE"
+          t1=$(date +%s)
+          cmake --build --preset ${{ matrix.preset }} --parallel ${{ matrix.jobs }}
+          t2=$(date +%s)
+          printf '{"platform": "%s", "preset": "%s", "jobs": %s, "configure_s": %d, "build_s": %d, "shaderc": "%s"}\n' \
+            "${{ matrix.platform }}" "${{ matrix.preset }}" "${{ matrix.jobs }}" $((t1 - t0)) $((t2 - t1)) "$SHADERC_WAY" \
+            | tee "$OUT/build-time-base.json"
+
       # the configure and the build, each timed (wall clock, seconds)
       - name: Release build
         id: build
         env:
-          SHADERC_HIT: ${{ steps.shaderc.outputs.cache-hit }}
+          SHADERC_WAY: ${{ steps.shaderc_way.outputs.way }}
         run: |
           t0=$(date +%s)
           cmake --preset ${{ matrix.preset }} -DFP_FMINUS_DEPS_DIR="$FP_FMINUS_DEPS_DIR" -DFP_DEPS_DIR="$FP_CI_DEPS"
           t1=$(date +%s)
           cmake --build --preset ${{ matrix.preset }} --parallel ${{ matrix.jobs }}
           t2=$(date +%s)
-          shaderc=built; if [ "$SHADERC_HIT" = true ]; then shaderc="prebuilt (build.yml's cache)"; fi
+          shaderc="$SHADERC_WAY"
           printf '{"platform": "%s", "preset": "%s", "jobs": %s, "configure_s": %d, "build_s": %d, "shaderc": "%s"}\n' \
             "${{ matrix.platform }}" "${{ matrix.preset }}" "${{ matrix.jobs }}" $((t1 - t0)) $((t2 - t1)) "$shaderc" \
             | tee "$OUT/build-time.json"
           {
             echo "### Release build"
             echo
-            echo "| Configure | Build | Jobs | Shader compiler |"
-            echo "| ---: | ---: | ---: | --- |"
-            echo "| $((t1 - t0)) s | $((t2 - t1)) s | ${{ matrix.jobs }} | $shaderc |"
+            echo "| Ref | Configure | Build | Jobs | Shader compiler |"
+            echo "| --- | ---: | ---: | ---: | --- |"
+            if [ -f "$OUT/build-time-base.json" ]; then
+              "$PY" -c 'import json, sys; t = json.load(open(sys.argv[1])); print("| baseline | %d s | %d s | %d | %s |" % (t["configure_s"], t["build_s"], t["jobs"], t["shaderc"]))' "$OUT/build-time-base.json"
+            elif [ -n "$BASELINE" ]; then
+              echo "| baseline | **failed** | | | |"
+            fi
+            echo "| measured | $((t1 - t0)) s | $((t2 - t1)) s | ${{ matrix.jobs }} | $shaderc |"
             echo
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -295,9 +380,20 @@ jobs:
         id: sizes
         if: steps.build.outcome == 'success'
         continue-on-error: true
+        env:
+          BASE_BUILT: ${{ steps.build_base.outcome }}
+          SHADERC_WAY: ${{ steps.shaderc_way.outputs.way }}
         run: |
           "$PY" "$TOOLS/scripts/measure.py" sizes --build "$BUILD" --platform "${{ matrix.platform }}" \
             --json "$OUT/sizes.json" --md "$GITHUB_STEP_SUMMARY"
+          if [ -n "$BASELINE" ] && [ "$BASE_BUILT" = success ]; then
+            # measure.py reads products/ from its working folder: the baseline's own
+            (cd "$BASE_TREE" && "$PY" "$TOOLS/scripts/measure.py" sizes --build "$BUILD" \
+              --platform "${{ matrix.platform }}" --json "$OUT/sizes-base.json" > /dev/null)
+            "$PY" "$TOOLS/scripts/measure.py" sizes-diff --a "$OUT/sizes-base.json" --b "$OUT/sizes.json" \
+              --a-name "$BASELINE" --b-name "${{ inputs.ref || github.ref }}" \
+              --shaderc "The shader compiler: $SHADERC_WAY." --json "$OUT/sizes-paired.json" --md "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Objective-C classes (macOS)
         id: objc
@@ -450,9 +546,17 @@ jobs:
         id: bench_build
         if: steps.build.outcome == 'success'
         continue-on-error: true
+        env:
+          BASE_BUILT: ${{ steps.build_base.outcome }}
         run: |
           targets=$(cut -f1 "$OUT/products.tsv" | sed 's/$/-editor-bench/' | tr '\n' ' ')
           cmake --build --preset ${{ matrix.preset }} --parallel ${{ matrix.jobs }} --target $targets
+          if [ -n "$BASELINE" ] && [ "$BASE_BUILT" = success ]; then
+            base_targets=$(cut -f1 "$OUT/products-base.tsv" | sed 's/$/-editor-bench/' | tr '\n' ' ')
+            (cd "$BASE_TREE" && cmake --build --preset ${{ matrix.preset }} --parallel ${{ matrix.jobs }} \
+              --target $base_targets)
+            echo "built=yes" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Editor bench, at 1 and at 8
         id: bench
@@ -460,6 +564,7 @@ jobs:
         continue-on-error: true
         env:
           RUNS: ${{ needs.plan.outputs.runs }}
+          BASE_BENCH: ${{ steps.bench_build.outputs.built }}
         run: |
           # Linux: a headless desktop for the windows (Xvfb and openbox), stopped when the step ends
           if [ "$RUNNER_OS" = Linux ]; then
@@ -471,22 +576,43 @@ jobs:
             sleep 1
           fi
           failed=0
+          # one run: its JSON, its log and its exit beside them (a run that wrote its numbers and then crashed is no
+          # good run); $1 the side's folder under $OUT and the sandbox's prefix, $2 the bench
+          one() {
+            local side=$1 exe=$2 stem="bench-$key-n$n-r$r" rc=0
+            "$exe" --sandbox "$WORK/sandbox/$side-$key-n$n-r$r" --editors "$n" < /dev/null \
+              > "$OUT/$side/$stem.json" 2> "$OUT/$side/$stem.log" || rc=$?
+            echo "$rc" > "$OUT/$side/$stem.exit"
+            echo "$side: $name, $n editors, run $r: exit $rc"
+            tail -n 3 "$OUT/$side/$stem.log"
+            if [ "$rc" != 0 ]; then failed=1; fi
+          }
+          # paired mode: the baseline's run and the measured one in turn (A, B, A, B, ...), so each pair shares the
+          # runner's state of its moment
+          paired=no; if [ -n "$BASELINE" ] && [ "$BASE_BENCH" = yes ]; then paired=yes; fi
           while IFS=$'\t' read -r key name kind autype code mfr prefix; do
             exe="$BUILD/${name}EditorBench"; if [ "$RUNNER_OS" = Windows ]; then exe="$exe.exe"; fi
+            base_exe=""
+            if [ "$paired" = yes ]; then
+              base_name=$(awk -F'\t' -v k="$key" '$1 == k { print $2 }' "$OUT/products-base.tsv")
+              if [ -n "$base_name" ]; then
+                base_exe="$BASE_TREE/$BUILD/${base_name}EditorBench"
+                if [ "$RUNNER_OS" = Windows ]; then base_exe="$base_exe.exe"; fi
+              else
+                echo "the baseline has no product $key: measured alone"
+              fi
+            fi
             for n in 1 8; do
               for r in $(seq "$RUNS"); do
-                sb="$WORK/sandbox/bench-$key-n$n-r$r"
-                json="$OUT/bench/bench-$key-n$n-r$r.json"
-                rc=0
-                "$exe" --sandbox "$sb" --editors "$n" < /dev/null > "$json" 2> "$OUT/bench/bench-$key-n$n-r$r.log" || rc=$?
-                # its exit kept beside its JSON: a run that wrote its numbers and then crashed is no good run
-                echo "$rc" > "$OUT/bench/bench-$key-n$n-r$r.exit"
-                echo "$name, $n editors, run $r: exit $rc"
-                tail -n 3 "$OUT/bench/bench-$key-n$n-r$r.log"
-                if [ "$rc" != 0 ]; then failed=1; fi
+                if [ -n "$base_exe" ]; then one bench-base "$base_exe"; fi
+                one bench "$exe"
               done
             done
           done < "$OUT/products.tsv"
+          if [ "$paired" = yes ]; then
+            "$PY" "$TOOLS/scripts/measure.py" pair --a "$OUT/bench-base" --b "$OUT/bench" --a-name "$BASELINE" \
+              --b-name "${{ inputs.ref || github.ref }}" --json "$OUT/bench-paired.json" --md "$GITHUB_STEP_SUMMARY"
+          fi
           "$PY" "$TOOLS/scripts/measure.py" bench --dir "$OUT/bench" --md "$GITHUB_STEP_SUMMARY"
           exit $failed
 
@@ -503,6 +629,7 @@ jobs:
       - name: Verdicts
         if: always()
         env:
+          BUILD_BASE: ${{ steps.build_base.outcome }}
           BUILD_OUTCOME: ${{ steps.build.outcome }}
           SIZES: ${{ steps.sizes.outcome }}
           OBJC: ${{ steps.objc.outcome }}
@@ -528,6 +655,7 @@ jobs:
             echo
             echo "| Step | Outcome |"
             echo "| --- | --- |"
+            if [ -n "$BASELINE" ]; then row "Release build, the baseline (paired mode)" "$BUILD_BASE"; fi
             row "Release build" "$BUILD_OUTCOME"
             row "Sizes" "$SIZES"
             if [ "$RUNNER_OS" = macOS ]; then row "Objective-C classes apart (plug-in bundles)" "$OBJC"; fi
@@ -537,7 +665,7 @@ jobs:
             row "Editor bench built" "$BENCH_BUILD"
             row "Editor bench" "$BENCH"
           } >> "$GITHUB_STEP_SUMMARY"
-          for o in "$BUILD_OUTCOME" "$SIZES" "$OBJC" "$PLUGINVAL_GET" "$PLUGINVAL" "$AU_INSTALL" "$AUVAL" "$BENCH_BUILD" "$BENCH"; do
+          for o in "$BUILD_BASE" "$BUILD_OUTCOME" "$SIZES" "$OBJC" "$PLUGINVAL_GET" "$PLUGINVAL" "$AU_INSTALL" "$AUVAL" "$BENCH_BUILD" "$BENCH"; do
             if [ "$o" = failure ]; then bad=1; fi
           done
           exit $bad

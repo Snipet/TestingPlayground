@@ -2904,6 +2904,12 @@ artifact `measure-<platform>` (JSON and logs, 30 days):
 - the editor bench at 1 and at 8 editors (a run that exits with an error, even after it wrote its numbers, counts as
   failed and is left out of them).
 
+Two runs land on two of GitHub's machines, which differ more than a pin may change the figures: to compare, give
+`-f baseline_ref=<the other side>` (a pull request that changes the tools does so with its base), and the same runner
+builds both refs alike (shaderc got the same way on both) and runs the bench on the two in turn, its summary giving
+both sides' sizes and the bench's paired differences, with the processor's and `createEditorIfNeeded()`'s times as
+the control (the validators check the measured ref alone).
+
 The tools are the workflow's own commit's: a ref from before them is measured with them put into its tree, so both
 sides are measured alike. The validators and the bench run in the probes' sandbox (no store of a user's, nothing
 fetched from the website). Linux's windows open on Xvfb with Mesa's software Vulkan, and Windows' runners have no GPU:

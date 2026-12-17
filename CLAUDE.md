@@ -412,8 +412,8 @@ place (its `products/<key>.cmake`, and its names in the docs).
   folder, extension, icons and `product.env`, and `install.sh`, which is `scripts/linux-install.sh`; README, "Linux").
   An agent may make it and run its `install.sh` only with `HOME` (and `XDG_DATA_HOME`) pointing at a folder of its own,
   never the user's home: `plugin.linux` INSTALL runs it so.
-- **Measuring a build** (`.github/workflows/measure.yml`, by hand: `ref`, `platforms`, `bench_runs`; and on a pull
-  request that changes its tools): on each platform the Release build of both products from a cold compiler, timed;
+- **Measuring a build** (`.github/workflows/measure.yml`, by hand: `ref`, `platforms`, `bench_runs`, `baseline_ref`;
+  and on a pull request that changes its tools, paired with its base): on each platform the Release build of both products from a cold compiler, timed;
   the sizes (`scripts/measure.py sizes`: the bundles, their binaries as built and stripped, the Standalone, the .mcpb,
   the server, the sandbox's helper, the renderer, the installer); on macOS the Objective-C classes each bundle defines
   (`measure.py objc`: a class two products' VST3s or AUs share fails; the Standalones', two processes, are only
@@ -422,7 +422,10 @@ place (its `products/<key>.cmake`, and its names in the docs).
   `~/Library/Audio/Plug-Ins/Components` alone); the editor bench at 1 and 8; every verdict a summary row, one
   failure hiding no other measurement, the results the artifact `measure-<platform>`. The validators and the bench run
   in the probes' sandbox. The tools are the workflow's commit's, grafted into the measured tree when it differs, so two
-  refs are measured alike. Read only: no secret, no `release` environment, nothing signed or attached to a release.
+  refs are measured alike. Paired mode (`baseline_ref`): the baseline built on the same runner in `.measure-base/`
+  (shaderc got the same way on both sides), its sizes beside the measured ref's (`measure.py sizes-diff`: the binaries
+  the comparable figures) and the bench run A, B, A, B (`measure.py pair`: paired differences, the processor's and
+  `createEditorIfNeeded()`'s times the control); the validators on the measured ref alone. Read only: no secret, no `release` environment, nothing signed or attached to a release.
   `build.yml` by hand with `pictures` keeps every platform's `probe-out/` and `probe-results/` whatever the tests say.
 - The presets build at `-j6` (the machine is shared). No network: JUCE, bgfx and shaderc come from `~/audio/.deps`
   (read-only, never write there) and FunkGui is cloned from `~/audio/libraries/FunkGui` at the pinned commit. FMinus is
