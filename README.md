@@ -2900,7 +2900,9 @@ artifact `measure-<platform>` (JSON and logs, 30 days):
   host loads both; the Standalones are two processes, listed only);
 - [pluginval](https://github.com/Tracktion/pluginval) (a pinned release, checked by its SHA-256, at strictness 5 with
   its GUI tests on) on every VST3, and on macOS every AU, and `auval -strict` on both Audio Units (the Audio Units
-  copied into the runner's own Components folder and registered first: pluginval and auval find one only so);
+  copied into the runner's own Components folder and registered first: pluginval and auval find one only so;
+  `-f pluginval_runs=<count>` validates each that many times, each run with its own random seed, printed; on macOS a
+  validator's failed run keeps every crash report written meanwhile, whichever process it names, its frames shown);
 - the editor bench at 1 and at 8 editors (a run that exits with an error, even after it wrote its numbers, counts as
   failed and is left out of them; on macOS its crash report is kept and its crashed thread's frames shown), and on
   macOS with `-f crash_hunt=<count>` each product's bench at 1 editor that many times under `lldb`, every crash's

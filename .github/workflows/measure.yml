@@ -18,9 +18,11 @@
 #      AU (as registered from the runner's Components folder, item 5: pluginval finds an AU only through macOS), at strictness 5 (its default, which its help calls the minimum recommended for compatibility; higher levels
 #      add fuzzing) with its GUI tests on (the editor is what a FunkGui move changes), stopped when no test has said
 #      anything for 5 minutes (its --timeout-ms: the plug-ins compile their program at run time, and pluginval makes
-#      many instances), its log kept;
+#      many instances), `pluginval_runs` times each (each run its own random seed, printed, and its own log), on macOS
+#      every crash report a failed run left kept (whichever process it names) and its crashed thread's frames shown;
 #   5. macOS: auval -strict on both Audio Units, their type, subtype and manufacturer from products/<key>.cmake, the
-#      components copied into this runner's ~/Library/Audio/Plug-Ins/Components (a throwaway machine) and nowhere else;
+#      components copied into this runner's ~/Library/Audio/Plug-Ins/Components (a throwaway machine) and nowhere else,
+#      a failed run's crash reports kept as pluginval's are;
 #   6. the editor bench (Tools/editor-bench/main.cpp) at 1 and at 8 editors, `bench_runs` times each, its JSON and exit
 #      code kept; a run that exits with an error (a crash after its JSON too) counts as failed, its numbers left out.
 #
@@ -74,6 +76,10 @@ on:
         description: "macOS: run each product's bench at 1 editor this many times under lldb (0: off; 0 to 200)"
         type: string
         default: "0"
+      pluginval_runs:
+        description: "How many times pluginval validates each plug-in and format, each run its own seed (1 to 50)"
+        type: string
+        default: "1"
   pull_request:
     paths:
       - .github/workflows/measure.yml
@@ -107,6 +113,7 @@ jobs:
       matrix: ${{ steps.platforms.outputs.matrix }}
       runs: ${{ steps.platforms.outputs.runs }}
       hunt: ${{ steps.platforms.outputs.hunt }}
+      pv_runs: ${{ steps.platforms.outputs.pv_runs }}
     steps:
       # jobs: the build's at once
       - id: platforms
@@ -115,6 +122,7 @@ jobs:
           ONLY: ${{ inputs.platforms || 'all' }}
           RUNS: ${{ inputs.bench_runs || '3' }}
           HUNT: ${{ inputs.crash_hunt || '0' }}
+          PV_RUNS: ${{ inputs.pluginval_runs || '1' }}
           ALL: >-
             [
               {"platform": "macos-arm64", "os": "macos-latest", "preset": "release", "jobs": 3},
@@ -146,6 +154,11 @@ jobs:
             exit 1
           fi
           echo "hunt=$HUNT" >> "$GITHUB_OUTPUT"
+          if ! [[ "$PV_RUNS" =~ ^([1-9]|[1-4][0-9]|50)$ ]]; then
+            echo "::error::pluginval_runs is '$PV_RUNS': a whole number from 1 to 50"
+            exit 1
+          fi
+          echo "pv_runs=$PV_RUNS" >> "$GITHUB_OUTPUT"
 
   measure:
     name: ${{ matrix.platform }}
@@ -466,6 +479,7 @@ jobs:
         continue-on-error: true
         env:
           AU_INSTALL: ${{ steps.au_install.outcome }}
+          PV_RUNS: ${{ needs.plan.outputs.pv_runs }}
         run: |
           # Linux: a headless desktop for the windows (Xvfb and openbox), stopped when the step ends
           if [ "$RUNNER_OS" = Linux ]; then
@@ -476,6 +490,12 @@ jobs:
             trap 'kill "$wm" "$xvfb" 2> /dev/null || true' EXIT
             sleep 1
           fi
+          # each plug-in and format validated PV_RUNS times, each run its own log and output folder (pluginval
+          # draws a new random seed a run, printed from its log); macOS: a run that exits with an error has every
+          # crash report written after its start kept (whichever process it names: pluginval validates in a child
+          # pluginval process of its own) and its crashed thread's frames put in the summary
+          mkdir -p "$OUT/crash"
+          crashes="$OUT/crash/pluginval.md"; : > "$crashes"
           rows=""; failed=0
           while IFS=$'\t' read -r key name kind autype code mfr prefix; do
             formats="VST3"; if [ "$RUNNER_OS" = macOS ]; then formats="VST3 AU"; fi
@@ -487,36 +507,58 @@ jobs:
                 plugin="$HOME/Library/Audio/Plug-Ins/Components/$name.component"
                 if [ "$AU_INSTALL" != success ]; then
                   echo "$name AU: not run (the Audio Units were not registered: $AU_INSTALL)"
-                  rows="$rows| $name | $fmt | not run (not registered) |  |  |"$'\n'; failed=1
+                  rows="$rows| $name | $fmt | not run (not registered) |  |  |  |"$'\n'; failed=1
                   continue
                 fi
               fi
-              sb="$WORK/sandbox/pluginval-$key-$fmt"
-              log="$OUT/pluginval/$key-$fmt.log"
               if [ "$RUNNER_OS" = Windows ]; then plugin=$(cygpath -m "$plugin"); fi
-              mkdir -p "$sb" "$OUT/pluginval/$key-$fmt"
-              t0=$(date +%s)
-              rc=0
-              env "${prefix}PREFS_DIR=$sb" "${prefix}FACTORY=off" "${prefix}UPDATES=off" "${prefix}WHATSNEW=off" \
-                  "${prefix}MCP_DIR=$sb/mcp" \
-                "$PLUGINVAL" --strictness-level "$PLUGINVAL_STRICTNESS" --timeout-ms "$PLUGINVAL_TIMEOUT_MS" --verbose \
-                  --output-dir "$OUT/pluginval/$key-$fmt" --validate "$plugin" < /dev/null > "$log" 2>&1 || rc=$?
-              t1=$(date +%s)
-              if [ "$rc" = 0 ]; then verdict=passed; else verdict="**failed** (exit $rc)"; failed=1; fi
-              # the failing tests' lines, for the summary (the log has everything)
-              why=$(grep -E '^!!! |FAILED|\*\*\* FAILED' "$log" | head -n 5 | sed 's/|/\\|/g' | tr '\n' ' ' || true)
-              echo "$name $fmt: $verdict in $((t1 - t0)) s"
-              tail -n 30 "$log"
-              rows="$rows| $name | $fmt | $verdict | $((t1 - t0)) s | $why |"$'\n'
+              bad=0; why=""; secs=0
+              for r in $(seq "$PV_RUNS"); do
+                stem="$key-$fmt-r$r"
+                sb="$WORK/sandbox/pluginval-$stem"
+                log="$OUT/pluginval/$stem.log"
+                mkdir -p "$sb" "$OUT/pluginval/$stem"
+                if [ "$RUNNER_OS" = macOS ]; then touch "$WORK/crash-mark"; sleep 1; fi
+                t0=$(date +%s)
+                rc=0
+                env "${prefix}PREFS_DIR=$sb" "${prefix}FACTORY=off" "${prefix}UPDATES=off" "${prefix}WHATSNEW=off" \
+                    "${prefix}MCP_DIR=$sb/mcp" \
+                  "$PLUGINVAL" --strictness-level "$PLUGINVAL_STRICTNESS" --timeout-ms "$PLUGINVAL_TIMEOUT_MS" \
+                    --verbose --output-dir "$OUT/pluginval/$stem" --validate "$plugin" < /dev/null > "$log" 2>&1 || rc=$?
+                t1=$(date +%s); secs=$((secs + t1 - t0))
+                seed=$(grep -m 1 -oE 'Random seed: *0x[0-9a-fA-F]+' "$log" | sed 's/.*: *//' || true)
+                if [ "$rc" = 0 ]; then
+                  echo "$name $fmt, run $r (seed ${seed:-?}): passed in $((t1 - t0)) s"
+                  continue
+                fi
+                bad=$((bad + 1)); failed=1
+                echo "$name $fmt, run $r (seed ${seed:-?}): **failed** (exit $rc) in $((t1 - t0)) s"
+                tail -n 30 "$log"
+                # the first failing run's lines, for the summary (each log has everything)
+                if [ -z "$why" ]; then
+                  why="run $r, seed ${seed:-?}, exit $rc: "$(grep -E '^!!! |FAILED|received .*exiting' "$log" \
+                    | head -n 5 | sed 's/|/\\|/g' | tr '\n' ' ' || true)
+                  last=$(grep -E '^Starting tests in' "$log" | tail -n 1 | sed 's/|/\\|/g' || true)
+                  if [ -n "$last" ]; then why="$why (last test begun: $last)"; fi
+                fi
+                if [ "$RUNNER_OS" = macOS ]; then
+                  "$PY" "$TOOLS/scripts/measure.py" reports --mark "$WORK/crash-mark" --dest "$OUT/crash" \
+                    --stem "pluginval-$stem" --md "$crashes" \
+                    --title "pluginval: $name $fmt, run $r (seed ${seed:-?}): exit $rc (its log: pluginval/$stem.log)"
+                fi
+              done
+              if [ "$bad" = 0 ]; then verdict=passed; else verdict="**failed**"; fi
+              rows="$rows| $name | $fmt | $verdict | $PV_RUNS runs, $bad failed | $secs s | $why |"$'\n'
             done
           done < "$OUT/products.tsv"
           {
             echo "### pluginval $PLUGINVAL_VERSION (strictness $PLUGINVAL_STRICTNESS, GUI tests on)"
             echo
-            echo "| Product | Format | Verdict | Time | First failures |"
-            echo "| --- | --- | --- | ---: | --- |"
+            echo "| Product | Format | Verdict | Runs | Time, all runs | First failure |"
+            echo "| --- | --- | --- | --- | ---: | --- |"
             printf '%s' "$rows"
             echo
+            if [ -s "$crashes" ]; then echo "### pluginval's crashes (macOS crash reports)"; echo; cat "$crashes"; fi
           } >> "$GITHUB_STEP_SUMMARY"
           exit $failed
 
@@ -532,11 +574,20 @@ jobs:
             mkdir -p "$sb"
             log="$OUT/auval-$key.log"
             rc=0
+            touch "$WORK/crash-mark"; sleep 1
             env "${prefix}PREFS_DIR=$sb" "${prefix}FACTORY=off" "${prefix}UPDATES=off" "${prefix}WHATSNEW=off" \
                 "${prefix}MCP_DIR=$sb/mcp" \
               auval -strict -v "$autype" "$code" "$mfr" < /dev/null > "$log" 2>&1 || rc=$?
             if [ "$rc" = 0 ] && grep -q 'AU VALIDATION SUCCEEDED' "$log"; then verdict=passed
-            else verdict="**failed** (exit $rc)"; failed=1; fi
+            else
+              verdict="**failed** (exit $rc)"; failed=1
+              # every crash report written after its start, whichever process it names (auval, auvaltool, the
+              # AUHostingService that hosts an AU out of process)
+              mkdir -p "$OUT/crash"
+              "$PY" "$TOOLS/scripts/measure.py" reports --mark "$WORK/crash-mark" --dest "$OUT/crash" \
+                --stem "auval-$key" --md "$OUT/crash/auval.md" \
+                --title "auval: $name: exit $rc (its log: auval-$key.log)"
+            fi
             why=$(grep -E 'FATAL|ERROR|FAIL' "$log" | head -n 5 | sed 's/|/\\|/g' | tr '\n' ' ' || true)
             echo "$name ($autype $code $mfr): $verdict"
             tail -n 30 "$log"
@@ -549,6 +600,9 @@ jobs:
             echo "| --- | --- | --- | --- |"
             printf '%s' "$rows"
             echo
+            if [ -s "$OUT/crash/auval.md" ]; then
+              echo "### auval's crashes (macOS crash reports)"; echo; cat "$OUT/crash/auval.md"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
           exit $failed
 

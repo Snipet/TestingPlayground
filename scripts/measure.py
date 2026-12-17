@@ -27,6 +27,11 @@
       The crashed thread's first frames (25 unless said) of each macOS crash report (.ips), or with --lldb of each
       saved lldb output (`thread backtrace all` after the process stopped on its fault).
 
+  measure.py reports --mark <file> --dest <dir> --stem <name> [--title <words>] [--wait 20] [--frames N] [--md <file>]
+      macOS: every crash report in ~/Library/Logs/DiagnosticReports newer than the marker, whichever process it names
+      (pluginval's child or itself, auval's auvaltool or AUHostingService), waited for up to 20 s, copied into <dir>
+      and its crashed thread's frames given with the process's name; none, said.
+
   measure.py graft --tree <dir> --tools <dir>
       The editor bench and its CMake (the tools') put into the tree measured, the include appended to its
       CMakeLists.txt when it has none; prints no, yes or "its files only".
@@ -54,6 +59,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import time
 
 # The tree measured: the working folder when it has products/ (measure.yml runs this script from a checkout of its own,
 # .measure-tools/, over the ref it measures), else the one this script is in.
@@ -468,8 +474,11 @@ def crashed_frames_ips(path, count):
     if crashed is None and isinstance(report.get("faultingThread"), int) and report["faultingThread"] < len(threads):
         crashed = threads[report["faultingThread"]]
     exc = report.get("exception", {})
-    title = "%s: %s %s, thread %s%s" % (
-        os.path.basename(path), exc.get("type", "?"), exc.get("signal", ""),
+    proc = report.get("procName") or head.get("app_name") or head.get("name") or "?"
+    parent = report.get("parentProc")
+    title = "%s: %s (pid %s%s), %s %s, thread %s%s" % (
+        os.path.basename(path), proc, report.get("pid", "?"), (", parent " + parent) if parent else "",
+        exc.get("type", "?"), exc.get("signal", ""),
         report.get("faultingThread", "?"),
         (" (" + crashed["queue"] + ")") if crashed and crashed.get("queue") else "")
     lines = []
@@ -479,7 +488,6 @@ def crashed_frames_ips(path, count):
         sym = f.get("symbol")
         where = ("%s + %s" % (sym, f.get("symbolLocation", 0))) if sym else "0x%x" % f.get("imageOffset", 0)
         lines.append("%2d  %s  %s" % (i, name, where))
-    del head
     return (title, lines)
 
 
@@ -500,6 +508,53 @@ def crashed_frames_lldb(path, count):
         block = None
     title, frames = best
     return (title or os.path.basename(path) + ": no stopped thread in this output", frames)
+
+
+def reports(args):
+    """macOS: every crash report (.ips) newer than the marker file, whichever process it names, waited for up to
+    `--wait` seconds (ReportCrash writes one a little after the process went), then 2 s more for a second process's
+    (a validator's child and its parent); each copied into --dest as <stem>-<process>-<n>.ips and its crashed thread's
+    frames printed. None: said."""
+    mark = os.path.getmtime(args.mark)
+    folder = os.path.expanduser(args.dir)
+
+    def newer():
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            return []
+        out = []
+        for n in sorted(names):
+            path = os.path.join(folder, n)
+            if n.endswith(".ips") and os.path.isfile(path) and os.path.getmtime(path) > mark:
+                out.append(path)
+        return out
+
+    found = []
+    for _ in range(max(1, int(args.wait))):
+        found = newer()
+        if found:
+            break
+        time.sleep(1)
+    if found:
+        time.sleep(2)  # written whole, and a second process's
+        found = newer()
+    md = [("**" + args.title + "**") if args.title else ""]
+    if not found:
+        md[0] += ": no crash report within %d s" % int(args.wait)
+        md.append("")
+    else:
+        md[0] += ": %d crash report%s" % (len(found), "" if len(found) == 1 else "s")
+        md.append("")
+        os.makedirs(args.dest, exist_ok=True)
+        for i, path in enumerate(found, 1):
+            proc = re.sub(r"[^A-Za-z0-9_.-]", "_", os.path.basename(path).split("-")[0]) or "process"
+            kept = os.path.join(args.dest, "%s-%s-%d.ips" % (args.stem, proc, i))
+            shutil.copyfile(path, kept)
+            title, frames = crashed_frames_ips(kept, args.frames)
+            md += ["#### " + title, "", "```"] + (frames or ["(no frames)"]) + ["```", ""]
+    write(args, None, md)
+    return 0
 
 
 def stack(args):
@@ -621,6 +676,15 @@ def main():
     st.add_argument("--lldb", action="store_true")
     st.add_argument("--frames", type=int, default=25)
     st.add_argument("--md")
+    rp = sub.add_parser("reports")
+    rp.add_argument("--mark", required=True)
+    rp.add_argument("--dest", required=True)
+    rp.add_argument("--stem", required=True)
+    rp.add_argument("--title", default="")
+    rp.add_argument("--dir", default="~/Library/Logs/DiagnosticReports")
+    rp.add_argument("--wait", type=int, default=20)
+    rp.add_argument("--frames", type=int, default=25)
+    rp.add_argument("--md")
     g = sub.add_parser("graft")
     g.add_argument("--tree", required=True)
     g.add_argument("--tools", required=True)
@@ -631,7 +695,8 @@ def main():
     o.add_argument("--md")
     args = p.parse_args()
     return {"sizes": sizes, "bench": bench, "objc": objc, "products": list_products, "pair": pair,
-            "sizes-diff": sizes_diff, "graft": graft, "stack": stack}[args.cmd](args)
+            "sizes-diff": sizes_diff, "graft": graft, "stack": stack,
+            "reports": reports}[args.cmd](args)
 
 
 if __name__ == "__main__":
