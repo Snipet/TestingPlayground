@@ -71,7 +71,9 @@ namespace playground::ui::looks
         return fallback;
     }
 
-    float knobAngle(float t) { return (135.0f + 270.0f * std::clamp(t, 0.0f, 1.0f)) * kPi / 180.0f; }
+    // A NaN position is 0 here, as at every source (the Engine's taps, the editor's feeds): FunkGui's Canvas records
+    // nothing for a number that is not finite (v0.29.0), and an infinity is clamped as before.
+    float knobAngle(float t) { return (135.0f + 270.0f * std::clamp(std::isnan(t) ? 0.0f : t, 0.0f, 1.0f)) * kPi / 180.0f; }
 
     float vuPosition(float vu) { return std::clamp(std::pow(10.0f, (vu - 3.0f) / 20.0f), 0.0f, 1.0f); }
 
@@ -138,7 +140,7 @@ namespace playground::ui::looks
             c.hairlineH(cx + 8.0f, y, 5.0f, th.ink32);
         }
         c.rrect(cx - 2.0f, y0, 4.0f, kLength, 2.0f, funkgui::mix(capBlack(th), th.ink16, 0.5f), 1.0f, th.ink32);
-        const float y = y0 + kLength * (1.0f - std::clamp(k.t, 0.0f, 1.0f));
+        const float y = y0 + kLength * (1.0f - std::clamp(std::isnan(k.t) ? 0.0f : k.t, 0.0f, 1.0f));   // a NaN: 0
         const Col capCol = k.tinted ? k.color : (dark(th) ? th.ink70 : th.ink52);
         c.rrect(cx - 10.0f, y - 5.0f, 20.0f, 10.0f, 2.0f, k.hover ? funkgui::mix(capCol, th.accent, 0.5f) : capCol, 1.0f,
                 funkgui::mix(capCol, capBlack(th), 0.4f));
@@ -255,7 +257,9 @@ namespace playground::ui::looks
         const funkgui::Canvas::ClipScope clip(c, face);
         const funkgui::Point pivot{ face.centreX(), face.bottom() + 18.0f };
         constexpr float kR = 60.0f, kSwing = 48.0f * kPi / 180.0f;
-        const auto angle = [&](float p) { return -0.5f * kPi + (std::clamp(p, 0.0f, 1.0f) - 0.5f) * 2.0f * kSwing; };
+        const auto angle = [&](float p) {
+            return -0.5f * kPi + (std::clamp(std::isnan(p) ? 0.0f : p, 0.0f, 1.0f) - 0.5f) * 2.0f * kSwing;   // a NaN: 0
+        };
         if (audio)
         {
             const float zero = vuPosition(0.0f);
@@ -366,7 +370,8 @@ namespace playground::ui::looks
         const float half = scopeScale(r);
         for (int i = 0; i < m; ++i)
         {
-            const float v = std::clamp(ys[static_cast<std::size_t>(i * (n - 1) / std::max(m - 1, 1))], -1.0f, 1.0f);
+            const float y = ys[static_cast<std::size_t>(i * (n - 1) / std::max(m - 1, 1))];
+            const float v = std::clamp(std::isnan(y) ? 0.0f : y, -1.0f, 1.0f);   // a NaN: 0, as the scope's ring has it
             xs[i] = screen.x + 2.0f + (screen.w - 4.0f) * static_cast<float>(i) / static_cast<float>(m - 1);
             yy[i] = screen.centreY() - v * half;
         }

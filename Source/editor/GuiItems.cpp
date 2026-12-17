@@ -2333,7 +2333,8 @@ namespace playground::ui
         std::array<float, kSpectrumMostPoints> xs, ys;
         for (int k = 0; k < n; ++k)
         {
-            const float t = std::clamp((db[k] + 84.0f) / 84.0f, 0.0f, 1.0f);
+            const float u = (db[k] + 84.0f) / 84.0f;
+            const float t = std::clamp(std::isnan(u) ? 0.0f : u, 0.0f, 1.0f);   // a NaN: the floor, as -inf dB
             xs[static_cast<std::size_t>(k)] = s.x + 1.0f + (s.w - 2.0f) * static_cast<float>(k) / static_cast<float>(n - 1);
             ys[static_cast<std::size_t>(k)] = s.bottom() - 1.0f - (s.h - 3.0f) * t;
         }

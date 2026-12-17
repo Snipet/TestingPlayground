@@ -10,7 +10,7 @@
 //   SCHEMATIC  a netlist's Schematic view
 //   CHAT       the chat's message box
 //   CARDS      each card open: the key dialog, SETTINGS, PROJECTS, the presets' list, EXPORT, GIT, the name card, the
-//              website's offer, the update card, What's new, A/B and COMPARE
+//              update card, What's new, A/B and COMPARE (the website's offer is no card: the panel takes every key)
 // The installer's Panel answers the same (installer.gui KEYS).
 #include "Probe.h"
 
@@ -141,6 +141,10 @@ PROBE(gui, keys)
     std::string why;
     pg::SavedVersion saved;
     P.eq("setup.v1", port.saveVersion(project, saved, why) ? 1 : 0, 1);
+    files[0].text += "// a second version\n";
+    port.setDraft({ files, 0 });
+    port.run(files);
+    processor.settle();
     P.eq("setup.v2", port.saveVersion(project, saved, why) && saved.number == 2 ? 1 : 0, 1);
     P.eq("setup.preset", port.savePreset("Bright", why) ? 1 : 0, 1);
     processor.settle();
@@ -223,7 +227,6 @@ PROBE(gui, keys)
     card("export", [&] { panel.openExport(project); }, [&] { return panel.exportCard().isOpen(); });
     card("git", [&] { panel.openGit(project); }, [&] { return panel.gitCard().isOpen(); });
     card("name", [&] { panel.nameCard().open(); }, [&] { return panel.nameCard().isOpen(); });
-    card("offer", [&] { panel.offerCard().open(); }, [&] { return panel.offerCard().isOpen(); });
     card("update", [&] { panel.updateCard().open(port.updateState()); }, [&] { return panel.updateCard().isOpen(); });
     card("whatsnew", [&] { panel.openWhatsNew(); }, [&] { return panel.whatsNewCard().isOpen(); });
     card("compare", [&] { panel.openCompare(project, 1, 2); }, [&] { return panel.compareCard().isOpen(); });
