@@ -17,6 +17,13 @@ settled here, and where each workaround is so that it can be removed.
   on screen. macOS and Windows: only through GitHub's Build workflow (the draft pull request), not here.
 - **The proof:** `linux-verify` at `main` twice and at the branch once on the same machine, and every one of the 886
   pictures the probes write compared (below).
+- **GitHub's Build run** on the draft pull request (#86, at `bc1eace`): Linux and Windows built and passed every test
+  (Windows: the first build of v0.29.0's JUCE code there, the installer and its probes included); macOS was never
+  built, its job not taken by a runner (GitHub's capacity for macOS arm64), so it is still to come.
+- **Without the GPU layer** (`FP_WITH_GPU=OFF`, Linux): builds clean; 4 tests fail (`gui.preview` POINTER's pixel
+  rows, `plugin.sandbox` SHADER's rows, which need a shaderc that build does not carry, and its MCPB licence count,
+  held to the GPU build's), and the same 4 fail at `main` on the same rows with the same numbers: not the pin's,
+  left as they are.
 
 ## 1. Regressions against v0.27.0
 
