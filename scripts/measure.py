@@ -19,9 +19,10 @@
       plugin code, manufacturer code and environment prefix, from products/<key>.cmake.
 
   measure.py objc --build <dir> [--json <file>] [--md <file>]
-      macOS: the Objective-C classes each bundle's binary defines (`nm -U -j`, _OBJC_CLASS_$_<name>), and those two
-      products share. A host loads both into one process, where a class name is process-wide (CLAUDE.md, "What users
-      have must not change"): exit 1 when a name is defined by more than one product.
+      macOS: the Objective-C classes each bundle's binary defines (`nm -U -j`, _OBJC_CLASS_$_<name>). A host loads
+      both products' plug-in bundles into one process, where a class name is process-wide (CLAUDE.md, "What users
+      have must not change"): exit 1 when a name is defined by the VST3s or AUs of more than one product. The
+      Standalones' classes are listed too, but two apps are two processes: they never fail.
 
 products/*.cmake are the working folder's when it has them, else this repository's. Nothing here reads anything but
 the build folder and those, or writes anything but the files named.
@@ -203,7 +204,9 @@ def bench(args):
             data = json.load(open(path, encoding="utf-8"))
         except (OSError, ValueError) as e:
             data = {"ok": False, "error": "unreadable: %s" % e}
-        runs.setdefault((m.group(1), int(m.group(2))), []).append(data)
+        runs.setdefault((m.group(1), int(m.group(2))), []).append((int(m.group(3)), data))
+    # each count's runs in their order (r10 after r9), the data alone
+    runs = {k: [d for _, d in sorted(v, key=lambda rv: rv[0])] for k, v in runs.items()}
 
     def spread(values, scale=1.0, fmt="{:.0f}"):
         values = [v / scale for v in values if isinstance(v, (int, float)) and v >= 0]
@@ -212,20 +215,25 @@ def bench(args):
         med = statistics.median(values)
         if len(values) == 1:
             return fmt.format(med)
-        return (fmt + " ({}–{})").format(med, fmt.format(min(values)), fmt.format(max(values)))
+        return (fmt + " ({}-{})").format(med, fmt.format(min(values)), fmt.format(max(values)))
 
     md = ["### Editor bench", "",
-          "Median over the runs, the range in brackets. Time from createEditorIfNeeded() to the first frame shown; "
-          "memory in MB (resident; macOS's physical footprint, Windows' private bytes, beside it).", "",
-          "| Product | Host | Editors | Runs | ok | First editor (ms) | Median editor (ms) | Slowest (ms) | "
-          "After the first (MB) | After the last (MB) |",
-          "| --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |"]
+          "Time from createEditorIfNeeded() to the first frame shown, in ms; memory in MB (resident; macOS's physical "
+          "footprint, Windows' private bytes, beside it). Run 1 is apart: the job's first launch of each product and "
+          "count, whose caches (the GPU driver's, the shaders', the system's) may be cold; the later runs are the "
+          "median and, in brackets, the range. The bench ran in the order of the rows, so only the first row's run 1 "
+          "is certainly cold.", "",
+          "| Product | Host | Editors | Runs | ok | First editor, run 1 | First editor, later runs | "
+          "Median editor, later runs | Slowest, later runs | After the first (MB) | After the last (MB) |",
+          "| --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |"]
     MB = 1024.0 * 1024.0
     for (key, n), datas in sorted(runs.items()):
         good = [d for d in datas if d.get("ok")]
+        cold = datas[0] if datas and datas[0].get("ok") else None
+        warm = [d for d in datas[1:] if d.get("ok")] or good   # one run: that run alone
+        warm_firsts = [d.get("first_frame_ms", {}) for d in warm]
         host = next((d.get("host", "") + (" (" + d["renderer"] + ")" if d.get("renderer") else "") for d in datas
                      if d.get("host")), "")
-        firsts = [d.get("first_frame_ms", {}) for d in good]
 
         def mem(which):
             rss = [d.get("memory", {}).get(which, {}).get("rss_bytes") for d in good]
@@ -236,10 +244,11 @@ def bench(args):
                 text += " / " + spread(other, MB)
             return text
 
-        md.append("| %s | %s | %d | %d | %d of %d | %s | %s | %s | %s | %s |" % (
+        md.append("| %s | %s | %d | %d | %d of %d | %s | %s | %s | %s | %s | %s |" % (
             key, host, n, len(datas), len(good), len(datas),
-            spread([f.get("first") for f in firsts]), spread([f.get("median") for f in firsts]),
-            spread([f.get("max") for f in firsts]), mem("after_first"), mem("after_last")))
+            spread([cold.get("first_frame_ms", {}).get("first")]) if cold else "n/a",
+            spread([f.get("first") for f in warm_firsts]), spread([f.get("median") for f in warm_firsts]),
+            spread([f.get("max") for f in warm_firsts]), mem("after_first"), mem("after_last")))
     bad = [(k, n) for (k, n), ds in runs.items() if not all(d.get("ok") for d in ds)]
     if bad:
         md += ["", "Runs that did not show every editor: " + ", ".join("%s at %d" % b for b in sorted(bad))
@@ -249,8 +258,13 @@ def bench(args):
 
 
 def objc(args):
+    """A host loads the plug-in bundles (every VST3 and AU, of both products) into one process, where a class name is
+    process-wide: a name two products' plug-in bundles both define fails. Each Standalone is a process of its own, so
+    its classes are listed and never fail. nm sees the classes compiled in; JUCE makes its own at run time, under
+    random names, so none of those is listed."""
     build = os.path.abspath(args.build)
-    by_product = {}
+    plugin_classes = {}
+    standalone_classes = {}
     rows = []
     for key, name, _ in products():
         art = os.path.join(build, name + "_artefacts", "*")
@@ -259,7 +273,8 @@ def objc(args):
             "AU": first(os.path.join(art, "AU", name + ".component", "Contents", "MacOS", name)),
             "Standalone": first(os.path.join(art, "Standalone", name + ".app", "Contents", "MacOS", name)),
         }
-        classes_all = set()
+        plugin_classes[name] = set()
+        standalone_classes[name] = set()
         for fmt, binary in binaries.items():
             if binary is None:
                 rows.append({"product": name, "format": fmt, "binary": None, "classes": None})
@@ -267,38 +282,61 @@ def objc(args):
             r = subprocess.run(["nm", "-U", "-j", binary], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             names = sorted({line.strip()[len("_OBJC_CLASS_$_"):] for line in r.stdout.splitlines()
                             if line.strip().startswith("_OBJC_CLASS_$_")})
-            classes_all.update(names)
+            (standalone_classes if fmt == "Standalone" else plugin_classes)[name].update(names)
             rows.append({"product": name, "format": fmt, "binary": binary, "classes": names})
-        by_product[name] = classes_all
-    names = sorted(by_product)
-    shared = sorted(set.intersection(*by_product.values())) if len(by_product) > 1 else []
-    report = {"bundles": rows, "shared": shared}
-    md = ["### Objective-C classes (macOS)", "", "| Product | Bundle | Classes | Names |", "| --- | --- | ---: | --- |"]
+
+    def across(by_product):
+        """Each class name defined by more than one product, with those products."""
+        owners = {}
+        for product, classes in by_product.items():
+            for c in classes:
+                owners.setdefault(c, []).append(product)
+        return {c: sorted(ps) for c, ps in sorted(owners.items()) if len(ps) > 1}
+
+    shared = across(plugin_classes)
+    standalones = across(standalone_classes)
+    report = {"bundles": rows, "shared_by_plugins": shared, "shared_by_standalones": standalones}
+    md = ["### Objective-C classes (macOS)", "",
+          "Classes compiled into each binary (`nm`; JUCE makes its own at run time under random names). A host loads "
+          "every product's VST3 and AU into one process, where a class name is process-wide: a name two products' "
+          "plug-in bundles share fails. Each Standalone is a process of its own: its classes are listed, never a "
+          "failure.", "",
+          "| Product | Bundle | Classes | Names |", "| --- | --- | ---: | --- |"]
     for r in rows:
         if r["classes"] is None:
             md.append("| %s | %s | missing | |" % (r["product"], r["format"]))
         else:
             shown = ", ".join(r["classes"][:12]) + (", ..." if len(r["classes"]) > 12 else "")
             md.append("| %s | %s | %d | %s |" % (r["product"], r["format"], len(r["classes"]), shown))
-    md += ["", ("**Shared by %s: %s**" % (" and ".join(names), ", ".join(shared))) if shared
-           else "No class is defined by more than one product."]
+    md.append("")
+    if shared:
+        md.append("**Shared by the plug-in bundles of more than one product (a host would load both): "
+                  + "; ".join("%s (%s)" % (c, ", ".join(ps)) for c, ps in shared.items()) + "**")
+    else:
+        md.append("No class is defined by the plug-in bundles of more than one product.")
+    if standalones:
+        md.append("The Standalones share " + ", ".join(standalones)
+                  + ": two apps, two processes, so they never meet (information, not a failure).")
     write(args, report, md)
     return 1 if shared else 0
 
 
 def write(args, report, md):
     if report is not None and getattr(args, "json", None):
-        with open(args.json, "w", encoding="utf-8") as f:
-            json.dump(report, f, indent=2)
+        with open(args.json, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(report, f, indent=2, ensure_ascii=False)
             f.write("\n")
     text = "\n".join(md) + "\n"
     if getattr(args, "md", None):
-        with open(args.md, "a", encoding="utf-8") as f:
+        with open(args.md, "a", encoding="utf-8", newline="\n") as f:
             f.write(text + "\n")
     sys.stdout.write(text)
 
 
 def main():
+    # UTF-8 and LF whatever the platform (Windows' console would take its code page and CR LF); the files are opened so
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", newline="\n")
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("sizes")

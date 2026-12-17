@@ -2896,7 +2896,8 @@ artifact `measure-<platform>` (JSON and logs, 30 days):
 - the sizes in bytes (`scripts/measure.py sizes`): each product's VST3 and AU, their binaries as built and stripped,
   the Standalone, the Claude Desktop extension, the MCP server, the GUI sandbox's helper, the headless renderer and the
   installer;
-- on macOS, the Objective-C classes each bundle defines, and any two products share (none may: a host loads both);
+- on macOS, the Objective-C classes each bundle defines, and any the two products' plug-in bundles share (none may: a
+  host loads both; the Standalones are two processes, listed only);
 - [pluginval](https://github.com/Tracktion/pluginval) (a pinned release, checked by its SHA-256, at strictness 5 with
   its GUI tests on) on every VST3, and on macOS every AU, and `auval -strict` on both Audio Units;
 - the editor bench at 1 and at 8 editors.

@@ -12,8 +12,8 @@
 #   2. sizes (scripts/measure.py sizes): each product's VST3 and AU, their binaries as built and stripped (a copy), the
 #      Standalone, the Claude Desktop extension (.mcpb), the MCP server, the GUI sandbox's helper, the headless renderer
 #      and the installer, in bytes;
-#   3. macOS: the Objective-C classes each bundle's binary defines (scripts/measure.py objc); the two products must
-#      share none (a host loads both into one process);
+#   3. macOS: the Objective-C classes each bundle's binary defines (scripts/measure.py objc); the two products' plug-in
+#      bundles must share none (a host loads every VST3 and AU into one process); the Standalones' are listed only;
 #   4. pluginval (Tracktion's, pinned below by tag and checked by SHA-256) on each product's VST3, and on macOS each
 #      AU, at strictness 5 (its default, which its help calls the minimum recommended for compatibility; higher levels
 #      add fuzzing) with its GUI tests on (the editor is what a FunkGui move changes), stopped when no test has said
@@ -317,7 +317,15 @@ jobs:
           esac
           cd "$RUNNER_TEMP"   # relative names below
           curl -fsSL --retry 3 -o "$name" "https://github.com/Tracktion/pluginval/releases/download/$PLUGINVAL_VERSION/$name"
-          if command -v sha256sum >/dev/null; then echo "$sha  $name" | sha256sum -c; else echo "$sha  $name" | shasum -a 256 -c; fi
+          # the digest computed and the strings compared: no checksum tool's flavour (macOS's sha256sum reads no
+          # list from stdin) decides it
+          got=$("$PY" -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' \
+            "$name" | tr -d '\r')
+          if [ "$got" != "$sha" ]; then
+            echo "::error::$name: SHA-256 $got, pinned $sha"
+            exit 1
+          fi
+          echo "$name: SHA-256 $got, as pinned"
           rm -rf pluginval && mkdir pluginval
           case "$RUNNER_OS" in
             Linux) unzip -q "$name" -d pluginval; exe="$RUNNER_TEMP/pluginval/pluginval" ;;
@@ -499,7 +507,7 @@ jobs:
             echo "| --- | --- |"
             row "Release build" "$BUILD_OUTCOME"
             row "Sizes" "$SIZES"
-            if [ "$RUNNER_OS" = macOS ]; then row "Objective-C classes apart" "$OBJC"; fi
+            if [ "$RUNNER_OS" = macOS ]; then row "Objective-C classes apart (plug-in bundles)" "$OBJC"; fi
             row "pluginval downloaded and checked" "$PLUGINVAL_GET"
             row "pluginval" "$PLUGINVAL"
             if [ "$RUNNER_OS" = macOS ]; then row "auval" "$AUVAL"; fi
