@@ -17,13 +17,36 @@ settled here, and where each workaround is so that it can be removed.
   on screen. macOS and Windows: only through GitHub's Build workflow (the draft pull request), not here.
 - **The proof:** `linux-verify` at `main` twice and at the branch once on the same machine, and every one of the 886
   pictures the probes write compared (below).
-- **GitHub's Build run** on the draft pull request (#86, at `bc1eace`): Linux and Windows built and passed every test
-  (Windows: the first build of v0.29.0's JUCE code there, the installer and its probes included); macOS was never
-  built, its job not taken by a runner (GitHub's capacity for macOS arm64), so it is still to come.
-- **Without the GPU layer** (`FP_WITH_GPU=OFF`, Linux): builds clean; 4 tests fail (`gui.preview` POINTER's pixel
-  rows, `plugin.sandbox` SHADER's rows, which need a shaderc that build does not carry, and its MCPB licence count,
-  held to the GPU build's), and the same 4 fail at `main` on the same rows with the same numbers: not the pin's,
-  left as they are.
+- **GitHub's Build run** on the draft pull request (#86, run 50118275174 at `59d9e87`): green on all three
+  platforms, with no warning from `Source/`, `Tools/` or FunkGui: macOS 176/176 (tests 1,241 s; the first build of
+  v0.29.0's JUCE code on macOS, the installer and its FKEYS rows included), Linux 175/175, Windows 170/170 (the first
+  build there too, the installer included).
+- **Without the GPU layer** (`FP_WITH_GPU=OFF`, Linux): builds clean; 4 tests fail, and they fail at `main` too, so
+  they are not the pin's and are left as they are. No CI builds that configuration, and the probes decide on the
+  platform having GPU pictures, not on the build having the GPU layer. Row by row (expected; got at `main`, at the
+  branch):
+  - `effect:gui.preview` `pointer.pixels_off`: <= 2350.08; 2374, 2374. `pointer.largest`: <= 40; 80, 80. The synth's:
+    2395 and 84 at both. POINTER holds the Projects card's preview to view_panel's picture outside the shader cells'
+    masks and their placeholders' edge rows; without bgfx the example's 96 x 96 shader is never built, so the two
+    paths draw its cell differently by more than the masks allow (read from the probe, not traced).
+  - `plugin.sandbox` `shader.declared` and `shader.header_read` (both products): want 1; 0, 0. Both want the report's
+    "Shaders: 1 of 1 built"; a build without the GPU layer carries no shaderc, so the sandbox builds no shader.
+  - `plugin.sandbox` `shader.placeholder` (both products): >= 43545; 0, 0. It wants FunkGui's striped placeholder in
+    the shader's cell; a shader never built draws none there, only the cell's note.
+  - `plugin.sandbox` `mcpb.licences` (both products): want 5 at `main`, 7 at the branch; got 1 at `main`, 3 at the
+    branch. The row lists bgfx's four licences and the font's (and stb's and nanosvg's at the branch); an extension
+    built without the GPU layer has no bgfx licences (`main`: the OFL; the branch: the OFL, stb's and nanosvg's), which
+    is right for it: the row assumes the GPU build.
+- **Measurements** (Linux; the tools session's, on its own machine, both builds back to back, the median of runs 2 to
+  5): the effect's first editor on lavapipe 261 -> 272 ms, each later editor of eight 67 -> 78 ms; the synth's 258 ->
+  279 ms and 67 -> 73 ms; the CPU host (`FP_WITH_GPU=OFF`) effect's first 189 -> 189 ms, later 140 -> 136 ms; memory
+  unchanged (effect 226 / 391 -> 227 / 391 MB with one and eight editors; synth 231 / 414 -> 230 / 413 MB). Sizes
+  (here, Release with LTO, as built; stripped in brackets): the effect's VST3 `.so` 96,127,880 -> 96,027,536 bytes
+  (81,216,976 -> 81,109,840), its Standalone 96,580,360 -> 96,479,952, the GUI sandbox's helper 6,143,040 ->
+  6,190,696 (5,389,992 -> 5,432,712), the effect's `.mcpb` 30,279,624 -> 30,311,268. A cold Release build: here 975
+  -> 958 s, on the tools session's machine 1,096 -> 1,284 s, one run each, so the build's time is unsettled. macOS and
+  Windows are not measured (the Measure workflow is not on `main` yet).
+- **Not done yet:** no validator has run at the new pin, and no DAW session has been run (the owner's to do).
 
 - **This container's own workarounds** (none committed): the proxy refuses GitHub's archive URLs, so FMinus's pinned
   PFFFT (marton78/pffft at `aa16fd3d`) was put in FMinus's deps cache by a git clone of that commit, its marker
@@ -33,7 +56,8 @@ settled here, and where each workaround is so that it can be removed.
 
 ## 1. Regressions against v0.27.0
 
-**Nothing found** on Linux.
+**Nothing found.** The suite is green on macOS, Linux and Windows. The pictures were compared on Linux alone, as
+SoftRaster draws them: macOS's and Windows' probe pictures, and every GPU-drawn pixel, were not compared.
 
 - 886 probe pictures (both products), each compared with the same picture of two runs at `main`: 252 the same bytes,
   41 the same bytes as one of the two, 298 the same outside the pixels the two `main` runs differed in (grown 4 px),
@@ -48,8 +72,8 @@ settled here, and where each workaround is so that it can be removed.
 - Every Panel frame the probes drew (2,344 frames in 77 probes) recorded no refused Canvas call (`PrimList::rejected`
   0: `Source/editor/DrawChecks.h`, checked by `Tools/probes/common/ProbeMain.cpp` at each probe's end).
 - Not compared: GPU-drawn pictures (FunkGui reads no frame back from Vulkan, so every picture here is SoftRaster's,
-  each custom shader its placeholder), the JUCE-drawn menus' pixels beyond what `gui.menus` draws, and macOS and
-  Windows (their Build run is the first time v0.29.0's JUCE code is compiled there).
+  each custom shader its placeholder), the JUCE-drawn menus' pixels beyond what `gui.menus` draws, and macOS's and
+  Windows' pictures (their probes passed there, but no baseline was taken to compare with).
 
 ## 2. Defects in something new
 
