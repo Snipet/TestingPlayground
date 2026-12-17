@@ -15,13 +15,14 @@
 #   3. macOS: the Objective-C classes each bundle's binary defines (scripts/measure.py objc); the two products' plug-in
 #      bundles must share none (a host loads every VST3 and AU into one process); the Standalones' are listed only;
 #   4. pluginval (Tracktion's, pinned below by tag and checked by SHA-256) on each product's VST3, and on macOS each
-#      AU, at strictness 5 (its default, which its help calls the minimum recommended for compatibility; higher levels
+#      AU (as registered from the runner's Components folder, item 5: pluginval finds an AU only through macOS), at strictness 5 (its default, which its help calls the minimum recommended for compatibility; higher levels
 #      add fuzzing) with its GUI tests on (the editor is what a FunkGui move changes), stopped when no test has said
 #      anything for 5 minutes (its --timeout-ms: the plug-ins compile their program at run time, and pluginval makes
 #      many instances), its log kept;
 #   5. macOS: auval -strict on both Audio Units, their type, subtype and manufacturer from products/<key>.cmake, the
 #      components copied into this runner's ~/Library/Audio/Plug-Ins/Components (a throwaway machine) and nowhere else;
-#   6. the editor bench (Tools/editor-bench/main.cpp) at 1 and at 8 editors, `bench_runs` times each, its JSON kept.
+#   6. the editor bench (Tools/editor-bench/main.cpp) at 1 and at 8 editors, `bench_runs` times each, its JSON and exit
+#      code kept; a run that exits with an error (a crash after its JSON too) counts as failed, its numbers left out.
 #
 # The validators and the bench run in the probes' sandbox (cmake/Probes.cmake): <PREFIX>PREFS_DIR a folder of the run's,
 # <PREFIX>FACTORY, UPDATES and WHATSNEW off, <PREFIX>MCP_DIR in it, so nothing reaches the website and no store is a
@@ -335,11 +336,29 @@ jobs:
           chmod +x "$exe" 2> /dev/null || true
           echo "PLUGINVAL=$exe" >> "$GITHUB_ENV"
 
+      # the components into this runner's own Components folder (a throwaway machine) and registered, before
+      # pluginval and auval: an AU that macOS has not registered is "No types found" to pluginval
+      - name: Audio Units registered (macOS)
+        id: au_install
+        if: steps.build.outcome == 'success' && runner.os == 'macOS'
+        continue-on-error: true
+        run: |
+          components="$HOME/Library/Audio/Plug-Ins/Components"
+          mkdir -p "$components"
+          while IFS=$'\t' read -r key name kind autype code mfr prefix; do
+            rm -rf "$components/$name.component"
+            ditto "$BUILD/${name}_artefacts/Release/AU/$name.component" "$components/$name.component" < /dev/null
+          done < "$OUT/products.tsv"
+          killall -9 AudioComponentRegistrar 2> /dev/null || true
+          auval -a > "$OUT/auval-list.txt" 2>&1 || true
+
       # each product's VST3, and its AU on macOS, in the probes' sandbox; every one runs whatever the last said
       - name: pluginval
         id: pluginval
         if: steps.pluginval_get.outcome == 'success'
         continue-on-error: true
+        env:
+          AU_INSTALL: ${{ steps.au_install.outcome }}
         run: |
           # Linux: a headless desktop for the windows (Xvfb and openbox), stopped when the step ends
           if [ "$RUNNER_OS" = Linux ]; then
@@ -356,6 +375,15 @@ jobs:
             for fmt in $formats; do
               ext=vst3; if [ "$fmt" = AU ]; then ext=component; fi
               plugin="$BUILD/${name}_artefacts/Release/$fmt/$name.$ext"
+              # the AU as macOS registered it (the step before); none registered: said, not validated
+              if [ "$fmt" = AU ]; then
+                plugin="$HOME/Library/Audio/Plug-Ins/Components/$name.component"
+                if [ "$AU_INSTALL" != success ]; then
+                  echo "$name AU: not run (the Audio Units were not registered: $AU_INSTALL)"
+                  rows="$rows| $name | $fmt | not run (not registered) |  |  |"$'\n'; failed=1
+                  continue
+                fi
+              fi
               sb="$WORK/sandbox/pluginval-$key-$fmt"
               log="$OUT/pluginval/$key-$fmt.log"
               if [ "$RUNNER_OS" = Windows ]; then plugin=$(cygpath -m "$plugin"); fi
@@ -385,20 +413,12 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           exit $failed
 
-      # the components into this runner's own Components folder (a throwaway machine), registered, validated
+      # the components the step before registered, validated
       - name: auval (macOS)
         id: auval
-        if: steps.build.outcome == 'success' && runner.os == 'macOS'
+        if: steps.au_install.outcome == 'success'
         continue-on-error: true
         run: |
-          components="$HOME/Library/Audio/Plug-Ins/Components"
-          mkdir -p "$components"
-          while IFS=$'\t' read -r key name kind autype code mfr prefix; do
-            rm -rf "$components/$name.component"
-            ditto "$BUILD/${name}_artefacts/Release/AU/$name.component" "$components/$name.component" < /dev/null
-          done < "$OUT/products.tsv"
-          killall -9 AudioComponentRegistrar 2> /dev/null || true
-          auval -a > "$OUT/auval-list.txt" 2>&1 || true
           rows=""; failed=0
           while IFS=$'\t' read -r key name kind autype code mfr prefix; do
             sb="$WORK/sandbox/auval-$key"
@@ -459,6 +479,8 @@ jobs:
                 json="$OUT/bench/bench-$key-n$n-r$r.json"
                 rc=0
                 "$exe" --sandbox "$sb" --editors "$n" < /dev/null > "$json" 2> "$OUT/bench/bench-$key-n$n-r$r.log" || rc=$?
+                # its exit kept beside its JSON: a run that wrote its numbers and then crashed is no good run
+                echo "$rc" > "$OUT/bench/bench-$key-n$n-r$r.exit"
                 echo "$name, $n editors, run $r: exit $rc"
                 tail -n 3 "$OUT/bench/bench-$key-n$n-r$r.log"
                 if [ "$rc" != 0 ]; then failed=1; fi
@@ -486,6 +508,7 @@ jobs:
           OBJC: ${{ steps.objc.outcome }}
           PLUGINVAL_GET: ${{ steps.pluginval_get.outcome }}
           PLUGINVAL: ${{ steps.pluginval.outcome }}
+          AU_INSTALL: ${{ steps.au_install.outcome }}
           AUVAL: ${{ steps.auval.outcome }}
           BENCH_BUILD: ${{ steps.bench_build.outcome }}
           BENCH: ${{ steps.bench.outcome }}
@@ -510,11 +533,11 @@ jobs:
             if [ "$RUNNER_OS" = macOS ]; then row "Objective-C classes apart (plug-in bundles)" "$OBJC"; fi
             row "pluginval downloaded and checked" "$PLUGINVAL_GET"
             row "pluginval" "$PLUGINVAL"
-            if [ "$RUNNER_OS" = macOS ]; then row "auval" "$AUVAL"; fi
+            if [ "$RUNNER_OS" = macOS ]; then row "Audio Units registered" "$AU_INSTALL"; row "auval" "$AUVAL"; fi
             row "Editor bench built" "$BENCH_BUILD"
             row "Editor bench" "$BENCH"
           } >> "$GITHUB_STEP_SUMMARY"
-          for o in "$BUILD_OUTCOME" "$SIZES" "$OBJC" "$PLUGINVAL_GET" "$PLUGINVAL" "$AUVAL" "$BENCH_BUILD" "$BENCH"; do
+          for o in "$BUILD_OUTCOME" "$SIZES" "$OBJC" "$PLUGINVAL_GET" "$PLUGINVAL" "$AU_INSTALL" "$AUVAL" "$BENCH_BUILD" "$BENCH"; do
             if [ "$o" = failure ]; then bad=1; fi
           done
           exit $bad

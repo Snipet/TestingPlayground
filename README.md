@@ -2899,8 +2899,10 @@ artifact `measure-<platform>` (JSON and logs, 30 days):
 - on macOS, the Objective-C classes each bundle defines, and any the two products' plug-in bundles share (none may: a
   host loads both; the Standalones are two processes, listed only);
 - [pluginval](https://github.com/Tracktion/pluginval) (a pinned release, checked by its SHA-256, at strictness 5 with
-  its GUI tests on) on every VST3, and on macOS every AU, and `auval -strict` on both Audio Units;
-- the editor bench at 1 and at 8 editors.
+  its GUI tests on) on every VST3, and on macOS every AU, and `auval -strict` on both Audio Units (the Audio Units
+  copied into the runner's own Components folder and registered first: pluginval and auval find one only so);
+- the editor bench at 1 and at 8 editors (a run that exits with an error, even after it wrote its numbers, counts as
+  failed and is left out of them).
 
 The tools are the workflow's own commit's: a ref from before them is measured with them put into its tree, so both
 sides are measured alike. The validators and the bench run in the probes' sandbox (no store of a user's, nothing

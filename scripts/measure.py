@@ -204,6 +204,13 @@ def bench(args):
             data = json.load(open(path, encoding="utf-8"))
         except (OSError, ValueError) as e:
             data = {"ok": False, "error": "unreadable: %s" % e}
+        # the run's exit beside its JSON (the workflow's): one that wrote its numbers and then failed is no good run
+        try:
+            code = int(open(path[:-len(".json")] + ".exit", encoding="utf-8").read().strip() or "0")
+        except (OSError, ValueError):
+            code = 0
+        if code != 0:
+            data = dict(data, ok=False, exit=code, wrote_json=bool(data.get("first_frame_ms")))
         runs.setdefault((m.group(1), int(m.group(2))), []).append((int(m.group(3)), data))
     # each count's runs in their order (r10 after r9), the data alone
     runs = {k: [d for _, d in sorted(v, key=lambda rv: rv[0])] for k, v in runs.items()}
@@ -250,9 +257,15 @@ def bench(args):
             spread([f.get("first") for f in warm_firsts]), spread([f.get("median") for f in warm_firsts]),
             spread([f.get("max") for f in warm_firsts]), mem("after_first"), mem("after_last")))
     bad = [(k, n) for (k, n), ds in runs.items() if not all(d.get("ok") for d in ds)]
+    crashed = ["%s at %d, run %d (exit %d)" % (k, n, i + 1, d["exit"]) for (k, n), ds in sorted(runs.items())
+               for i, d in enumerate(ds) if d.get("exit")]
+    bad = [b for b in bad if not all(d.get("exit") for d in runs[b] if not d.get("ok"))]
     if bad:
         md += ["", "Runs that did not show every editor: " + ", ".join("%s at %d" % b for b in sorted(bad))
                + " (their JSON says why)."]
+    if crashed:
+        md += ["", "Runs that exited with an error, left out of the numbers (a run's JSON, when it wrote one, and its "
+               "log are in the artifact): " + "; ".join(crashed) + "."]
     write(args, None, md)
     return 0
 
