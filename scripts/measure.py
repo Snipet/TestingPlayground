@@ -14,6 +14,28 @@
       one table: for each product and count of editors, the median over the runs and the range, of the first editor's
       time to its first frame, the median editor's, the slowest, and the memory after the first and after the last.
 
+  measure.py pair --a <dir> --b <dir> [--a-name <ref>] [--b-name <ref>] [--json <file>] [--md <file>]
+      Paired mode: two folders of the bench's JSON (the baseline's, A, and the measured ref's, B) run in turn on one
+      runner, run N of each a pair. For each product and count: each side's median and range, and the median and
+      range of the pairs' differences, of the first editor's first frame, the later editors' median, the memory, and
+      the control (the processor's time, createEditorIfNeeded()'s); pair 1 given apart.
+
+  measure.py sizes-diff --a <json> --b <json> [--a-name] [--b-name] [--shaderc <words>] [--json] [--md]
+      Two `sizes --json` reports side by side with the differences, the binaries first: they are what compares.
+
+  measure.py stack <file>... [--lldb] [--frames N] [--md <file>]
+      The crashed thread's first frames (25 unless said) of each macOS crash report (.ips), or with --lldb of each
+      saved lldb output (`thread backtrace all` after the process stopped on its fault).
+
+  measure.py reports --mark <file> --dest <dir> --stem <name> [--title <words>] [--wait 20] [--frames N] [--md <file>]
+      macOS: every crash report in ~/Library/Logs/DiagnosticReports newer than the marker, whichever process it names
+      (pluginval's child or itself, auval's auvaltool or AUHostingService), waited for up to 20 s, copied into <dir>
+      and its crashed thread's frames given with the process's name; none, said.
+
+  measure.py graft --tree <dir> --tools <dir>
+      The editor bench and its CMake (the tools') put into the tree measured, the include appended to its
+      CMakeLists.txt when it has none; prints no, yes or "its files only".
+
   measure.py products
       One line a product, tab-separated: its key, name, kind, AU type (aufx for an effect, aumu for an instrument),
       plugin code, manufacturer code and environment prefix, from products/<key>.cmake.
@@ -25,7 +47,7 @@
       Standalones' classes are listed too, but two apps are two processes: they never fail.
 
 products/*.cmake are the working folder's when it has them, else this repository's. Nothing here reads anything but
-the build folder and those, or writes anything but the files named.
+the build folder, the JSON named and those, or writes anything but the files named (and, for graft, the tree).
 """
 import argparse
 import glob
@@ -37,6 +59,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import time
 
 # The tree measured: the working folder when it has products/ (measure.yml runs this script from a checkout of its own,
 # .measure-tools/, over the ref it measures), else the one this script is in.
@@ -194,9 +217,11 @@ def sizes(args):
     return 0
 
 
-def bench(args):
+def load_runs(folder):
+    """{(key, editors): {run: data}} from a folder of the bench's JSON, each run's exit (<name>.exit, the workflow's)
+    taken in: a run that exited with an error is no good run, whatever its JSON says."""
     runs = {}
-    for path in sorted(glob.glob(os.path.join(args.dir, "bench-*.json"))):
+    for path in sorted(glob.glob(os.path.join(folder, "bench-*.json"))):
         m = re.match(r"bench-(\w+)-n(\d+)-r(\d+)\.json$", os.path.basename(path))
         if not m:
             continue
@@ -204,18 +229,31 @@ def bench(args):
             data = json.load(open(path, encoding="utf-8"))
         except (OSError, ValueError) as e:
             data = {"ok": False, "error": "unreadable: %s" % e}
-        runs.setdefault((m.group(1), int(m.group(2))), []).append((int(m.group(3)), data))
-    # each count's runs in their order (r10 after r9), the data alone
-    runs = {k: [d for _, d in sorted(v, key=lambda rv: rv[0])] for k, v in runs.items()}
+        # the run's exit beside its JSON (the workflow's): one that wrote its numbers and then failed is no good run
+        try:
+            code = int(open(path[:-len(".json")] + ".exit", encoding="utf-8").read().strip() or "0")
+        except (OSError, ValueError):
+            code = 0
+        if code != 0:
+            data = dict(data, ok=False, exit=code, wrote_json=bool(data.get("first_frame_ms")))
+        runs.setdefault((m.group(1), int(m.group(2))), {})[int(m.group(3))] = data
+    return runs
 
-    def spread(values, scale=1.0, fmt="{:.0f}"):
-        values = [v / scale for v in values if isinstance(v, (int, float)) and v >= 0]
-        if not values:
-            return "n/a"
-        med = statistics.median(values)
-        if len(values) == 1:
-            return fmt.format(med)
-        return (fmt + " ({}-{})").format(med, fmt.format(min(values)), fmt.format(max(values)))
+
+def spread(values, scale=1.0, fmt="{:.0f}"):
+    """The median of the numbers given and, for more than one, their range in brackets; n/a for none."""
+    values = [v / scale for v in values if isinstance(v, (int, float)) and v >= 0]
+    if not values:
+        return "n/a"
+    med = statistics.median(values)
+    if len(values) == 1:
+        return fmt.format(med)
+    return (fmt + " ({}-{})").format(med, fmt.format(min(values)), fmt.format(max(values)))
+
+
+def bench(args):
+    # each count's runs in their order (r10 after r9), the data alone
+    runs = {k: [v[r] for r in sorted(v)] for k, v in load_runs(args.dir).items()}
 
     md = ["### Editor bench", "",
           "Time from createEditorIfNeeded() to the first frame shown, in ms; memory in MB (resident; macOS's physical "
@@ -237,10 +275,12 @@ def bench(args):
 
         def mem(which):
             rss = [d.get("memory", {}).get(which, {}).get("rss_bytes") for d in good]
+            rss = [v for v in rss if isinstance(v, (int, float)) and v >= 0]
             other = [d.get("memory", {}).get(which, {}).get("footprint_bytes",
                      d.get("memory", {}).get(which, {}).get("private_bytes")) for d in good]
+            other = [v for v in other if isinstance(v, (int, float)) and v >= 0]
             text = spread(rss, MB)
-            if any(isinstance(v, (int, float)) and v >= 0 for v in other):
+            if other:
                 text += " / " + spread(other, MB)
             return text
 
@@ -250,9 +290,278 @@ def bench(args):
             spread([f.get("first") for f in warm_firsts]), spread([f.get("median") for f in warm_firsts]),
             spread([f.get("max") for f in warm_firsts]), mem("after_first"), mem("after_last")))
     bad = [(k, n) for (k, n), ds in runs.items() if not all(d.get("ok") for d in ds)]
+    crashed = ["%s at %d, run %d (exit %d)" % (k, n, i + 1, d["exit"]) for (k, n), ds in sorted(runs.items())
+               for i, d in enumerate(ds) if d.get("exit")]
+    bad = [b for b in bad if not all(d.get("exit") for d in runs[b] if not d.get("ok"))]
     if bad:
         md += ["", "Runs that did not show every editor: " + ", ".join("%s at %d" % b for b in sorted(bad))
                + " (their JSON says why)."]
+    if crashed:
+        md += ["", "Runs that exited with an error, left out of the numbers (a run's JSON, when it wrote one, and its "
+               "log are in the artifact): " + "; ".join(crashed) + "."]
+    write(args, None, md)
+    return 0
+
+
+def run_figures(d):
+    """A good run's figures for the paired table: the first editor's first frame, the later editors' median (two or
+    more editors), its processor's and its createEditorIfNeeded()'s times (the control: no FunkGui in the first), and
+    the memory after the first and after the last (resident, and macOS's footprint or Windows' private bytes)."""
+    inst = d.get("instances") or []
+
+    def num(v):
+        return v if isinstance(v, (int, float)) and v >= 0 else None
+
+    later = [num(i.get("first_frame_ms")) for i in inst[1:]]
+    later = [v for v in later if v is not None]
+    mem = d.get("memory", {})
+
+    def other(which):
+        m = mem.get(which, {})
+        return num(m.get("footprint_bytes", m.get("private_bytes")))
+
+    return {
+        "first": num(d.get("first_frame_ms", {}).get("first")),
+        "later": statistics.median(later) if later else None,
+        "processor": num(inst[0].get("processor_ms")) if inst else None,
+        "create": num(inst[0].get("create_editor_ms")) if inst else None,
+        "rss_first": num(mem.get("after_first", {}).get("rss_bytes")),
+        "rss_last": num(mem.get("after_last", {}).get("rss_bytes")),
+        "other_last": other("after_last"),
+    }
+
+
+PAIR_ROWS = (("first", "First editor's first frame (ms)", 1.0, "{:.0f}"),
+             ("later", "Later editors' first frame, median (ms)", 1.0, "{:.0f}"),
+             ("processor", "Control: processor made and prepared (ms)", 1.0, "{:.0f}"),
+             ("create", "Control: createEditorIfNeeded() (ms)", 1.0, "{:.0f}"),
+             ("rss_first", "Resident after the first (MB)", 1024.0 * 1024.0, "{:.1f}"),
+             ("rss_last", "Resident after the last (MB)", 1024.0 * 1024.0, "{:.1f}"),
+             ("other_last", "Footprint / private bytes after the last (MB)", 1024.0 * 1024.0, "{:.1f}"))
+
+
+def pair(args):
+    a_runs, b_runs = load_runs(args.a), load_runs(args.b)
+    report = {"a": args.a_name, "b": args.b_name, "rows": []}
+    md = ["### Editor bench, paired: %s (A) and %s (B) on this runner" % (args.a_name, args.b_name), "",
+          "The bench ran A, B, A, B, ... for each product and count of editors, so each pair shares the runner's state "
+          "of that moment. A and B are each side's median over its good runs and, in brackets, the range; B - A is the "
+          "median of the pairs' differences and their range, a pair counted only when both its runs are good. Pair 1 "
+          "(the first launch of each, whose caches may be cold) is left out of the medians when there are more pairs, "
+          "and given apart. The control rows hold no FunkGui code (the processor) or little (createEditorIfNeeded()): "
+          "a difference there is the runner's, and bounds what the other rows can say.", ""]
+    for key_n in sorted(set(a_runs) | set(b_runs)):
+        key, n = key_n
+        a, b = a_runs.get(key_n, {}), b_runs.get(key_n, {})
+        pairs = sorted(set(a) & set(b))
+        good = [r for r in pairs if a[r].get("ok") and b[r].get("ok")]
+        warm = [r for r in good if r != 1] if len(good) > 1 else good
+        bad_a = [r for r in sorted(a) if not a[r].get("ok")]
+        bad_b = [r for r in sorted(b) if not b[r].get("ok")]
+        md += ["#### %s, %d editor%s: %d of %d pairs good" % (key, n, "" if n == 1 else "s", len(good), len(pairs)),
+               "", "| | A | B | B - A, paired | B - A, pair 1 |", "| --- | ---: | ---: | ---: | ---: |"]
+        row_report = {"key": key, "editors": n, "pairs": len(pairs), "good_pairs": len(good), "failed_a": bad_a,
+                      "failed_b": bad_b, "figures": {}}
+        for field, label, scale, fmt in PAIR_ROWS:
+            fa = {r: run_figures(a[r])[field] for r in warm}
+            fb = {r: run_figures(b[r])[field] for r in warm}
+            if all(v is None for v in list(fa.values()) + list(fb.values())):
+                continue
+            diffs = [fb[r] - fa[r] for r in warm if fa[r] is not None and fb[r] is not None]
+            p1 = ""
+            if 1 in good and len(good) > 1:
+                x, y = run_figures(a[1])[field], run_figures(b[1])[field]
+                p1 = ("{:+" + fmt[2:]).format((y - x) / scale) if x is not None and y is not None else "n/a"
+            dtext = "n/a"
+            if diffs:
+                dfmt = "{:+" + fmt[2:]
+                med = statistics.median(diffs) / scale
+                dtext = dfmt.format(med) + (" (%s to %s)" % (dfmt.format(min(diffs) / scale),
+                                                             dfmt.format(max(diffs) / scale)) if len(diffs) > 1 else "")
+            md.append("| %s | %s | %s | %s | %s |" % (label, spread(fa.values(), scale, fmt),
+                                                      spread(fb.values(), scale, fmt), dtext, p1))
+            row_report["figures"][field] = {"a": [fa[r] for r in warm], "b": [fb[r] for r in warm], "b_minus_a": diffs}
+        if bad_a or bad_b:
+            md += ["", "Runs that failed (their pairs left out): " + "; ".join(
+                ["A run %d%s" % (r, " (exit %d)" % a[r]["exit"] if a[r].get("exit") else "") for r in bad_a]
+                + ["B run %d%s" % (r, " (exit %d)" % b[r]["exit"] if b[r].get("exit") else "") for r in bad_b]) + "."]
+        md.append("")
+        report["rows"].append(row_report)
+    write(args, report, md)
+    return 0
+
+
+def sizes_diff(args):
+    a, b = (json.load(open(p, encoding="utf-8")) for p in (args.a, args.b))
+    key = lambda r: (r.get("key", ""), r["item"])
+    items_a = {key(r): r for r in a["items"]}
+    order = [key(r) for r in b["items"]] + [k for k in (key(r) for r in a["items"]) if k not in
+                                            {key(r) for r in b["items"]}]
+
+    def n(v):
+        return "" if v is None else "{:,}".format(v)
+
+    def d(x, y):
+        return "" if x is None or y is None else "{:+,}".format(y - x)
+
+    items_b = {key(r): r for r in b["items"]}
+    md = ["### Sizes, paired: %s (A) and %s (B), %s" % (args.a_name, args.b_name, b["platform"]), "",
+          "The binaries are the figures to compare: a bundle carries what the build put beside its binary (the shader "
+          "compiler, the shaders), which the way each side got its shader compiler can change. " + args.shaderc, "",
+          "| Product | Item | Binary A | Binary B | B - A | Stripped A | Stripped B | B - A | Bundle A | Bundle B |"
+          " B - A |", "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
+    rows = []
+    for k in order:
+        ra, rb = items_a.get(k, {}), items_b.get(k, {})
+        r = rb or ra
+        cells = []
+        for f in ("binary_bytes", "stripped_bytes", "bytes"):
+            x, y = ra.get(f), rb.get(f)
+            cells += [n(x), n(y), d(x, y)]
+        md.append("| %s | %s | %s |" % (r.get("product", ""), r["item"], " | ".join(cells)))
+        rows.append({"key": k[0], "item": k[1], "a": ra, "b": rb})
+    if b["platform"] == "windows-x64":
+        md += ["", "Windows' binaries carry no symbols (their debug information is in the .pdb): stripped is as built."]
+    write(args, {"a": args.a_name, "b": args.b_name, "platform": b["platform"], "items": rows}, md)
+    return 0
+
+
+def graft(args):
+    """The tools (the editor bench and its CMake) put into a tree measured, so that every ref is measured by the same
+    bench: Tools/editor-bench/ and cmake/EditorBench.cmake replaced by the tools' own, and the include and the loop
+    appended to CMakeLists.txt when it has none. Prints what it did: no, yes, or its files only."""
+    tree, tools = os.path.abspath(args.tree), os.path.abspath(args.tools)
+    if tree == tools:
+        print("no")
+        return 0
+    bench_dir = os.path.join(tree, "Tools", "editor-bench")
+    before = {}
+    for path in glob.glob(os.path.join(bench_dir, "*")) + [os.path.join(tree, "cmake", "EditorBench.cmake")]:
+        if os.path.isfile(path):
+            before[os.path.relpath(path, tree)] = open(path, "rb").read()
+    shutil.rmtree(bench_dir, ignore_errors=True)
+    shutil.copytree(os.path.join(tools, "Tools", "editor-bench"), bench_dir)
+    shutil.copyfile(os.path.join(tools, "cmake", "EditorBench.cmake"), os.path.join(tree, "cmake", "EditorBench.cmake"))
+    after = {}
+    for path in glob.glob(os.path.join(bench_dir, "*")) + [os.path.join(tree, "cmake", "EditorBench.cmake")]:
+        after[os.path.relpath(path, tree)] = open(path, "rb").read()
+    lists = os.path.join(tree, "CMakeLists.txt")
+    text = open(lists, encoding="utf-8").read()
+    if not re.search(r"^include\(EditorBench\)", text, re.M):
+        with open(lists, "a", encoding="utf-8", newline="\n") as f:
+            f.write("\ninclude(EditorBench)\nforeach(_k IN LISTS _fp_products)\n  fp_add_editor_bench(${_k})\n"
+                    "endforeach()\n")
+        print("yes")
+    elif before != after:
+        print("its files only")
+    else:
+        print("no")
+    return 0
+
+
+def crashed_frames_ips(path, count):
+    """(title, [frame lines]) of a macOS crash report (.ips: a JSON header line, then the report's JSON): the thread
+    that crashed, its first `count` frames, each as image`symbol + offset."""
+    text = open(path, encoding="utf-8", errors="replace").read()
+    header, _, body = text.partition("\n")
+    try:
+        head, report = json.loads(header), json.loads(body)
+    except ValueError as e:
+        return ("%s: not a crash report this script reads (%s)" % (os.path.basename(path), e), [])
+    images = report.get("usedImages", [])
+    threads = report.get("threads", [])
+    crashed = next((t for t in threads if t.get("triggered")), None)
+    if crashed is None and isinstance(report.get("faultingThread"), int) and report["faultingThread"] < len(threads):
+        crashed = threads[report["faultingThread"]]
+    exc = report.get("exception", {})
+    proc = report.get("procName") or head.get("app_name") or head.get("name") or "?"
+    parent = report.get("parentProc")
+    title = "%s: %s (pid %s%s), %s %s, thread %s%s" % (
+        os.path.basename(path), proc, report.get("pid", "?"), (", parent " + parent) if parent else "",
+        exc.get("type", "?"), exc.get("signal", ""),
+        report.get("faultingThread", "?"),
+        (" (" + crashed["queue"] + ")") if crashed and crashed.get("queue") else "")
+    lines = []
+    for i, f in enumerate((crashed or {}).get("frames", [])[:count]):
+        img = images[f["imageIndex"]] if isinstance(f.get("imageIndex"), int) and f["imageIndex"] < len(images) else {}
+        name = img.get("name") or os.path.basename(img.get("path", "")) or "?"
+        sym = f.get("symbol")
+        where = ("%s + %s" % (sym, f.get("symbolLocation", 0))) if sym else "0x%x" % f.get("imageOffset", 0)
+        lines.append("%2d  %s  %s" % (i, name, where))
+    return (title, lines)
+
+
+def crashed_frames_lldb(path, count):
+    """(title, [frame lines]) of lldb's output after a stop: the last block of the thread marked `*` (the one
+    `thread backtrace all` printed, after the shorter one the stop printed), its first frames."""
+    lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
+    best, block = (None, []), None
+    for line in lines:
+        if re.match(r"^\* thread #\d+", line.strip()) and not re.match(r"^\s*\*?\s*frame #", line):
+            block = (os.path.basename(path) + ": " + line.strip()[2:], [])
+            continue
+        if block is not None and re.match(r"^\s*\*?\s*frame #\d+", line):
+            if len(block[1]) < count:
+                block[1].append(line.strip().lstrip("* ").strip())
+            best = block
+            continue
+        block = None
+    title, frames = best
+    return (title or os.path.basename(path) + ": no stopped thread in this output", frames)
+
+
+def reports(args):
+    """macOS: every crash report (.ips) newer than the marker file, whichever process it names, waited for up to
+    `--wait` seconds (ReportCrash writes one a little after the process went), then 2 s more for a second process's
+    (a validator's child and its parent); each copied into --dest as <stem>-<process>-<n>.ips and its crashed thread's
+    frames printed. None: said."""
+    mark = os.path.getmtime(args.mark)
+    folder = os.path.expanduser(args.dir)
+
+    def newer():
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            return []
+        out = []
+        for n in sorted(names):
+            path = os.path.join(folder, n)
+            if n.endswith(".ips") and os.path.isfile(path) and os.path.getmtime(path) > mark:
+                out.append(path)
+        return out
+
+    found = []
+    for _ in range(max(1, int(args.wait))):
+        found = newer()
+        if found:
+            break
+        time.sleep(1)
+    if found:
+        time.sleep(2)  # written whole, and a second process's
+        found = newer()
+    md = [("**" + args.title + "**") if args.title else ""]
+    if not found:
+        md[0] += ": no crash report within %d s" % int(args.wait)
+        md.append("")
+    else:
+        md[0] += ": %d crash report%s" % (len(found), "" if len(found) == 1 else "s")
+        md.append("")
+        os.makedirs(args.dest, exist_ok=True)
+        for i, path in enumerate(found, 1):
+            proc = re.sub(r"[^A-Za-z0-9_.-]", "_", os.path.basename(path).split("-")[0]) or "process"
+            kept = os.path.join(args.dest, "%s-%s-%d.ips" % (args.stem, proc, i))
+            shutil.copyfile(path, kept)
+            title, frames = crashed_frames_ips(kept, args.frames)
+            md += ["#### " + title, "", "```"] + (frames or ["(no frames)"]) + ["```", ""]
+    write(args, None, md)
+    return 0
+
+
+def stack(args):
+    md = []
+    for path in args.files:
+        title, frames = (crashed_frames_lldb if args.lldb else crashed_frames_ips)(path, args.frames)
+        md += ["#### " + title, "", "```"] + (frames or ["(no frames)"]) + ["```", ""]
     write(args, None, md)
     return 0
 
@@ -347,13 +656,47 @@ def main():
     b = sub.add_parser("bench")
     b.add_argument("--dir", required=True)
     b.add_argument("--md")
+    pr = sub.add_parser("pair")
+    pr.add_argument("--a", required=True)
+    pr.add_argument("--b", required=True)
+    pr.add_argument("--a-name", default="A")
+    pr.add_argument("--b-name", default="B")
+    pr.add_argument("--json")
+    pr.add_argument("--md")
+    sd = sub.add_parser("sizes-diff")
+    sd.add_argument("--a", required=True)
+    sd.add_argument("--b", required=True)
+    sd.add_argument("--a-name", default="A")
+    sd.add_argument("--b-name", default="B")
+    sd.add_argument("--shaderc", default="")
+    sd.add_argument("--json")
+    sd.add_argument("--md")
+    st = sub.add_parser("stack")
+    st.add_argument("files", nargs="+")
+    st.add_argument("--lldb", action="store_true")
+    st.add_argument("--frames", type=int, default=25)
+    st.add_argument("--md")
+    rp = sub.add_parser("reports")
+    rp.add_argument("--mark", required=True)
+    rp.add_argument("--dest", required=True)
+    rp.add_argument("--stem", required=True)
+    rp.add_argument("--title", default="")
+    rp.add_argument("--dir", default="~/Library/Logs/DiagnosticReports")
+    rp.add_argument("--wait", type=int, default=20)
+    rp.add_argument("--frames", type=int, default=25)
+    rp.add_argument("--md")
+    g = sub.add_parser("graft")
+    g.add_argument("--tree", required=True)
+    g.add_argument("--tools", required=True)
     sub.add_parser("products")
     o = sub.add_parser("objc")
     o.add_argument("--build", required=True)
     o.add_argument("--json")
     o.add_argument("--md")
     args = p.parse_args()
-    return {"sizes": sizes, "bench": bench, "objc": objc, "products": list_products}[args.cmd](args)
+    return {"sizes": sizes, "bench": bench, "objc": objc, "products": list_products, "pair": pair,
+            "sizes-diff": sizes_diff, "graft": graft, "stack": stack,
+            "reports": reports}[args.cmd](args)
 
 
 if __name__ == "__main__":

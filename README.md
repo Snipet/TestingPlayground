@@ -2902,8 +2902,22 @@ artifact `measure-<platform>` (JSON and logs, 30 days):
 - on macOS, the Objective-C classes each bundle defines, and any the two products' plug-in bundles share (none may: a
   host loads both; the Standalones are two processes, listed only);
 - [pluginval](https://github.com/Tracktion/pluginval) (a pinned release, checked by its SHA-256, at strictness 5 with
-  its GUI tests on) on every VST3, and on macOS every AU, and `auval -strict` on both Audio Units;
-- the editor bench at 1 and at 8 editors.
+  its GUI tests on) on every VST3, and on macOS every AU, and `auval -strict` on both Audio Units (the Audio Units
+  copied into the runner's own Components folder and registered first: pluginval and auval find one only so;
+  `-f pluginval_runs=<count>` validates each that many times, each run with its own random seed, printed; on macOS a
+  validator's failed run keeps every crash report written meanwhile, whichever process it names, its frames shown;
+  `-f pluginval_formats=AU` validates those formats alone, and on macOS `-f pluginval_lldb=true` runs each pluginval
+  run under `lldb`, which stops it at a fault before pluginval's own handler exits, the stopped thread's frames shown);
+- the editor bench at 1 and at 8 editors (a run that exits with an error, even after it wrote its numbers, counts as
+  failed and is left out of them; on macOS its crash report is kept and its crashed thread's frames shown), and on
+  macOS with `-f crash_hunt=<count>` each product's bench at 1 editor that many times under `lldb`, every crash's
+  backtrace kept.
+
+Two runs land on two of GitHub's machines, which differ more than a pin may change the figures: to compare, give
+`-f baseline_ref=<the other side>` (a pull request that changes the tools does so with its base), and the same runner
+builds both refs alike (shaderc got the same way on both) and runs the bench on the two in turn, its summary giving
+both sides' sizes and the bench's paired differences, with the processor's and `createEditorIfNeeded()`'s times as
+the control (the validators check the measured ref alone).
 
 The tools are the workflow's own commit's: a ref from before them is measured with them put into its tree, so both
 sides are measured alike. The validators and the bench run in the probes' sandbox (no store of a user's, nothing
