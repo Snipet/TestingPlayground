@@ -7,6 +7,7 @@
 #include "editor/CodeAssist.h"
 #include "editor/DialLayout.h"
 #include "editor/DisplayItem.h"
+#include "editor/DrawChecks.h"
 #include "editor/Dropdown.h"
 #include "editor/GuiItems.h"
 #include "editor/GuiView.h"
@@ -3219,6 +3220,8 @@ namespace playground::ui
         std::string clipboardText() const override { return host_.clipboardText(); }
         void announce(std::string_view text, Announce priority) override { host_.announce(text, priority); }
         void a11yFocus(uint32_t itemId) override { host_.a11yFocus(itemId); }
+        float dpi() const override { return host_.dpi(); }                        // FunkGui v0.29.0
+        void setWindowTitle(std::string_view utf8) override { host_.setWindowTitle(utf8); }   // v0.29.0
 
     private:
         Panel& panel_;
@@ -9300,6 +9303,7 @@ namespace playground::ui
 
     void Panel::draw(funkgui::Canvas& c, const funkgui::Theme& hostTheme)
     {
+        FP_COUNT_REJECTED(c);                            // probes only: DrawChecks.h
         // What this frame draws is what needsDraw() compares with from now on.
         undrawn_ = false;
         settling_ = false;
@@ -10040,6 +10044,13 @@ namespace playground::ui
 
     bool Panel::key(const funkgui::KeyEvent& e)
     {
+        // F1 to F12 and Insert, which FunkGui's hosts deliver since v0.29.0 (the keys after Key::space): never the
+        // editor's. Answered false before anything else (no input noted, nothing drawn again), so the plug-in's host
+        // keeps them, as it did when FunkGui never asked.
+        static_assert(static_cast<int>(funkgui::Key::f1) == static_cast<int>(funkgui::Key::space) + 1,
+                      "the keys after space are v0.29.0's F1 to F12 and Insert");
+        if (static_cast<int>(e.key) > static_cast<int>(funkgui::Key::space))
+            return false;
         noteInput();
         dirty_ = true;
         if (settings_.isOpen())

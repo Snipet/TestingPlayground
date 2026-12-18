@@ -1109,9 +1109,11 @@ PROBE(plugin, sandbox)
         const std::string server = "server/" + std::string(pg::product::kName) + "MCP", helper = "server/" + pg::sandbox::helperName();
         P.eq("mcpb.programs", static_cast<int>(entries.count(server) + entries.count(helper)), 2);
         int licences = 0;
-        for (const char* l : { "JetBrainsMono-LICENSE.txt", "bgfx-LICENSE.txt", "bx-LICENSE.txt", "bimg-LICENSE.txt", "bgfx.cmake-LICENSE.txt" })
+        // FunkGui's (since v0.29.0 its core's vendored stb and nanosvg too) and the bundled face's
+        for (const char* l : { "JetBrainsMono-LICENSE.txt", "bgfx-LICENSE.txt", "bx-LICENSE.txt", "bimg-LICENSE.txt",
+                               "bgfx.cmake-LICENSE.txt", "stb-LICENSE.txt", "nanosvg-LICENSE.txt" })
             licences += static_cast<int>(entries.count(std::string("licences/") + l));
-        P.eq("mcpb.licences", licences, 5);
+        P.eq("mcpb.licences", licences, 7);
     }
 
     // ---- HANG: a helper that never answers a render ----------------------------------------------------------------------

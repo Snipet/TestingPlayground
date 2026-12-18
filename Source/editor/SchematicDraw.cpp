@@ -858,7 +858,8 @@ namespace playground::ui::sch
         const float half = 0.5f * r.h - 2.0f;
         int m = 0;
         const auto point = [&](int i) {
-            const float y = std::clamp((volts[static_cast<std::size_t>(i)] - centre) / range, -1.0f, 1.0f);
+            const float u = (volts[static_cast<std::size_t>(i)] - centre) / range;
+            const float y = std::clamp(std::isnan(u) ? 0.0f : u, -1.0f, 1.0f);   // a NaN: the middle, as 0 V about 0
             xs[m] = r.x + 2.0f + (r.w - 4.0f) * static_cast<float>(i) / static_cast<float>(width - 1);
             ys[m] = r.centreY() - y * half;
             ++m;

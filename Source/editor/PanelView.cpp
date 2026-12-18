@@ -5,6 +5,7 @@
 
 #include "editor/ChatStyle.h"
 #include "editor/DisplayItem.h"
+#include "editor/DrawChecks.h"
 #include "editor/Theme.h"
 
 #include <funkgui/canvas/Canvas.h>
@@ -195,6 +196,7 @@ namespace playground::sandbox
     // labels and dividers, its items in their theme (clipped to the area), and its scroll bars.
     void View::draw(funkgui::Canvas& c, const funkgui::Theme& hostTheme)
     {
+        FP_COUNT_REJECTED(c);                            // probes only: DrawChecks.h
         const funkgui::Theme th = ui::productTheme(hostTheme);
         const ui::chat::Palette pal = ui::chat::palette(th);
         c.rrect(0.0f, 0.0f, static_cast<float>(width()), static_cast<float>(height()), 0.0f, pal.card);

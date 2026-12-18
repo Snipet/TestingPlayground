@@ -79,6 +79,14 @@ namespace playground::ui
         void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
         void mouseMagnify(const juce::MouseEvent&, float scaleFactor) override;   // Panel::magnify (FunkGui F1)
         bool keyPressed(const juce::KeyPress&) override;
+        // FunkGui v0.29.0's EditorHost ("Keys" in its EditorHost.h): Panel::keyUp for the held keys JUCE no longer
+        // reports down, true only for a release of a key whose press the Panel consumed; focusLost forgets the held
+        // keys and sends no ups.
+        bool keyStateChanged(bool isKeyDown) override;
+        void focusLost(FocusChangeType) override;
+        // As FunkGui's EditorHost: an editor that leaves its window forgets its held keys, with no keyUp, so a host
+        // that moves the editor to another window never sends the Panel a release for a press made in the old one.
+        void parentHierarchyChanged() override;
         bool isInterestedInFileDrag(const juce::StringArray&) override;
         void filesDropped(const juce::StringArray&, int, int) override;
         void fileDragEnter(const juce::StringArray&, int, int) override;
@@ -108,9 +116,10 @@ namespace playground::ui
         bool   copyText(std::string_view utf8) override;
         std::string clipboardText() const override;
         void   announce(std::string_view text, Announce priority) override;
+        float  dpi() const override;                 // FunkGui v0.29.0: the next frame's device px per logical px
 
         void frame(double now);                      // tick, record, and rasterise when the picture changed
-        bool sameAsLast(const funkgui::PrimList&) const;
+        bool sameAsLast(const funkgui::PrimList&);
         void keepAsLast(const funkgui::PrimList&);
         void applyTheme(int idx);
         void updateCursor();
@@ -142,15 +151,25 @@ namespace playground::ui
         double   seconds_ = 0.0;                     // the Panel's clock: the sum of its dts
         uint32_t ticks_ = 0;
 
-        // The picture: the last frame rasterised, and its primitives (to tell a frame that changed).
+        // The picture: the last frame rasterised, and its recording (to tell a frame that changed: its info, and
+        // every list FunkGui's sameDrawing compares, gradients and text runs included since v0.29.0).
         juce::Image image_;
-        std::vector<funkgui::Prim> lastPrims_;
-        std::vector<funkgui::ShaderDraw> lastShaders_;
-        std::vector<funkgui::ImageDraw> lastImages_;
-        funkgui::FrameInfo lastInfo_{};
+        funkgui::PrimList lastList_;
+        funkgui::FrameInfo& lastInfo_ = lastList_.info;
         bool dirty_ = true;                          // a change not rasterised yet (the 30 Hz cap held it)
 
         // Input.
+        // The keys keyPressed() delivered and JUCE has not reported released yet, in the order pressed (FunkGui
+        // v0.29.0's EditorHost's HeldKey): the JUCE key code, the last KeyEvent sent (repeat false), whether its
+        // release reaches Panel::keyUp (not typed text) and whether the Panel consumed a press of it.
+        struct HeldKey
+        {
+            int code = 0;
+            funkgui::KeyEvent ev{};
+            bool sendsUp = false;
+            bool consumed = false;
+        };
+        std::vector<HeldKey> heldKeys_;
         std::optional<juce::MouseInputSource> dragSource_;
         bool unbounded_ = false;
         juce::Point<float> dragScreen_;

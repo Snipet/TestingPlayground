@@ -2,6 +2,7 @@
 #include "installer/Panel.h"
 
 #include "editor/ChatStyle.h"
+#include "editor/DrawChecks.h"
 #include "editor/LogoMark.h"
 #include "editor/Theme.h"
 
@@ -1211,10 +1212,20 @@ namespace playground::installer
     bool Panel::key(const funkgui::KeyEvent& e)
     {
         using funkgui::Key;
+        // F1 to F12 and Insert, which FunkGui's hosts deliver since v0.29.0 (the keys after Key::space): never the
+        // installer's, answered false before anything else, as when FunkGui never asked.
+        static_assert(static_cast<int>(Key::f1) == static_cast<int>(Key::space) + 1,
+                      "the keys after space are v0.29.0's F1 to F12 and Insert");
+        if (static_cast<int>(e.key) > static_cast<int>(Key::space))
+            return false;
         const auto cs = controls();
         const int i = focusIndex(cs);
         switch (e.key)
         {
+            // F1 to F12 and Insert (FunkGui v0.29.0 delivers them): never the installer's, answered false.
+            case Key::f1: case Key::f2: case Key::f3: case Key::f4: case Key::f5: case Key::f6:
+            case Key::f7: case Key::f8: case Key::f9: case Key::f10: case Key::f11: case Key::f12: case Key::insert:
+                return false;
             case Key::enter:
                 // One press, one button: a held Return's repeats, and a Return as a page appears, press nothing.
                 if (returnLatched_ || now_ - shownAt_ < kHold)
@@ -1467,6 +1478,7 @@ namespace playground::installer
 
     void Panel::draw(funkgui::Canvas& c, const funkgui::Theme& th)
     {
+        FP_COUNT_REJECTED(c);                            // probes only: DrawChecks.h
         const chat::Palette p = chat::palette(th);
         const Layout L = layout();
         c.rrect(0.0f, 0.0f, kW, kH, 0.0f, th.ground);

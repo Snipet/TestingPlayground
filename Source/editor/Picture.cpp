@@ -8,6 +8,7 @@
 #include "editor/CodeAssist.h"
 #include "editor/Columns.h"
 #include "editor/DisplayItem.h"
+#include "editor/DrawChecks.h"
 #include "editor/GuiLayout.h"
 #include "editor/Items.h"
 #include "editor/Panel.h"
@@ -485,6 +486,7 @@ namespace playground
 
             void draw(funkgui::Canvas& c, const funkgui::Theme& hostTheme) override
             {
+                FP_COUNT_REJECTED(c);                            // probes only: DrawChecks.h
                 const funkgui::Theme th = ui::productTheme(hostTheme);
                 const funkgui::TextEditorOptions o;      // the tab editor's own marks: its DecorationInks
                 ui::sch::Inks k = ui::sch::inksFor(th, o.inks.error.resolve(th), o.inks.warning.resolve(th), ui::codeSecond(th), false);

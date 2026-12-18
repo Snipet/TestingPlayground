@@ -3,6 +3,7 @@
 // Panel cannot tell the hosts apart but by the pixels' path.
 #include "editor/nogpu/SoftEditorHost.h"
 
+#include <funkgui/canvas/FrameCompare.h>
 #include <funkgui/canvas/SoftRaster.h>
 #include <funkgui/juce/MenuLook.h>
 #include <funkgui/params/ParamPort.h>
@@ -72,10 +73,27 @@ namespace playground::ui
             return ext.find_first_of("*?;, ") == std::string_view::npos ? fromUtf8(ext) : juce::String();
         }
 
-        template <typename T>
-        bool sameBytes(const std::vector<T>& a, const std::vector<T>& b)
+        // FunkGui v0.29.0's EditorHost: F1..F12 as Key::f1..f12 (JUCE's codes are consecutive on every platform).
+        bool isFunctionKey(int code)
         {
-            return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(T)) == 0);
+            return code >= juce::KeyPress::F1Key && code <= juce::KeyPress::F12Key;
+        }
+        funkgui::Key functionKey(int code)
+        {
+            return static_cast<funkgui::Key>(static_cast<int>(funkgui::Key::f1) + (code - juce::KeyPress::F1Key));
+        }
+
+        // And whether a key's release reaches Panel::keyUp: keys do; typed text does not (a character is a key only
+        // in a chord, cmd or ctrl held; ctrl with alt is AltGr's text off macOS).
+        bool sendsKeyUp(const funkgui::KeyEvent& ev)
+        {
+            if (ev.key != funkgui::Key::character)
+                return true;
+           #if JUCE_MAC
+            return ev.mods.cmd || ev.mods.ctrl;
+           #else
+            return (ev.mods.cmd || ev.mods.ctrl) && !(ev.mods.ctrl && ev.mods.alt);
+           #endif
         }
     }
 
@@ -256,25 +274,22 @@ namespace playground::ui
         repaint();
     }
 
-    bool SoftEditorHost::sameAsLast(const funkgui::PrimList& list) const
+    bool SoftEditorHost::sameAsLast(const funkgui::PrimList& list)
     {
-        const funkgui::FrameInfo& a = list.info;
-        const funkgui::FrameInfo& b = lastInfo_;
-        if (a.logicalW != b.logicalW || a.logicalH != b.logicalH || a.dpi != b.dpi || a.theme != b.theme
-            || a.textGamma != b.textGamma || std::memcmp(&a.clear, &b.clear, sizeof a.clear) != 0)
+        if (list.info.theme != lastInfo_.theme)
             return false;
+        // FunkGui's sameDrawing (v0.29.0: gradients and text runs too) compares the clock as well when a frame has a
+        // shader draw, since a GPU shader may animate with it; SoftRaster draws a shader as its still placeholder, so
+        // the clock is no part of this picture and is left out, as before.
+        lastList_.info.seconds = list.info.seconds;
         // A picture's pixels may change under the same id (the registry's): those frames list an image draw, and
         // are drawn again whenever anything else moves; a frame with pictures alone in motion is rare.
-        return sameBytes(list.prims, lastPrims_) && sameBytes(list.shaders, lastShaders_)
-            && sameBytes(list.images, lastImages_);
+        return funkgui::sameDrawing(list, lastList_);
     }
 
     void SoftEditorHost::keepAsLast(const funkgui::PrimList& list)
     {
-        lastInfo_ = list.info;
-        lastPrims_ = list.prims;
-        lastShaders_ = list.shaders;
-        lastImages_ = list.images;
+        lastList_ = list;
     }
 
     void SoftEditorHost::paint(juce::Graphics& g)
@@ -325,6 +340,13 @@ namespace playground::ui
             case Cursor::grabbing:     setMouseCursor(MC::DraggingHandCursor); break;   // JUCE has no closed hand
             case Cursor::copy:         setMouseCursor(MC::CopyingCursor); break;
             case Cursor::notAllowed:   setMouseCursor(MC::NormalCursor); break;         // the refusal shows in the frame
+            // FunkGui v0.29.0's six, as its EditorHost maps them
+            case Cursor::text:         setMouseCursor(MC::IBeamCursor); break;
+            case Cursor::resizeNwSe:   setMouseCursor(MC::TopLeftCornerResizeCursor); break;
+            case Cursor::resizeNeSw:   setMouseCursor(MC::TopRightCornerResizeCursor); break;
+            case Cursor::resizeAll:    setMouseCursor(MC::UpDownLeftRightResizeCursor); break;
+            case Cursor::wait:         setMouseCursor(MC::WaitCursor); break;
+            case Cursor::progress:     setMouseCursor(MC::WaitCursor); break;
         }
     }
 
@@ -429,6 +451,8 @@ namespace playground::ui
         else if (code == KP::returnKey)        ev.key = Key::enter;
         else if (code == KP::backspaceKey)     ev.key = Key::backspace;
         else if (code == KP::deleteKey)        ev.key = Key::del;
+        else if (isFunctionKey(code))          ev.key = functionKey(code);          // FunkGui v0.29.0
+        else if (KP::insertKey > 0 && code == KP::insertKey) ev.key = Key::insert;      // v0.29.0; none on macOS
         else if (code == KP::spaceKey)
         {
             ev.key = Key::space;
@@ -451,10 +475,73 @@ namespace playground::ui
             ev.key = Key::character;
             ev.ch = ch;
         }
+        // FunkGui v0.29.0's EditorHost ("Keys"): a key already held is the system's auto-repeat.
+        const auto isThisKey = [code](const HeldKey& h) { return h.code == code; };
+        ev.repeat = std::any_of(heldKeys_.begin(), heldKeys_.end(), isThisKey);
         nudgeFullRate();
         const bool used = panel_->key(ev);
+        // Looked up again after key(): the list may have changed under it (a focus change clears it).
+        auto it = std::find_if(heldKeys_.begin(), heldKeys_.end(), isThisKey);
+        if (it == heldKeys_.end())
+            it = heldKeys_.insert(heldKeys_.end(), HeldKey{});
+        it->code = code;
+        it->ev = ev;
+        it->ev.repeat = false;                       // the release is no repeat
+        it->sendsUp = sendsKeyUp(ev);
+        it->consumed = it->consumed || used;
         updateCursor();
         return used;
+    }
+
+    // FunkGui v0.29.0's EditorHost::keyStateChanged: JUCE calls this when a key goes down (before keyPressed) and when
+    // one comes up; both look for released keys, taken out of the list before any keyUp. Only a release may answer
+    // true.
+    bool SoftEditorHost::keyStateChanged(bool isKeyDown)
+    {
+        if (heldKeys_.empty())
+            return false;
+        std::vector<HeldKey> released;
+        for (auto it = heldKeys_.begin(); it != heldKeys_.end();)
+        {
+            if (juce::KeyPress::isKeyCurrentlyDown(it->code))
+                ++it;
+            else
+            {
+                released.push_back(*it);
+                it = heldKeys_.erase(it);
+            }
+        }
+        bool consumed = false;
+        for (const HeldKey& h : released)
+        {
+            if (!h.sendsUp)
+                continue;
+            nudgeFullRate();
+            panel_->keyUp(h.ev);
+            consumed = consumed || h.consumed;
+        }
+        if (!released.empty())
+            updateCursor();
+        return consumed && !isKeyDown;
+    }
+
+    void SoftEditorHost::focusLost(FocusChangeType cause)
+    {
+        heldKeys_.clear();                           // the releases go to whatever has the focus now: no keyUp
+        juce::AudioProcessorEditor::focusLost(cause);
+    }
+
+    void SoftEditorHost::parentHierarchyChanged()
+    {
+        if (getPeer() == nullptr)
+            heldKeys_.clear();                       // it left its window: its held keys go, with no keyUp
+        juce::AudioProcessorEditor::parentHierarchyChanged();
+    }
+
+    // FunkGui v0.29.0's HostServices::dpi(): the next frame's dpi, as frame() makes it.
+    float SoftEditorHost::dpi() const
+    {
+        return deviceScale() * zoomScale_;
     }
 
     bool SoftEditorHost::isInterestedInFileDrag(const juce::StringArray& files)

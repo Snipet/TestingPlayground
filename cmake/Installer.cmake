@@ -167,16 +167,7 @@ namespace @FP_NAMESPACE@::installer::info
   funkgui_configure_product(Installer PRODUCT "${FP_INSTALLER_NAME}" OBJC_PREFIX ${_objc} ENV_PREFIX ${_env}
                             PREFS_FOLDER "${FP_INSTALLER_NAME}")
   funkgui_compile_shaders(Installer)
-  funkgui_add_font(Installer)
-  if(FP_WINDOWS AND NOT FP_WITH_GPU)
-    # Without FunkGui's GPU layer funkgui_add_font copies nothing: the bundled face's licence (OFL) beside the exe.
-    get_property(_fg_root GLOBAL PROPERTY FUNKGUI_SOURCE_DIR)
-    add_custom_command(TARGET Installer PRE_LINK
-        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:Installer>/licences"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_fg_root}/fonts/JetBrainsMono-LICENSE.txt"
-                "$<TARGET_FILE_DIR:Installer>/licences"
-        VERBATIM)
-  endif()
+  funkgui_add_font(Installer)                    # its licences, with or without the GPU layer (FunkGui v0.29.0)
 
   # ---- its payload: the products' bundles and extensions, then the app's signature over them -----------------------
   list(JOIN _items "|" _items_arg)
@@ -206,7 +197,7 @@ namespace @FP_NAMESPACE@::installer::info
   target_sources(${_probes} PRIVATE ${_engine_src} ${_probe_src} ${FP_PROBE_ROOT}/common/ProbeMain.cpp)
   fp_warn_sources(${_probe_src})
   target_include_directories(${_probes} PRIVATE ${FP_SOURCE_ROOT} ${_gen} ${FP_PROBE_ROOT}/common)
-  target_compile_definitions(${_probes} PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
+  target_compile_definitions(${_probes} PRIVATE FP_PROBES=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
                                                 PROBE_DEFAULT_OUT_DIR="${CMAKE_BINARY_DIR}/probe-out/installer")
   target_link_libraries(${_probes} PRIVATE fp_flags juce::juce_gui_basics FunkGui::core FunkGui::harness
                                    PUBLIC juce::juce_recommended_config_flags)

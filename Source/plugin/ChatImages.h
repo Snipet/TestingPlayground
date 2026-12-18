@@ -65,6 +65,13 @@ namespace playground::chatimages
     };
     Fitted fit(const std::vector<uint8_t>& picture, std::size_t maxBytes);
 
-    // An id no other picture of this process has (the editor draws a thumbnail by it).
+    // The picture ids (FunkGui's image registry, funkgui::images) this plug-in gives: kFirstId + 1 up to kIdLimit - 1,
+    // then from kFirstId + 1 again. kIdLimit is where FunkGui's own pictures' ids start (media::Picture and its kin,
+    // since v0.29.0), so the two never meet; a picture lives far fewer ids than the range holds (about 604 million).
+    inline constexpr uint32_t kFirstId = 0x5c000000u;
+    inline constexpr uint32_t kIdLimit = 0x80000000u;
+    static_assert(kFirstId < kIdLimit);
+
+    // An id no other picture of this process has (the editor draws a thumbnail by it), within those bounds.
     uint32_t nextId();
 }
