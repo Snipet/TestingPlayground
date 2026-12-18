@@ -20,6 +20,9 @@
 #      anything for 5 minutes (its --timeout-ms: the plug-ins compile their program at run time, and pluginval makes
 #      many instances), `pluginval_runs` times each (each run its own random seed, printed, and its own log), on macOS
 #      every crash report a failed run left kept (whichever process it names) and its crashed thread's frames shown;
+#      `pluginval_formats` (all, or some of VST3 AU) the formats it validates; `pluginval_lldb` (macOS) each run under
+#      lldb, which stops pluginval (it validates in its own process) at a fault before its own signal handler exits
+#      with no report, the stopped thread's top 30 frames shown and lldb's output kept;
 #   5. macOS: auval -strict on both Audio Units, their type, subtype and manufacturer from products/<key>.cmake, the
 #      components copied into this runner's ~/Library/Audio/Plug-Ins/Components (a throwaway machine) and nowhere else,
 #      a failed run's crash reports kept as pluginval's are;
@@ -80,6 +83,14 @@ on:
         description: "How many times pluginval validates each plug-in and format, each run its own seed (1 to 50)"
         type: string
         default: "1"
+      pluginval_formats:
+        description: "The formats pluginval validates: all, or some of VST3 AU (AU: macOS only)"
+        type: string
+        default: all
+      pluginval_lldb:
+        description: "macOS: run each pluginval run under lldb, so a fault stops it before pluginval's own handler"
+        type: boolean
+        default: false
   pull_request:
     paths:
       - .github/workflows/measure.yml
@@ -114,6 +125,7 @@ jobs:
       runs: ${{ steps.platforms.outputs.runs }}
       hunt: ${{ steps.platforms.outputs.hunt }}
       pv_runs: ${{ steps.platforms.outputs.pv_runs }}
+      pv_formats: ${{ steps.platforms.outputs.pv_formats }}
     steps:
       # jobs: the build's at once
       - id: platforms
@@ -123,6 +135,7 @@ jobs:
           RUNS: ${{ inputs.bench_runs || '3' }}
           HUNT: ${{ inputs.crash_hunt || '0' }}
           PV_RUNS: ${{ inputs.pluginval_runs || '1' }}
+          PV_FORMATS: ${{ inputs.pluginval_formats || 'all' }}
           ALL: >-
             [
               {"platform": "macos-arm64", "os": "macos-latest", "preset": "release", "jobs": 3},
@@ -159,6 +172,18 @@ jobs:
             exit 1
           fi
           echo "pv_runs=$PV_RUNS" >> "$GITHUB_OUTPUT"
+          # the formats as words of VST3 and AU, in that order; all (or nothing said) both
+          pvf=$(printf '%s\n' "$PV_FORMATS" | tr ',[:lower:]' ' [:upper:]' | tr ' ' '\n' | sed '/^$/d' | sort -u)
+          if [ -z "$pvf" ] || [ "$pvf" = ALL ]; then pvf="VST3 AU"
+          else
+            for f in $pvf; do
+              case "$f" in VST3|AU) ;; *)
+                echo "::error::pluginval_formats has '$f': it takes all, or some of VST3 AU"; exit 1 ;;
+              esac
+            done
+            pvf=$(for f in VST3 AU; do if grep -qx "$f" <<< "$pvf"; then printf '%s ' "$f"; fi; done)
+          fi
+          echo "pv_formats=${pvf% }" >> "$GITHUB_OUTPUT"
 
   measure:
     name: ${{ matrix.platform }}
@@ -480,6 +505,8 @@ jobs:
         env:
           AU_INSTALL: ${{ steps.au_install.outcome }}
           PV_RUNS: ${{ needs.plan.outputs.pv_runs }}
+          PV_FORMATS: ${{ needs.plan.outputs.pv_formats }}
+          PV_LLDB: ${{ inputs.pluginval_lldb && runner.os == 'macOS' && 'yes' || 'no' }}
         run: |
           # Linux: a headless desktop for the windows (Xvfb and openbox), stopped when the step ends
           if [ "$RUNNER_OS" = Linux ]; then
@@ -490,15 +517,24 @@ jobs:
             trap 'kill "$wm" "$xvfb" 2> /dev/null || true' EXIT
             sleep 1
           fi
-          # each plug-in and format validated PV_RUNS times, each run its own log and output folder (pluginval
-          # draws a new random seed a run, printed from its log); macOS: a run that exits with an error has every
-          # crash report written after its start kept (whichever process it names: pluginval validates in a child
-          # pluginval process of its own) and its crashed thread's frames put in the summary
+          # each plug-in and format (PV_FORMATS) validated PV_RUNS times, each run its own log and output folder
+          # (pluginval draws a new random seed a run, printed from its log); macOS: a run that exits with an error has
+          # every crash report written after its start kept, and its crashed thread's frames put in the summary.
+          # pluginval validates in its own process as invoked here (`--validate`: one process, no child), whose
+          # signal handler catches a fault and exits, leaving no report; so with PV_LLDB each run is launched under
+          # lldb, which stops the process at the fault (SIGABRT, EXC_BAD_ACCESS, ...) before that handler runs, and
+          # the stopped thread's top 30 frames go to the log and the summary, lldb's whole output kept
+          if [ "$PV_LLDB" = yes ]; then lldb --version; fi
           mkdir -p "$OUT/crash"
           crashes="$OUT/crash/pluginval.md"; : > "$crashes"
           rows=""; failed=0
           while IFS=$'\t' read -r key name kind autype code mfr prefix; do
-            formats="VST3"; if [ "$RUNNER_OS" = macOS ]; then formats="VST3 AU"; fi
+            formats=""
+            for f in $PV_FORMATS; do
+              if [ "$f" = AU ] && [ "$RUNNER_OS" != macOS ]; then continue; fi
+              formats="$formats $f"
+            done
+            if [ -z "$formats" ]; then echo "$name: no format of '$PV_FORMATS' on $RUNNER_OS: nothing validated"; fi
             for fmt in $formats; do
               ext=vst3; if [ "$fmt" = AU ]; then ext=component; fi
               plugin="$BUILD/${name}_artefacts/Release/$fmt/$name.$ext"
@@ -520,28 +556,48 @@ jobs:
                 mkdir -p "$sb" "$OUT/pluginval/$stem"
                 if [ "$RUNNER_OS" = macOS ]; then touch "$WORK/crash-mark"; sleep 1; fi
                 t0=$(date +%s)
-                rc=0
-                env "${prefix}PREFS_DIR=$sb" "${prefix}FACTORY=off" "${prefix}UPDATES=off" "${prefix}WHATSNEW=off" \
-                    "${prefix}MCP_DIR=$sb/mcp" \
-                  "$PLUGINVAL" --strictness-level "$PLUGINVAL_STRICTNESS" --timeout-ms "$PLUGINVAL_TIMEOUT_MS" \
-                    --verbose --output-dir "$OUT/pluginval/$stem" --validate "$plugin" < /dev/null > "$log" 2>&1 || rc=$?
+                rc=0; stopped=no
+                args=(--strictness-level "$PLUGINVAL_STRICTNESS" --timeout-ms "$PLUGINVAL_TIMEOUT_MS" --verbose
+                  --output-dir "$OUT/pluginval/$stem" --validate "$plugin")
+                vars=("${prefix}PREFS_DIR=$sb" "${prefix}FACTORY=off" "${prefix}UPDATES=off" "${prefix}WHATSNEW=off"
+                  "${prefix}MCP_DIR=$sb/mcp")
+                if [ "$PV_LLDB" = yes ]; then
+                  # the run's own output to its log (stderr beside it), lldb's to <stem>.lldb
+                  env "${vars[@]}" lldb --batch \
+                    -o "process launch -i /dev/null -o $log -e $log.stderr" \
+                    -k "thread backtrace all" -k "quit 1" \
+                    -- "$PLUGINVAL" "${args[@]}" < /dev/null > "$OUT/pluginval/$stem.lldb" 2>&1 || true
+                  rc=$(sed -nE 's/.*exited with status = (-?[0-9]+).*/\1/p' "$OUT/pluginval/$stem.lldb" | tail -n 1)
+                  if grep -q 'stop reason = ' "$OUT/pluginval/$stem.lldb"; then stopped=yes; rc=fault
+                  elif [ -z "$rc" ]; then rc=unknown; fi
+                  if [ -s "$log.stderr" ]; then cat "$log.stderr" >> "$log"; fi
+                else
+                  env "${vars[@]}" "$PLUGINVAL" "${args[@]}" < /dev/null > "$log" 2>&1 || rc=$?
+                fi
                 t1=$(date +%s); secs=$((secs + t1 - t0))
+                how="exit $rc"
+                if [ "$rc" = fault ]; then how="stopped at a fault under lldb"; fi
+                if [ "$rc" = unknown ]; then how="no exit status in lldb's output (pluginval/$stem.lldb)"; fi
                 seed=$(grep -m 1 -oE 'Random seed: *0x[0-9a-fA-F]+' "$log" | sed 's/.*: *//' || true)
                 if [ "$rc" = 0 ]; then
                   echo "$name $fmt, run $r (seed ${seed:-?}): passed in $((t1 - t0)) s"
                   continue
                 fi
                 bad=$((bad + 1)); failed=1
-                echo "$name $fmt, run $r (seed ${seed:-?}): **failed** (exit $rc) in $((t1 - t0)) s"
+                echo "$name $fmt, run $r (seed ${seed:-?}): **failed** ($how) in $((t1 - t0)) s"
                 tail -n 30 "$log"
                 # the first failing run's lines, for the summary (each log has everything)
                 if [ -z "$why" ]; then
-                  why="run $r, seed ${seed:-?}, exit $rc: "$(grep -E '^!!! |FAILED|received .*exiting' "$log" \
+                  why="run $r, seed ${seed:-?}, $how: "$(grep -E '^!!! |FAILED|received .*exiting' "$log" \
                     | head -n 5 | sed 's/|/\\|/g' | tr '\n' ' ' || true)
                   last=$(grep -E '^Starting tests in' "$log" | tail -n 1 | sed 's/|/\\|/g' || true)
                   if [ -n "$last" ]; then why="$why (last test begun: $last)"; fi
                 fi
-                if [ "$RUNNER_OS" = macOS ]; then
+                if [ "$stopped" = yes ]; then
+                  echo "**pluginval: $name $fmt, run $r (seed ${seed:-?}): stopped at a fault under lldb** (its log:" \
+                    "pluginval/$stem.log, lldb's output: pluginval/$stem.lldb)" >> "$crashes"
+                  "$PY" "$TOOLS/scripts/measure.py" stack --lldb --frames 30 "$OUT/pluginval/$stem.lldb" --md "$crashes"
+                elif [ "$RUNNER_OS" = macOS ]; then
                   "$PY" "$TOOLS/scripts/measure.py" reports --mark "$WORK/crash-mark" --dest "$OUT/crash" \
                     --stem "pluginval-$stem" --md "$crashes" \
                     --title "pluginval: $name $fmt, run $r (seed ${seed:-?}): exit $rc (its log: pluginval/$stem.log)"
@@ -552,13 +608,14 @@ jobs:
             done
           done < "$OUT/products.tsv"
           {
-            echo "### pluginval $PLUGINVAL_VERSION (strictness $PLUGINVAL_STRICTNESS, GUI tests on)"
+            lldb_words=""; if [ "$PV_LLDB" = yes ]; then lldb_words=", each run under lldb"; fi
+            echo "### pluginval $PLUGINVAL_VERSION (strictness $PLUGINVAL_STRICTNESS, GUI tests on, $PV_FORMATS$lldb_words)"
             echo
             echo "| Product | Format | Verdict | Runs | Time, all runs | First failure |"
             echo "| --- | --- | --- | --- | ---: | --- |"
             printf '%s' "$rows"
             echo
-            if [ -s "$crashes" ]; then echo "### pluginval's crashes (macOS crash reports)"; echo; cat "$crashes"; fi
+            if [ -s "$crashes" ]; then echo "### pluginval's crashes (lldb's stops and macOS crash reports)"; echo; cat "$crashes"; fi
           } >> "$GITHUB_STEP_SUMMARY"
           exit $failed
 

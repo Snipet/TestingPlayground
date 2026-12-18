@@ -412,7 +412,7 @@ place (its `products/<key>.cmake`, and its names in the docs).
   folder, extension, icons and `product.env`, and `install.sh`, which is `scripts/linux-install.sh`; README, "Linux").
   An agent may make it and run its `install.sh` only with `HOME` (and `XDG_DATA_HOME`) pointing at a folder of its own,
   never the user's home: `plugin.linux` INSTALL runs it so.
-- **Measuring a build** (`.github/workflows/measure.yml`, by hand: `ref`, `platforms`, `bench_runs`, `baseline_ref`, `crash_hunt`, `pluginval_runs`;
+- **Measuring a build** (`.github/workflows/measure.yml`, by hand: `ref`, `platforms`, `bench_runs`, `baseline_ref`, `crash_hunt`, `pluginval_runs`, `pluginval_formats`, `pluginval_lldb`;
   and on a pull request that changes its tools, paired with its base): on each platform the Release build of both products from a cold compiler, timed;
   the sizes (`scripts/measure.py sizes`: the bundles, their binaries as built and stripped, the Standalone, the .mcpb,
   the server, the sandbox's helper, the renderer, the installer); on macOS the Objective-C classes each bundle defines
@@ -420,7 +420,8 @@ place (its `products/<key>.cmake`, and its names in the docs).
   listed); pluginval (pinned by tag and SHA-256 in the workflow,
   strictness 5, GUI tests on) on every VST3 and AU, `auval -strict` on the Audio Units (copied into the runner's own
   `~/Library/Audio/Plug-Ins/Components` alone; `pluginval_runs` times each, a seed a run; on macOS a failed run's crash
-  reports kept, whichever process); the editor bench at 1 and 8 (a run that exits with an error fails, on macOS its crash report kept; `crash_hunt`:
+  reports kept, whichever process; `pluginval_formats` the formats; `pluginval_lldb`, macOS: each run under `lldb`, its
+  stops' backtraces kept); the editor bench at 1 and 8 (a run that exits with an error fails, on macOS its crash report kept; `crash_hunt`:
   each product's bench at 1 editor that many times under `lldb`, the backtraces kept); every verdict a summary row, one
   failure hiding no other measurement, the results the artifact `measure-<platform>`. The validators and the bench run
   in the probes' sandbox. The tools are the workflow's commit's, grafted into the measured tree when it differs, so two
