@@ -2908,7 +2908,10 @@ artifact `measure-<platform>` (JSON and logs, 30 days):
 - the editor bench at 1 and at 8 editors (a run that exits with an error, even after it wrote its numbers, counts as
   failed and is left out of them; on macOS its crash report is kept and its crashed thread's frames shown), and on
   macOS with `-f crash_hunt=<count>` each product's bench at 1 editor that many times under `lldb`, every crash's
-  backtrace kept.
+  backtrace kept; with `-f bench_resize=<rounds>` the bench's resize pass at 2 and at 8 editors (`--resize`: each round
+  resizes the second editor, and one other in turn, as a host does, every editor and the second's code window
+  (`--code-window`) then held to new frames; one that shows none fails it; on Windows a picture of each window after
+  the last round), on both sides when paired.
 
 Two runs land on two of GitHub's machines, which differ more than a pin may change the figures: to compare, give
 `-f baseline_ref=<the other side>` (a pull request that changes the tools does so with its base), and the same runner

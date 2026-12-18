@@ -32,6 +32,16 @@
       (pluginval's child or itself, auval's auvaltool or AUHostingService), waited for up to 20 s, copied into <dir>
       and its crashed thread's frames given with the process's name; none, said.
 
+  measure.py resize --dir <dir> [--md <file>] [--json <file>]
+      The editor bench's resize pass (--resize): every <side>-<key>-n<N>.json in <dir> with its .exit beside it, a row
+      a run: the rounds run and failed, each editor's longest wait for its first new frame after a resize, the code
+      window (opened, closed), the captures, and the errors named; exit 1 when a run failed (its exit not 0, its
+      "resize" not ok, or no JSON).
+
+  measure.py selftest
+      This script's own checks on made-up input (the resize table, spread's text); exit 1 on
+      the first that fails.
+
   measure.py graft --tree <dir> --tools <dir>
       The editor bench and its CMake (the tools') put into the tree measured, the include appended to its
       CMakeLists.txt when it has none; prints no, yes or "its files only".
@@ -557,6 +567,137 @@ def reports(args):
     return 0
 
 
+def resize_rows(folder):
+    """One row a resize run in `folder` (<side>-<key>-n<N>.json and .exit, the workflow's names): its verdict and its
+    numbers, and whether every run passed."""
+    rows, all_ok = [], True
+    names = sorted({os.path.splitext(f)[0] for f in os.listdir(folder) if f.endswith((".json", ".exit"))})
+    for stem in names:
+        m = re.match(r"^(.+)-([a-z0-9_]+)-n(\d+)$", stem)
+        side, key, n = (m.group(1), m.group(2), int(m.group(3))) if m else (stem, "?", 0)
+        code = None
+        try:
+            code = int(open(os.path.join(folder, stem + ".exit"), encoding="utf-8").read().strip())
+        except (OSError, ValueError):
+            pass
+        row = {"side": side, "key": key, "editors": n, "exit": code, "ok": False, "rounds": 0, "failed_rounds": 0,
+               "worst_first_new_ms": None, "code_window": None, "captures": 0, "errors": []}
+        try:
+            data = json.load(open(os.path.join(folder, stem + ".json"), encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            row["errors"].append("no JSON (%s)" % e.__class__.__name__)
+            data = None
+        rz = (data or {}).get("resize")
+        if data is not None and rz is None:
+            row["errors"].append("no resize pass in the JSON (a bench from before it?)")
+        if rz is not None:
+            runs = rz.get("rounds_run", [])
+            row["rounds"] = len(runs)
+            waits = []
+            for r in runs:
+                if r.get("errors"):
+                    row["failed_rounds"] += 1
+                    row["errors"] += r["errors"]
+                waits += [f["first_new_ms"] for f in r.get("frames", []) if f.get("first_new_ms") is not None]
+            row["worst_first_new_ms"] = max(waits) if waits else None
+            cw = rz.get("code_window")
+            if cw is not None:
+                row["code_window"] = ("opened, closed" if cw.get("opened") and cw.get("closed")
+                                      else "opened" if cw.get("opened") else "not opened")
+                if cw.get("error"):
+                    row["errors"].append("code window: " + cw["error"])
+            row["captures"] = sum(1 for c in rz.get("captures", []) if c.get("path"))
+            if rz.get("note"):
+                row["errors"].append(rz["note"])
+            row["ok"] = bool(rz.get("ok")) and code == 0
+        if code not in (0, None) and not row["errors"]:
+            row["errors"].append("exit %s" % code)
+        if code is None:
+            row["errors"].append("no exit status")
+        all_ok = all_ok and row["ok"]
+        rows.append(row)
+    return rows, all_ok and bool(rows)
+
+
+def resize(args):
+    rows, ok = resize_rows(args.dir)
+    md = ["### Editor bench, resized", "",
+          "After every editor settled: each round resizes the second editor (and one other in turn from round 2) as "
+          "a host does, then waits for every editor open, and the code window when it is out, to show new frames. A "
+          "run fails when an editor shows none in time.", "",
+          "| Side | Product | Editors | Verdict | Rounds (failed) | Longest wait for a new frame | Code window | "
+          "Captures | Errors |",
+          "| --- | --- | ---: | --- | ---: | ---: | --- | ---: | --- |"]
+    for r in rows:
+        wait = "%.1f ms" % r["worst_first_new_ms"] if r["worst_first_new_ms"] is not None else "-"
+        errors = "; ".join(r["errors"][:3]).replace("|", "\\|") + (" ..." if len(r["errors"]) > 3 else "")
+        md.append("| %s | %s | %d | %s | %d (%d) | %s | %s | %d | %s |" % (
+            r["side"], r["key"], r["editors"], "passed" if r["ok"] else "**failed**", r["rounds"], r["failed_rounds"],
+            wait, r["code_window"] or "-", r["captures"], errors))
+    if not rows:
+        md.append("| (no runs) | | | **failed** | | | | | |")
+    write(args, {"runs": rows, "ok": ok}, md)
+    return 0 if ok else 1
+
+
+def selftest(args):
+    """The checks of this script that need no build: made-up runs through resize_rows, and spread."""
+    del args
+    failures = []
+
+    def check(what, cond):
+        print(("ok    " if cond else "FAIL  ") + what)
+        if not cond:
+            failures.append(what)
+
+    with tempfile.TemporaryDirectory() as d:
+        def run(stem, exit_code, resize_part):
+            with open(os.path.join(d, stem + ".exit"), "w", encoding="utf-8") as f:
+                f.write("%d\n" % exit_code)
+            if resize_part is not ...:
+                body = {"bench": "editor", "ok": exit_code == 0}
+                if resize_part is not None:
+                    body["resize"] = resize_part
+                with open(os.path.join(d, stem + ".json"), "w", encoding="utf-8") as f:
+                    json.dump(body, f)
+
+        good = {"rounds": 2, "ok": True, "code_window": {"opened": True, "closed": True},
+                "rounds_run": [{"round": 1, "frames": [{"who": "editor 1", "first_new_ms": 12.5},
+                                                       {"who": "editor 2", "first_new_ms": 30.0}]},
+                               {"round": 2, "frames": [{"who": "editor 1", "first_new_ms": 8.0}]}],
+                "captures": [{"window": "editor-1", "path": "x.png"}, {"window": "editor-2", "path": None}]}
+        late = {"rounds": 1, "ok": False,
+                "rounds_run": [{"round": 1, "errors": ["editor 2: no new frame within 10000.000 ms"],
+                                "frames": [{"who": "editor 2", "first_new_ms": None}]}], "captures": []}
+        run("bench-effect-n2", 0, good)
+        rows, ok = resize_rows(d)
+        check("one good run passes", ok and rows[0]["ok"])
+        check("its side, product and count read from the name",
+              (rows[0]["side"], rows[0]["key"], rows[0]["editors"]) == ("bench", "effect", 2))
+        check("the longest wait is the longest first new frame", rows[0]["worst_first_new_ms"] == 30.0)
+        check("the code window opened and closed", rows[0]["code_window"] == "opened, closed")
+        check("only captures with a path count", rows[0]["captures"] == 1)
+        run("bench-base-synth-n8", 1, late)
+        rows, ok = resize_rows(d)
+        bad = [r for r in rows if r["side"] == "bench-base"][0]
+        check("a run with an editor that showed no new frame fails the table", not ok and not bad["ok"])
+        check("its round is counted failed, its error named",
+              bad["failed_rounds"] == 1 and "no new frame" in bad["errors"][0])
+        check("a side whose name holds a dash is read whole", bad["side"] == "bench-base" and bad["key"] == "synth")
+        run("bench-effect-n8", 0, None)
+        rows, ok = resize_rows(d)
+        old = [r for r in rows if r["key"] == "effect" and r["editors"] == 8][0]
+        check("a JSON with no resize pass fails, said so", not old["ok"] and "no resize pass" in old["errors"][0])
+        run("bench-synth-n2", 139, ...)
+        rows, ok = resize_rows(d)
+        crashed = [r for r in rows if r["key"] == "synth" and r["side"] == "bench"][0]
+        check("a crash with no JSON fails", not crashed["ok"] and crashed["exit"] == 139)
+    check("spread gives the median and the range", spread([3.0, 1.0, 2.0]) == "2 (1-3)")
+    check("spread leaves out what is no number", spread([None, -1, 4.0]) == "4")
+    print("%d check(s) failed" % len(failures) if failures else "every check passed")
+    return 1 if failures else 0
+
+
 def stack(args):
     md = []
     for path in args.files:
@@ -685,6 +826,11 @@ def main():
     rp.add_argument("--wait", type=int, default=20)
     rp.add_argument("--frames", type=int, default=25)
     rp.add_argument("--md")
+    rz = sub.add_parser("resize")
+    rz.add_argument("--dir", required=True)
+    rz.add_argument("--json")
+    rz.add_argument("--md")
+    sub.add_parser("selftest")
     g = sub.add_parser("graft")
     g.add_argument("--tree", required=True)
     g.add_argument("--tools", required=True)
@@ -696,7 +842,7 @@ def main():
     args = p.parse_args()
     return {"sizes": sizes, "bench": bench, "objc": objc, "products": list_products, "pair": pair,
             "sizes-diff": sizes_diff, "graft": graft, "stack": stack,
-            "reports": reports}[args.cmd](args)
+            "reports": reports, "resize": resize, "selftest": selftest}[args.cmd](args)
 
 
 if __name__ == "__main__":

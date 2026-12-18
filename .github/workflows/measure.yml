@@ -27,7 +27,10 @@
 #      components copied into this runner's ~/Library/Audio/Plug-Ins/Components (a throwaway machine) and nowhere else,
 #      a failed run's crash reports kept as pluginval's are;
 #   6. the editor bench (Tools/editor-bench/main.cpp) at 1 and at 8 editors, `bench_runs` times each, its JSON and exit
-#      code kept; a run that exits with an error (a crash after its JSON too) counts as failed, its numbers left out.
+#      code kept; a run that exits with an error (a crash after its JSON too) counts as failed, its numbers left out;
+#      `bench_resize` its resize pass at 2 and at 8 editors (rounds of resizes, every editor and the second's code
+#      window held to new frames after each; Windows' pictures of the windows after it), each side once, a verdict a
+#      side.
 #
 # Paired mode (`baseline_ref`; a pull request's base on a pull request): GitHub's runners differ from one job to the
 # next more than a dependency's pin may change the figures, so the baseline is built on the same runner too (a tree of
@@ -79,6 +82,10 @@ on:
         description: "macOS: run each product's bench at 1 editor this many times under lldb (0: off; 0 to 200)"
         type: string
         default: "0"
+      bench_resize:
+        description: "The editor bench's resize rounds at 2 and at 8 editors, the code window open (0: none; 0 to 20)"
+        type: string
+        default: "0"
       pluginval_runs:
         description: "How many times pluginval validates each plug-in and format, each run its own seed (1 to 50)"
         type: string
@@ -125,6 +132,7 @@ jobs:
       runs: ${{ steps.platforms.outputs.runs }}
       hunt: ${{ steps.platforms.outputs.hunt }}
       pv_runs: ${{ steps.platforms.outputs.pv_runs }}
+      resize: ${{ steps.platforms.outputs.resize }}
       pv_formats: ${{ steps.platforms.outputs.pv_formats }}
     steps:
       # jobs: the build's at once
@@ -135,6 +143,7 @@ jobs:
           RUNS: ${{ inputs.bench_runs || '3' }}
           HUNT: ${{ inputs.crash_hunt || '0' }}
           PV_RUNS: ${{ inputs.pluginval_runs || '1' }}
+          RESIZE: ${{ inputs.bench_resize || '0' }}
           PV_FORMATS: ${{ inputs.pluginval_formats || 'all' }}
           ALL: >-
             [
@@ -172,6 +181,11 @@ jobs:
             exit 1
           fi
           echo "pv_runs=$PV_RUNS" >> "$GITHUB_OUTPUT"
+          if ! [[ "$RESIZE" =~ ^([0-9]|1[0-9]|20)$ ]]; then
+            echo "::error::bench_resize is '$RESIZE': a whole number from 0 to 20"
+            exit 1
+          fi
+          echo "resize=$RESIZE" >> "$GITHUB_OUTPUT"
           # the formats as words of VST3 and AU, in that order; all (or nothing said) both
           pvf=$(printf '%s\n' "$PV_FORMATS" | tr ',[:lower:]' ' [:upper:]' | tr ' ' '\n' | sed '/^$/d' | sort -u)
           if [ -z "$pvf" ] || [ "$pvf" = ALL ]; then pvf="VST3 AU"
@@ -770,6 +784,74 @@ jobs:
           fi
           exit $failed
 
+      # on request (`bench_resize`): the bench's resize pass (Tools/editor-bench/main.cpp, "The resize pass") at 2 and at
+      # 8 editors, the second editor's code window open through it, once a product and count on each side (paired: the
+      # baseline's first); each run's JSON, stderr and exit under resize/, Windows' captures of the windows after the
+      # last round under resize/pictures/<side>-<key>-n<N>/. A side's verdict is its runs' exits (the bench exits 1
+      # when an editor showed no new frame after a resize, or the code window did not open or close).
+      - name: Editor bench, resized
+        id: resize
+        if: steps.bench_build.outcome == 'success' && needs.plan.outputs.resize != '0'
+        continue-on-error: true
+        env:
+          ROUNDS: ${{ needs.plan.outputs.resize }}
+          BASE_BENCH: ${{ steps.bench_build.outputs.built }}
+        run: |
+          "$PY" "$TOOLS/scripts/measure.py" selftest
+          # Linux: a headless desktop for the windows (Xvfb and openbox), stopped when the step ends
+          if [ "$RUNNER_OS" = Linux ]; then
+            Xvfb :99 -screen 0 1920x1080x24 -nolisten tcp > "$OUT/xvfb-$GITHUB_ACTION.log" 2>&1 & xvfb=$!
+            for i in $(seq 100); do if [ -S /tmp/.X11-unix/X99 ]; then break; fi; sleep 0.1; done
+            export DISPLAY=:99
+            openbox > "$OUT/openbox-$GITHUB_ACTION.log" 2>&1 & wm=$!
+            trap 'kill "$wm" "$xvfb" 2> /dev/null || true' EXIT
+            sleep 1
+          fi
+          mkdir -p "$OUT/resize"
+          base_bad=0; bad=0; base_ran=0
+          # one run: $1 the side (bench-base, bench), $2 the bench, $3 the count of editors
+          one() {
+            local side=$1 exe=$2 n=$3 rc=0
+            local stem="$side-$key-n$n" sb="$WORK/sandbox/resize-$side-$key-n$n"
+            "$exe" --sandbox "$sb" --editors "$n" --resize "$ROUNDS" --code-window < /dev/null \
+              > "$OUT/resize/$stem.json" 2> "$OUT/resize/$stem.log" || rc=$?
+            echo "$rc" > "$OUT/resize/$stem.exit"
+            echo "$side: $name, $n editors, $ROUNDS resize rounds: exit $rc"
+            tail -n 6 "$OUT/resize/$stem.log"
+            if ls "$sb/captures/"*.png > /dev/null 2>&1; then
+              mkdir -p "$OUT/resize/pictures/$stem"
+              cp "$sb/captures/"*.png "$OUT/resize/pictures/$stem/"
+            fi
+            if [ "$rc" != 0 ]; then
+              if [ "$side" = bench-base ]; then base_bad=1; else bad=1; fi
+            fi
+          }
+          paired=no; if [ -n "$BASELINE" ] && [ "$BASE_BENCH" = yes ]; then paired=yes; fi
+          while IFS=$'\t' read -r key name kind autype code mfr prefix; do
+            exe="$BUILD/${name}EditorBench"; if [ "$RUNNER_OS" = Windows ]; then exe="$exe.exe"; fi
+            base_exe=""
+            if [ "$paired" = yes ]; then
+              base_name=$(awk -F'\t' -v k="$key" '$1 == k { print $2 }' "$OUT/products-base.tsv")
+              if [ -n "$base_name" ]; then
+                base_exe="$BASE_TREE/$BUILD/${base_name}EditorBench"
+                if [ "$RUNNER_OS" = Windows ]; then base_exe="$base_exe.exe"; fi
+              fi
+            fi
+            for n in 2 8; do
+              if [ -n "$base_exe" ]; then one bench-base "$base_exe" "$n"; base_ran=1; fi
+              one bench "$exe" "$n"
+            done
+          done < "$OUT/products.tsv"
+          "$PY" "$TOOLS/scripts/measure.py" resize --dir "$OUT/resize" --json "$OUT/resize/summary.json" \
+            --md "$GITHUB_STEP_SUMMARY" || true
+          if [ -d "$OUT/resize/pictures" ]; then
+            echo "Pictures of the windows after the last round: the artifact's resize/pictures/." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          v() { if [ "$1" = 0 ]; then echo success; else echo failure; fi; }
+          if [ "$base_ran" = 1 ]; then echo "base=$(v "$base_bad")" >> "$GITHUB_OUTPUT"; fi
+          echo "measured=$(v "$bad")" >> "$GITHUB_OUTPUT"
+          exit $(( base_bad | bad ))
+
       # macOS, on request (`crash_hunt`): each product's bench at 1 editor, that many times, under lldb, which stops the
       # process on its fault and prints every thread's backtrace (-k: only when it stopped); a run that ends on its own
       # leaves lldb at once. Each run's lldb output and the bench's own JSON and stderr are kept; a crash's stopped
@@ -841,6 +923,9 @@ jobs:
           BENCH_BUILD: ${{ steps.bench_build.outcome }}
           BENCH: ${{ steps.bench.outcome }}
           HUNT: ${{ steps.hunt.outcome }}
+          RESIZE: ${{ steps.resize.outcome }}
+          RESIZE_BASE: ${{ steps.resize.outputs.base }}
+          RESIZE_MEASURED: ${{ steps.resize.outputs.measured }}
         run: |
           bad=0
           row() {
@@ -867,8 +952,12 @@ jobs:
             row "Editor bench built" "$BENCH_BUILD"
             row "Editor bench" "$BENCH"
             if [ "$RUNNER_OS" = macOS ] && [ "$HUNT" != skipped ] && [ -n "$HUNT" ]; then row "Crash hunt under lldb" "$HUNT"; fi
+            if [ "$RESIZE" != skipped ] && [ -n "$RESIZE" ]; then
+              if [ -n "$RESIZE_BASE" ]; then row "Editor bench resized, the baseline" "$RESIZE_BASE"; fi
+              row "Editor bench resized" "${RESIZE_MEASURED:-$RESIZE}"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
-          for o in "$BUILD_BASE" "$BUILD_OUTCOME" "$SIZES" "$OBJC" "$PLUGINVAL_GET" "$PLUGINVAL" "$AU_INSTALL" "$AUVAL" "$BENCH_BUILD" "$BENCH" "$HUNT"; do
+          for o in "$BUILD_BASE" "$BUILD_OUTCOME" "$SIZES" "$OBJC" "$PLUGINVAL_GET" "$PLUGINVAL" "$AU_INSTALL" "$AUVAL" "$BENCH_BUILD" "$BENCH" "$HUNT" "$RESIZE"; do
             if [ "$o" = failure ]; then bad=1; fi
           done
           exit $bad
