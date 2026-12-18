@@ -28,9 +28,9 @@
 #      a failed run's crash reports kept as pluginval's are;
 #   6. the editor bench (Tools/editor-bench/main.cpp) at 1 and at 8 editors, `bench_runs` times each, its JSON and exit
 #      code kept; a run that exits with an error (a crash after its JSON too) counts as failed, its numbers left out;
-#      `bench_resize` its resize pass at 2 and at 8 editors (rounds of resizes, every editor and the second's code
-#      window held to new frames after each; Windows' pictures of the windows after it), each side once, a verdict a
-#      side.
+#      `bench_resize` its resize pass at 2 and at 8 editors (rounds of resizes, each resized editor held to new frames,
+#      the others and the second's code window recorded; Windows' pictures of the windows after it), each side once, a
+#      verdict a side.
 #
 # Paired mode (`baseline_ref`; a pull request's base on a pull request): GitHub's runners differ from one job to the
 # next more than a dependency's pin may change the figures, so the baseline is built on the same runner too (a tree of

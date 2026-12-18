@@ -16,7 +16,7 @@
 //   --resize ROUNDS  after every editor settled, that many rounds of resizes (0 to 50; default 0: none, the JSON as
 //                    without it): below, "The resize pass"
 //   --code-window    with --resize: the second editor's code window opened first and held through the rounds
-//   --resize-timeout-ms MS  how long every editor open may take to show a new frame after a resize (default 10000)
+//   --resize-timeout-ms MS  how long a resized editor may take to show a new frame (default 10000)
 //
 // Per editor: the processor's construction (it compiles the default program), createEditorIfNeeded(), the time from
 // the call to createEditorIfNeeded() to the first frame shown, and the frames drawn while it settled. "Shown": on the
@@ -32,20 +32,23 @@
 // process (FunkGui's EditorHost rebuilds the resized editor's framebuffer; on Direct3D 11 a second editor's). Each
 // round resizes the second editor (the only one with one editor), and from round 2 on one other editor too, in turn, to
 // the next of four sizes about its own (larger and smaller, within its constrainer's limits, as a host's checkBounds
-// keeps them), through setSize; then it waits until every editor open, and the code window when it is out, has shown
-// new frames (kNewFrames; Diagnostics::frames on the GPU, the paints on the CPU), for --resize-timeout-ms at most. An
-// editor that shows no new frame in that time fails the run (exit 1; its round, the editor and the size in the JSON);
-// fewer than kNewFrames is a note. The JSON's "resize" holds each round: the sizes asked and the sizes the editors have
-// after it, each editor's frames before and after and the time to its first new frame. With --code-window the second
-// editor's code window is opened first as a host's session load opens it (the processor's state, read with
-// getStateInformation, its EDITOR element's codeWindow="out", given back with setStateInformation: the public calls a
-// host makes, nothing of the plug-in's own), found as a top-level window that is no bench window and holds an
-// EditorHost, held to new frames in every round, and closed the same way (codeWindow taken out) before the editors
-// close; the GPU host only (the CPU host has none). On Windows, after the last round, each top-level window of the
-// bench's (and the code window) is captured (PrintWindow, PW_RENDERFULLCONTENT) to <sandbox>/captures/*.png, so that a
-// person can see what the editors drew after their resizes; a capture that fails is a note, never a failure. The pass
-// runs after every editor settled, so it moves none of the opening's numbers; "after_last" is still the memory before
-// it.
+// keeps them), through setSize; then it waits for the editors it resized to show new frames (kNewFrames;
+// Diagnostics::frames on the GPU, the paints on the CPU): until each has shown them, or each has shown one and
+// kSettleMs passed, or --resize-timeout-ms. Only the editors a round resized are judged ("judged": true): one that
+// shows no new frame in time fails the run (exit 1; its round, the editor and the size in the JSON), fewer than
+// kNewFrames is a note, and a size after the round other than the size asked is a note naming both. Every other editor
+// open, and the code window, is recorded and not judged ("judged": false): an editor whose picture did not change draws
+// nothing (FunkGui leaves unchanged frames undrawn; on Windows an idle editor shows no frame at all). The JSON's
+// "resize" holds each round: the sizes asked and the sizes the editors have after it, each editor's frames before and
+// after and the time to its first new frame. With --code-window the second editor's code window is opened first as a
+// host's session load opens it (the processor's state, read with getStateInformation, its EDITOR element's
+// codeWindow="out", given back with setStateInformation: the public calls a host makes, nothing of the plug-in's own),
+// found as a top-level window that is no bench window and holds an EditorHost, recorded in every round, and closed the
+// same way (codeWindow taken out) before the editors close; one that does not open, or does not close, fails the run;
+// the GPU host only (the CPU host has none). On Windows, after the last round, each top-level window of the bench's
+// (and the code window) is captured (PrintWindow, PW_RENDERFULLCONTENT) to <sandbox>/captures/*.png, so that a person
+// can see what the editors drew after their resizes; a capture that fails is a note, never a failure. The pass runs
+// after every editor settled, so it moves none of the opening's numbers; "after_last" is still the memory before it.
 //
 // The sandbox is the probes' (cmake/Probes.cmake, what CTest gives each probe): before JUCE starts it sets
 // <PREFIX>PREFS_DIR to the folder (every store of the plug-in, FunkGui's preferences, the projects, the chats, the
@@ -459,6 +462,7 @@ namespace
             std::string who;                             // "editor 2", "code window"
             juce::Component::SafePointer<juce::Component> host;   // the code window's EditorHost
             Instance* instance = nullptr;
+            bool judged = false;                         // resized this round: it must show a new frame
             uint32_t before = 0, after = 0;
             double firstNewMs = -1.0;                    // the resize to its first new frame
         };
@@ -694,6 +698,8 @@ namespace
                 f.before = framesOfHost(codeHost_.getComponent());
                 round.frames.push_back(f);
             }
+            for (const int i : who)
+                round.frames[static_cast<std::size_t>(i)].judged = true;
             round.at = nowMs();
             for (const int i : who)
             {
@@ -767,22 +773,31 @@ namespace
                 return;
             }
             Round& round = rounds_.back();
-            bool all = true;
+            bool all = true, each = true;                // the judged ones: all their frames; each a first one
             for (Frames& f : round.frames)
             {
                 const uint32_t cur = framesNow(f);
                 if (f.firstNewMs < 0.0 && cur > f.before)
                     f.firstNewMs = now - round.at;
+                if (!f.judged)
+                    continue;
                 if (cur < f.before + kNewFrames)
                     all = false;
+                if (f.firstNewMs < 0.0)
+                    each = false;
             }
+            // done when every resized editor showed its frames, or showed one and kSettleMs passed (an editor draws
+            // only what changed: one frame may be all a resize makes), or the time is up
+            const double kSettleMs = 2000.0;
             const bool late = now - round.at > gOptions.resizeTimeoutMs;
-            if (!all && !late)
+            if (!all && !(each && now - round.at >= kSettleMs) && !late)
                 return;
             stopTimer();
             for (Frames& f : round.frames)
             {
                 f.after = framesNow(f);
+                if (!f.judged)
+                    continue;                            // recorded, not judged: an idle editor need not draw
                 if (f.firstNewMs < 0.0)
                 {
                     std::string e = f.who + ": no new frame within " + number(gOptions.resizeTimeoutMs)
@@ -803,6 +818,11 @@ namespace
                     {
                         z.gotW = in->editor->getWidth();
                         z.gotH = in->editor->getHeight();
+                        if (z.gotW != z.askedW || z.gotH != z.askedH)
+                            round.notes.push_back("editor " + std::to_string(z.editor) + ": asked "
+                                                  + std::to_string(z.askedW) + " x " + std::to_string(z.askedH)
+                                                  + ", has " + std::to_string(z.gotW) + " x "
+                                                  + std::to_string(z.gotH));
                     }
             if (round.round < gOptions.resizeRounds)
             {
@@ -890,6 +910,7 @@ namespace
                 {
                     const Frames& f = round.frames[k];
                     o += (k ? ",\n                   " : "") + std::string("{\"who\": ") + jsonString(f.who)
+                       + ", \"judged\": " + (f.judged ? "true" : "false")
                        + ", \"before\": " + std::to_string(f.before) + ", \"after\": " + std::to_string(f.after)
                        + ", \"first_new_ms\": " + (f.firstNewMs >= 0.0 ? number(f.firstNewMs) : std::string("null"))
                        + "}";
@@ -1080,11 +1101,11 @@ namespace
                      "  --editors N      instances, each with its editor, opened one after another (1 to 32; 1)\n"
                      "  --settle-ms MS   how long each editor draws after its first frame (1000)\n"
                      "  --timeout-ms MS  how long an editor may take to show its first frame (30000)\n"
-                     "  --resize ROUNDS  after every editor settled, rounds of resizes, every editor held to new\n"
-                     "                   frames after each (0 to 50; 0: none)\n"
+                     "  --resize ROUNDS  after every editor settled, rounds of resizes, each resized editor held to\n"
+                     "                   new frames (0 to 50; 0: none)\n"
                      "  --code-window    with --resize: the second editor's code window open through the rounds\n"
                      "  --resize-timeout-ms MS\n"
-                     "                   how long an editor may take to show a new frame after a resize (10000)\n",
+                     "                   how long a resized editor may take to show a new frame (10000)\n",
                      product::kName);
         return 2;
     }

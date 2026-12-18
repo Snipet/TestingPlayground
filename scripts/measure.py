@@ -34,9 +34,10 @@
 
   measure.py resize --dir <dir> [--md <file>] [--json <file>]
       The editor bench's resize pass (--resize): every <side>-<key>-n<N>.json in <dir> with its .exit beside it, a row
-      a run: the rounds run and failed, each editor's longest wait for its first new frame after a resize, the code
-      window (opened, closed), the captures, and the errors named; exit 1 when a run failed (its exit not 0, its
-      "resize" not ok, or no JSON).
+      a run: the rounds run and failed, the longest wait of a resized editor (one a round judged) for its first new
+      frame, the code window (opened, closed), the captures, and the errors named; exit 1 when a run failed (its exit
+      not 0, its "resize" not ok, or no JSON): a resized editor with no new frame, the code window not opened or not
+      closed. The editors a round did not resize are recorded by the bench, never judged.
 
   measure.py selftest
       This script's own checks on made-up input (the resize table, spread's text); exit 1 on
@@ -598,7 +599,9 @@ def resize_rows(folder):
                 if r.get("errors"):
                     row["failed_rounds"] += 1
                     row["errors"] += r["errors"]
-                waits += [f["first_new_ms"] for f in r.get("frames", []) if f.get("first_new_ms") is not None]
+                # the editors a round resized (a bench from before "judged": every one)
+                waits += [f["first_new_ms"] for f in r.get("frames", [])
+                          if f.get("judged", True) and f.get("first_new_ms") is not None]
             row["worst_first_new_ms"] = max(waits) if waits else None
             cw = rz.get("code_window")
             if cw is not None:
@@ -623,9 +626,10 @@ def resize(args):
     rows, ok = resize_rows(args.dir)
     md = ["### Editor bench, resized", "",
           "After every editor settled: each round resizes the second editor (and one other in turn from round 2) as "
-          "a host does, then waits for every editor open, and the code window when it is out, to show new frames. A "
-          "run fails when an editor shows none in time.", "",
-          "| Side | Product | Editors | Verdict | Rounds (failed) | Longest wait for a new frame | Code window | "
+          "a host does, then waits for the editors it resized to show new frames; the others and the code window are "
+          "recorded, not judged (an idle editor draws nothing). A run fails when a resized editor shows no new frame "
+          "in time, or the code window does not open or close.", "",
+          "| Side | Product | Editors | Verdict | Rounds (failed) | Longest wait of a resized editor | Code window | "
           "Captures | Errors |",
           "| --- | --- | ---: | --- | ---: | ---: | --- | ---: | --- |"]
     for r in rows:
@@ -662,9 +666,11 @@ def selftest(args):
                     json.dump(body, f)
 
         good = {"rounds": 2, "ok": True, "code_window": {"opened": True, "closed": True},
-                "rounds_run": [{"round": 1, "frames": [{"who": "editor 1", "first_new_ms": 12.5},
-                                                       {"who": "editor 2", "first_new_ms": 30.0}]},
-                               {"round": 2, "frames": [{"who": "editor 1", "first_new_ms": 8.0}]}],
+                "rounds_run": [{"round": 1, "frames": [{"who": "editor 1", "judged": False, "first_new_ms": None},
+                                                       {"who": "editor 2", "judged": True, "first_new_ms": 30.0},
+                                                       {"who": "code window", "judged": False,
+                                                        "first_new_ms": 900.0}]},
+                               {"round": 2, "frames": [{"who": "editor 1", "judged": True, "first_new_ms": 8.0}]}],
                 "captures": [{"window": "editor-1", "path": "x.png"}, {"window": "editor-2", "path": None}]}
         late = {"rounds": 1, "ok": False,
                 "rounds_run": [{"round": 1, "errors": ["editor 2: no new frame within 10000.000 ms"],
@@ -674,7 +680,8 @@ def selftest(args):
         check("one good run passes", ok and rows[0]["ok"])
         check("its side, product and count read from the name",
               (rows[0]["side"], rows[0]["key"], rows[0]["editors"]) == ("bench", "effect", 2))
-        check("the longest wait is the longest first new frame", rows[0]["worst_first_new_ms"] == 30.0)
+        check("an editor not resized that drew nothing does not fail the run", rows[0]["ok"])
+        check("the longest wait is the longest of the resized editors' alone", rows[0]["worst_first_new_ms"] == 30.0)
         check("the code window opened and closed", rows[0]["code_window"] == "opened, closed")
         check("only captures with a path count", rows[0]["captures"] == 1)
         run("bench-base-synth-n8", 1, late)
