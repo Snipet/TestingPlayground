@@ -15,13 +15,25 @@
 #   3. macOS: the Objective-C classes each bundle's binary defines (scripts/measure.py objc); the two products' plug-in
 #      bundles must share none (a host loads every VST3 and AU into one process); the Standalones' are listed only;
 #   4. pluginval (Tracktion's, pinned below by tag and checked by SHA-256) on each product's VST3, and on macOS each
-#      AU, at strictness 5 (its default, which its help calls the minimum recommended for compatibility; higher levels
+#      AU (as registered from the runner's Components folder, item 5: pluginval finds an AU only through macOS), at strictness 5 (its default, which its help calls the minimum recommended for compatibility; higher levels
 #      add fuzzing) with its GUI tests on (the editor is what a FunkGui move changes), stopped when no test has said
 #      anything for 5 minutes (its --timeout-ms: the plug-ins compile their program at run time, and pluginval makes
-#      many instances), its log kept;
+#      many instances), `pluginval_runs` times each (each run its own random seed, printed, and its own log), on macOS
+#      every crash report a failed run left kept (whichever process it names) and its crashed thread's frames shown;
 #   5. macOS: auval -strict on both Audio Units, their type, subtype and manufacturer from products/<key>.cmake, the
-#      components copied into this runner's ~/Library/Audio/Plug-Ins/Components (a throwaway machine) and nowhere else;
-#   6. the editor bench (Tools/editor-bench/main.cpp) at 1 and at 8 editors, `bench_runs` times each, its JSON kept.
+#      components copied into this runner's ~/Library/Audio/Plug-Ins/Components (a throwaway machine) and nowhere else,
+#      a failed run's crash reports kept as pluginval's are;
+#   6. the editor bench (Tools/editor-bench/main.cpp) at 1 and at 8 editors, `bench_runs` times each, its JSON and exit
+#      code kept; a run that exits with an error (a crash after its JSON too) counts as failed, its numbers left out.
+#
+# Paired mode (`baseline_ref`; a pull request's base on a pull request): GitHub's runners differ from one job to the
+# next more than a dependency's pin may change the figures, so the baseline is built on the same runner too (a tree of
+# its own, .measure-base/, before the measured one, timed alike, the same tools grafted in, shaderc got the same way on
+# both sides: the cached one only when the cache holds both pins), its sizes beside the measured ref's with the
+# differences (the binaries are the comparable figures), and the bench runs the two in turn (A, B, A, B, ...,
+# `bench_runs` pairs a product and count), its table the paired differences with the processor's and
+# createEditorIfNeeded()'s times as the control. The validators and the Objective-C check run on the measured ref alone:
+# the baseline is a reference, not under test. Without a baseline the job is as described above.
 #
 # The validators and the bench run in the probes' sandbox (cmake/Probes.cmake): <PREFIX>PREFS_DIR a folder of the run's,
 # <PREFIX>FACTORY, UPDATES and WHATSNEW off, <PREFIX>MCP_DIR in it, so nothing reaches the website and no store is a
@@ -53,9 +65,21 @@ on:
         type: string
         default: all
       bench_runs:
-        description: "How many times the editor bench runs at each count of editors (1 to 10)"
+        description: "How many times the editor bench runs at each count of editors (1 to 10); paired, how many pairs"
         type: string
         default: "3"
+      baseline_ref:
+        description: "Optional: a branch, tag or commit to build on the same runner and compare with (paired mode)"
+        type: string
+        default: ""
+      crash_hunt:
+        description: "macOS: run each product's bench at 1 editor this many times under lldb (0: off; 0 to 200)"
+        type: string
+        default: "0"
+      pluginval_runs:
+        description: "How many times pluginval validates each plug-in and format, each run its own seed (1 to 50)"
+        type: string
+        default: "1"
   pull_request:
     paths:
       - .github/workflows/measure.yml
@@ -67,7 +91,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: measure-${{ github.ref }}-${{ inputs.ref || 'pr' }}
+  group: measure-${{ github.ref }}-${{ inputs.ref || 'pr' }}-${{ inputs.baseline_ref || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -88,6 +112,8 @@ jobs:
     outputs:
       matrix: ${{ steps.platforms.outputs.matrix }}
       runs: ${{ steps.platforms.outputs.runs }}
+      hunt: ${{ steps.platforms.outputs.hunt }}
+      pv_runs: ${{ steps.platforms.outputs.pv_runs }}
     steps:
       # jobs: the build's at once
       - id: platforms
@@ -95,6 +121,8 @@ jobs:
         env:
           ONLY: ${{ inputs.platforms || 'all' }}
           RUNS: ${{ inputs.bench_runs || '3' }}
+          HUNT: ${{ inputs.crash_hunt || '0' }}
+          PV_RUNS: ${{ inputs.pluginval_runs || '1' }}
           ALL: >-
             [
               {"platform": "macos-arm64", "os": "macos-latest", "preset": "release", "jobs": 3},
@@ -121,6 +149,16 @@ jobs:
           echo "measuring: $(jq -r 'map(.platform) | join(" ")' <<< "$matrix"), the bench $RUNS times at each count"
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           echo "runs=$RUNS" >> "$GITHUB_OUTPUT"
+          if ! [[ "$HUNT" =~ ^([0-9]|[1-9][0-9]|1[0-9][0-9]|200)$ ]]; then
+            echo "::error::crash_hunt is '$HUNT': a whole number from 0 to 200"
+            exit 1
+          fi
+          echo "hunt=$HUNT" >> "$GITHUB_OUTPUT"
+          if ! [[ "$PV_RUNS" =~ ^([1-9]|[1-4][0-9]|50)$ ]]; then
+            echo "::error::pluginval_runs is '$PV_RUNS': a whole number from 1 to 50"
+            exit 1
+          fi
+          echo "pv_runs=$PV_RUNS" >> "$GITHUB_OUTPUT"
 
   measure:
     name: ${{ matrix.platform }}
@@ -137,6 +175,9 @@ jobs:
     defaults:
       run:
         shell: bash
+    env:
+      # paired mode: the baseline, built and benched on this same runner; a pull request's base is its baseline
+      BASELINE: ${{ inputs.baseline_ref || github.event.pull_request.base.sha || '' }}
     steps:
       - name: Packages (Arch Linux)
         if: runner.os == 'Linux'
@@ -185,6 +226,14 @@ jobs:
             scripts/measure.py
           sparse-checkout-cone-mode: false
 
+      # paired mode: the baseline, apart (a tree of its own, built in its own build folder)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.BASELINE != ''
+        with:
+          ref: ${{ env.BASELINE }}
+          path: .measure-base
+          persist-credentials: false
+
       # the run's folders (outside the checkout: the env context gives the container's own path on Linux), the commits,
       # the pins, and the tools put into the measured tree
       - name: The run's folders, and the same tools on both sides
@@ -198,11 +247,14 @@ jobs:
           out="$work/measure"
           deps="$work/fp-deps"
           mkdir -p "$out/pluginval" "$out/bench" "$deps/tools" "$work/sandbox"
+          if [ -n "$BASELINE" ]; then mkdir -p "$out/bench-base" "$work/fp-deps-base/tools"; fi
           {
             echo "PY=$py"
             echo "WORK=$work"
             echo "OUT=$out"
             echo "FP_CI_DEPS=$deps"
+            echo "FP_CI_DEPS_BASE=$work/fp-deps-base"
+            echo "BASE_TREE=$GITHUB_WORKSPACE/.measure-base"
             echo "BUILD=build-${{ matrix.preset }}"
             echo "TOOLS=$GITHUB_WORKSPACE/.measure-tools"
           } >> "$GITHUB_ENV"
@@ -215,19 +267,22 @@ jobs:
           tools=$(git -C .measure-tools rev-parse HEAD)
           grafted=no
           if [ "$measured" != "$tools" ]; then
-            rm -rf Tools/editor-bench
-            mkdir -p Tools
-            cp -R .measure-tools/Tools/editor-bench Tools/editor-bench
-            cp .measure-tools/cmake/EditorBench.cmake cmake/EditorBench.cmake
-            if ! grep -q '^include(EditorBench)' CMakeLists.txt; then
-              { echo; printf '%s\n' 'include(EditorBench)' 'foreach(_k IN LISTS _fp_products)' \
-                  '  fp_add_editor_bench(${_k})' 'endforeach()'; } >> CMakeLists.txt
-              grafted=yes
-            elif ! git diff --quiet -- Tools/editor-bench cmake/EditorBench.cmake; then
-              grafted="its files only"
-            fi
+            grafted=$("$py" .measure-tools/scripts/measure.py graft --tree . --tools .measure-tools | tr -d '\r')
           fi
           echo "measured $REF at $measured with the tools of $tools (grafted: $grafted)"
+          base_row=""
+          if [ -n "$BASELINE" ]; then
+            base=$(git -C .measure-base rev-parse HEAD)
+            base_grafted=$("$py" .measure-tools/scripts/measure.py graft --tree .measure-base --tools .measure-tools \
+              | tr -d '\r')
+            base_funkgui=$(sed -nE 's/^set\(FP_FUNKGUI_TAG +([^ )]+)\).*/\1/p' .measure-base/cmake/Deps.cmake)
+            echo "baseline $BASELINE at $base (grafted: $base_grafted)"
+            echo "base_bgfx_tag=$(sed -nE 's/^set\(FP_BGFX_TAG +([^ )]+)\).*/\1/p' .measure-base/cmake/Deps.cmake)" \
+              >> "$GITHUB_OUTPUT"
+            echo "base_bgfx_sha=$(sed -nE 's/^set\(FP_BGFX_SHA +([0-9a-f]+)\).*/\1/p' .measure-base/cmake/Deps.cmake)" \
+              >> "$GITHUB_OUTPUT"
+            base_row="| Baseline (paired mode, the same runner) | \`$BASELINE\` at \`$base\`, FunkGui $base_funkgui; the bench grafted: $base_grafted |"
+          fi
           {
             echo "## Measure: ${{ matrix.platform }}"
             echo
@@ -236,11 +291,15 @@ jobs:
             echo "| Ref measured | \`$REF\` at \`$measured\` |"
             echo "| Tools (this workflow's commit) | \`$tools\`; the bench grafted into the tree: $grafted |"
             echo "| FunkGui pin | $funkgui |"
+            if [ -n "$base_row" ]; then echo "$base_row"; fi
             echo "| pluginval | $PLUGINVAL_VERSION, strictness $PLUGINVAL_STRICTNESS, GUI tests on, stopped after $((PLUGINVAL_TIMEOUT_MS / 1000)) s of silence |"
             echo
           } >> "$GITHUB_STEP_SUMMARY"
           "$py" .measure-tools/scripts/measure.py products | tr -d '\r' > "$out/products.tsv"
           cat "$out/products.tsv"
+          if [ -n "$BASELINE" ]; then
+            (cd .measure-base && "$py" ../.measure-tools/scripts/measure.py products) | tr -d '\r' > "$out/products-base.tsv"
+          fi
 
       - name: Restore the shader compiler (build.yml's cache)
         id: shaderc
@@ -248,6 +307,34 @@ jobs:
         with:
           path: ${{ env.FP_CI_DEPS }}/tools/shaderc-${{ steps.setup.outputs.bgfx_tag }}
           key: shaderc-${{ matrix.platform }}-${{ steps.setup.outputs.bgfx_sha }}
+
+      - name: Restore the shader compiler for the baseline (build.yml's cache)
+        id: shaderc_base
+        if: env.BASELINE != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.FP_CI_DEPS_BASE }}/tools/shaderc-${{ steps.setup.outputs.base_bgfx_tag }}
+          key: shaderc-${{ matrix.platform }}-${{ steps.setup.outputs.base_bgfx_sha }}
+
+      # the build's time and its bundles' sizes depend on whether shaderc is built (cmake/Deps.cmake): paired, both
+      # sides get it the same way, the cached one only when the cache holds each side's pin, else both build it
+      - name: The shader compiler, the same way on both sides
+        id: shaderc_way
+        env:
+          HIT: ${{ steps.shaderc.outputs.cache-hit }}
+          BASE_HIT: ${{ steps.shaderc_base.outputs.cache-hit }}
+        run: |
+          way=built; if [ "$HIT" = true ]; then way=prebuilt; fi
+          if [ -n "$BASELINE" ] && [ "$HIT" != "$BASE_HIT" ]; then
+            echo "the cache holds shaderc for one side alone: both build it"
+            rm -rf "$FP_CI_DEPS/tools" "$FP_CI_DEPS_BASE/tools"
+            mkdir -p "$FP_CI_DEPS/tools" "$FP_CI_DEPS_BASE/tools"
+            way=built
+          fi
+          words="built from bgfx.cmake"; if [ "$way" = prebuilt ]; then words="prebuilt (build.yml's cache)"; fi
+          if [ -n "$BASELINE" ]; then words="$words, on both sides"; fi
+          echo "way=$words" >> "$GITHUB_OUTPUT"
+          echo "shader compiler: $words"
 
       - name: FMinus's LLVM, Bison and Flex (prebuilt)
         run: |
@@ -266,27 +353,50 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then dir=$(cygpath -m "$dir"); fi
           echo "FP_FMINUS_DEPS_DIR=$dir" >> "$GITHUB_ENV"
 
+      # paired mode: the baseline's configure and build first, timed alike, in its own tree and build folder
+      - name: Release build, the baseline
+        id: build_base
+        if: env.BASELINE != ''
+        continue-on-error: true
+        env:
+          SHADERC_WAY: ${{ steps.shaderc_way.outputs.way }}
+        working-directory: .measure-base
+        run: |
+          t0=$(date +%s)
+          cmake --preset ${{ matrix.preset }} -DFP_FMINUS_DEPS_DIR="$FP_FMINUS_DEPS_DIR" -DFP_DEPS_DIR="$FP_CI_DEPS_BASE"
+          t1=$(date +%s)
+          cmake --build --preset ${{ matrix.preset }} --parallel ${{ matrix.jobs }}
+          t2=$(date +%s)
+          printf '{"platform": "%s", "preset": "%s", "jobs": %s, "configure_s": %d, "build_s": %d, "shaderc": "%s"}\n' \
+            "${{ matrix.platform }}" "${{ matrix.preset }}" "${{ matrix.jobs }}" $((t1 - t0)) $((t2 - t1)) "$SHADERC_WAY" \
+            | tee "$OUT/build-time-base.json"
+
       # the configure and the build, each timed (wall clock, seconds)
       - name: Release build
         id: build
         env:
-          SHADERC_HIT: ${{ steps.shaderc.outputs.cache-hit }}
+          SHADERC_WAY: ${{ steps.shaderc_way.outputs.way }}
         run: |
           t0=$(date +%s)
           cmake --preset ${{ matrix.preset }} -DFP_FMINUS_DEPS_DIR="$FP_FMINUS_DEPS_DIR" -DFP_DEPS_DIR="$FP_CI_DEPS"
           t1=$(date +%s)
           cmake --build --preset ${{ matrix.preset }} --parallel ${{ matrix.jobs }}
           t2=$(date +%s)
-          shaderc=built; if [ "$SHADERC_HIT" = true ]; then shaderc="prebuilt (build.yml's cache)"; fi
+          shaderc="$SHADERC_WAY"
           printf '{"platform": "%s", "preset": "%s", "jobs": %s, "configure_s": %d, "build_s": %d, "shaderc": "%s"}\n' \
             "${{ matrix.platform }}" "${{ matrix.preset }}" "${{ matrix.jobs }}" $((t1 - t0)) $((t2 - t1)) "$shaderc" \
             | tee "$OUT/build-time.json"
           {
             echo "### Release build"
             echo
-            echo "| Configure | Build | Jobs | Shader compiler |"
-            echo "| ---: | ---: | ---: | --- |"
-            echo "| $((t1 - t0)) s | $((t2 - t1)) s | ${{ matrix.jobs }} | $shaderc |"
+            echo "| Ref | Configure | Build | Jobs | Shader compiler |"
+            echo "| --- | ---: | ---: | ---: | --- |"
+            if [ -f "$OUT/build-time-base.json" ]; then
+              "$PY" -c 'import json, sys; t = json.load(open(sys.argv[1])); print("| baseline | %d s | %d s | %d | %s |" % (t["configure_s"], t["build_s"], t["jobs"], t["shaderc"]))' "$OUT/build-time-base.json"
+            elif [ -n "$BASELINE" ]; then
+              echo "| baseline | **failed** | | | |"
+            fi
+            echo "| measured | $((t1 - t0)) s | $((t2 - t1)) s | ${{ matrix.jobs }} | $shaderc |"
             echo
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -294,9 +404,20 @@ jobs:
         id: sizes
         if: steps.build.outcome == 'success'
         continue-on-error: true
+        env:
+          BASE_BUILT: ${{ steps.build_base.outcome }}
+          SHADERC_WAY: ${{ steps.shaderc_way.outputs.way }}
         run: |
           "$PY" "$TOOLS/scripts/measure.py" sizes --build "$BUILD" --platform "${{ matrix.platform }}" \
             --json "$OUT/sizes.json" --md "$GITHUB_STEP_SUMMARY"
+          if [ -n "$BASELINE" ] && [ "$BASE_BUILT" = success ]; then
+            # measure.py reads products/ from its working folder: the baseline's own
+            (cd "$BASE_TREE" && "$PY" "$TOOLS/scripts/measure.py" sizes --build "$BUILD" \
+              --platform "${{ matrix.platform }}" --json "$OUT/sizes-base.json" > /dev/null)
+            "$PY" "$TOOLS/scripts/measure.py" sizes-diff --a "$OUT/sizes-base.json" --b "$OUT/sizes.json" \
+              --a-name "$BASELINE" --b-name "${{ inputs.ref || github.ref }}" \
+              --shaderc "The shader compiler: $SHADERC_WAY." --json "$OUT/sizes-paired.json" --md "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Objective-C classes (macOS)
         id: objc
@@ -335,59 +456,10 @@ jobs:
           chmod +x "$exe" 2> /dev/null || true
           echo "PLUGINVAL=$exe" >> "$GITHUB_ENV"
 
-      # each product's VST3, and its AU on macOS, in the probes' sandbox; every one runs whatever the last said
-      - name: pluginval
-        id: pluginval
-        if: steps.pluginval_get.outcome == 'success'
-        continue-on-error: true
-        run: |
-          # Linux: a headless desktop for the windows (Xvfb and openbox), stopped when the step ends
-          if [ "$RUNNER_OS" = Linux ]; then
-            Xvfb :99 -screen 0 1920x1080x24 -nolisten tcp > "$OUT/xvfb-$GITHUB_ACTION.log" 2>&1 & xvfb=$!
-            for i in $(seq 100); do if [ -S /tmp/.X11-unix/X99 ]; then break; fi; sleep 0.1; done
-            export DISPLAY=:99
-            openbox > "$OUT/openbox-$GITHUB_ACTION.log" 2>&1 & wm=$!
-            trap 'kill "$wm" "$xvfb" 2> /dev/null || true' EXIT
-            sleep 1
-          fi
-          rows=""; failed=0
-          while IFS=$'\t' read -r key name kind autype code mfr prefix; do
-            formats="VST3"; if [ "$RUNNER_OS" = macOS ]; then formats="VST3 AU"; fi
-            for fmt in $formats; do
-              ext=vst3; if [ "$fmt" = AU ]; then ext=component; fi
-              plugin="$BUILD/${name}_artefacts/Release/$fmt/$name.$ext"
-              sb="$WORK/sandbox/pluginval-$key-$fmt"
-              log="$OUT/pluginval/$key-$fmt.log"
-              if [ "$RUNNER_OS" = Windows ]; then plugin=$(cygpath -m "$plugin"); fi
-              mkdir -p "$sb" "$OUT/pluginval/$key-$fmt"
-              t0=$(date +%s)
-              rc=0
-              env "${prefix}PREFS_DIR=$sb" "${prefix}FACTORY=off" "${prefix}UPDATES=off" "${prefix}WHATSNEW=off" \
-                  "${prefix}MCP_DIR=$sb/mcp" \
-                "$PLUGINVAL" --strictness-level "$PLUGINVAL_STRICTNESS" --timeout-ms "$PLUGINVAL_TIMEOUT_MS" --verbose \
-                  --output-dir "$OUT/pluginval/$key-$fmt" --validate "$plugin" < /dev/null > "$log" 2>&1 || rc=$?
-              t1=$(date +%s)
-              if [ "$rc" = 0 ]; then verdict=passed; else verdict="**failed** (exit $rc)"; failed=1; fi
-              # the failing tests' lines, for the summary (the log has everything)
-              why=$(grep -E '^!!! |FAILED|\*\*\* FAILED' "$log" | head -n 5 | sed 's/|/\\|/g' | tr '\n' ' ' || true)
-              echo "$name $fmt: $verdict in $((t1 - t0)) s"
-              tail -n 30 "$log"
-              rows="$rows| $name | $fmt | $verdict | $((t1 - t0)) s | $why |"$'\n'
-            done
-          done < "$OUT/products.tsv"
-          {
-            echo "### pluginval $PLUGINVAL_VERSION (strictness $PLUGINVAL_STRICTNESS, GUI tests on)"
-            echo
-            echo "| Product | Format | Verdict | Time | First failures |"
-            echo "| --- | --- | --- | ---: | --- |"
-            printf '%s' "$rows"
-            echo
-          } >> "$GITHUB_STEP_SUMMARY"
-          exit $failed
-
-      # the components into this runner's own Components folder (a throwaway machine), registered, validated
-      - name: auval (macOS)
-        id: auval
+      # the components into this runner's own Components folder (a throwaway machine) and registered, before
+      # pluginval and auval: an AU that macOS has not registered is "No types found" to pluginval
+      - name: Audio Units registered (macOS)
+        id: au_install
         if: steps.build.outcome == 'success' && runner.os == 'macOS'
         continue-on-error: true
         run: |
@@ -399,17 +471,123 @@ jobs:
           done < "$OUT/products.tsv"
           killall -9 AudioComponentRegistrar 2> /dev/null || true
           auval -a > "$OUT/auval-list.txt" 2>&1 || true
+
+      # each product's VST3, and its AU on macOS, in the probes' sandbox; every one runs whatever the last said
+      - name: pluginval
+        id: pluginval
+        if: steps.pluginval_get.outcome == 'success'
+        continue-on-error: true
+        env:
+          AU_INSTALL: ${{ steps.au_install.outcome }}
+          PV_RUNS: ${{ needs.plan.outputs.pv_runs }}
+        run: |
+          # Linux: a headless desktop for the windows (Xvfb and openbox), stopped when the step ends
+          if [ "$RUNNER_OS" = Linux ]; then
+            Xvfb :99 -screen 0 1920x1080x24 -nolisten tcp > "$OUT/xvfb-$GITHUB_ACTION.log" 2>&1 & xvfb=$!
+            for i in $(seq 100); do if [ -S /tmp/.X11-unix/X99 ]; then break; fi; sleep 0.1; done
+            export DISPLAY=:99
+            openbox > "$OUT/openbox-$GITHUB_ACTION.log" 2>&1 & wm=$!
+            trap 'kill "$wm" "$xvfb" 2> /dev/null || true' EXIT
+            sleep 1
+          fi
+          # each plug-in and format validated PV_RUNS times, each run its own log and output folder (pluginval
+          # draws a new random seed a run, printed from its log); macOS: a run that exits with an error has every
+          # crash report written after its start kept (whichever process it names: pluginval validates in a child
+          # pluginval process of its own) and its crashed thread's frames put in the summary
+          mkdir -p "$OUT/crash"
+          crashes="$OUT/crash/pluginval.md"; : > "$crashes"
+          rows=""; failed=0
+          while IFS=$'\t' read -r key name kind autype code mfr prefix; do
+            formats="VST3"; if [ "$RUNNER_OS" = macOS ]; then formats="VST3 AU"; fi
+            for fmt in $formats; do
+              ext=vst3; if [ "$fmt" = AU ]; then ext=component; fi
+              plugin="$BUILD/${name}_artefacts/Release/$fmt/$name.$ext"
+              # the AU as macOS registered it (the step before); none registered: said, not validated
+              if [ "$fmt" = AU ]; then
+                plugin="$HOME/Library/Audio/Plug-Ins/Components/$name.component"
+                if [ "$AU_INSTALL" != success ]; then
+                  echo "$name AU: not run (the Audio Units were not registered: $AU_INSTALL)"
+                  rows="$rows| $name | $fmt | not run (not registered) |  |  |  |"$'\n'; failed=1
+                  continue
+                fi
+              fi
+              if [ "$RUNNER_OS" = Windows ]; then plugin=$(cygpath -m "$plugin"); fi
+              bad=0; why=""; secs=0
+              for r in $(seq "$PV_RUNS"); do
+                stem="$key-$fmt-r$r"
+                sb="$WORK/sandbox/pluginval-$stem"
+                log="$OUT/pluginval/$stem.log"
+                mkdir -p "$sb" "$OUT/pluginval/$stem"
+                if [ "$RUNNER_OS" = macOS ]; then touch "$WORK/crash-mark"; sleep 1; fi
+                t0=$(date +%s)
+                rc=0
+                env "${prefix}PREFS_DIR=$sb" "${prefix}FACTORY=off" "${prefix}UPDATES=off" "${prefix}WHATSNEW=off" \
+                    "${prefix}MCP_DIR=$sb/mcp" \
+                  "$PLUGINVAL" --strictness-level "$PLUGINVAL_STRICTNESS" --timeout-ms "$PLUGINVAL_TIMEOUT_MS" \
+                    --verbose --output-dir "$OUT/pluginval/$stem" --validate "$plugin" < /dev/null > "$log" 2>&1 || rc=$?
+                t1=$(date +%s); secs=$((secs + t1 - t0))
+                seed=$(grep -m 1 -oE 'Random seed: *0x[0-9a-fA-F]+' "$log" | sed 's/.*: *//' || true)
+                if [ "$rc" = 0 ]; then
+                  echo "$name $fmt, run $r (seed ${seed:-?}): passed in $((t1 - t0)) s"
+                  continue
+                fi
+                bad=$((bad + 1)); failed=1
+                echo "$name $fmt, run $r (seed ${seed:-?}): **failed** (exit $rc) in $((t1 - t0)) s"
+                tail -n 30 "$log"
+                # the first failing run's lines, for the summary (each log has everything)
+                if [ -z "$why" ]; then
+                  why="run $r, seed ${seed:-?}, exit $rc: "$(grep -E '^!!! |FAILED|received .*exiting' "$log" \
+                    | head -n 5 | sed 's/|/\\|/g' | tr '\n' ' ' || true)
+                  last=$(grep -E '^Starting tests in' "$log" | tail -n 1 | sed 's/|/\\|/g' || true)
+                  if [ -n "$last" ]; then why="$why (last test begun: $last)"; fi
+                fi
+                if [ "$RUNNER_OS" = macOS ]; then
+                  "$PY" "$TOOLS/scripts/measure.py" reports --mark "$WORK/crash-mark" --dest "$OUT/crash" \
+                    --stem "pluginval-$stem" --md "$crashes" \
+                    --title "pluginval: $name $fmt, run $r (seed ${seed:-?}): exit $rc (its log: pluginval/$stem.log)"
+                fi
+              done
+              if [ "$bad" = 0 ]; then verdict=passed; else verdict="**failed**"; fi
+              rows="$rows| $name | $fmt | $verdict | $PV_RUNS runs, $bad failed | $secs s | $why |"$'\n'
+            done
+          done < "$OUT/products.tsv"
+          {
+            echo "### pluginval $PLUGINVAL_VERSION (strictness $PLUGINVAL_STRICTNESS, GUI tests on)"
+            echo
+            echo "| Product | Format | Verdict | Runs | Time, all runs | First failure |"
+            echo "| --- | --- | --- | --- | ---: | --- |"
+            printf '%s' "$rows"
+            echo
+            if [ -s "$crashes" ]; then echo "### pluginval's crashes (macOS crash reports)"; echo; cat "$crashes"; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $failed
+
+      # the components the step before registered, validated
+      - name: auval (macOS)
+        id: auval
+        if: steps.au_install.outcome == 'success'
+        continue-on-error: true
+        run: |
           rows=""; failed=0
           while IFS=$'\t' read -r key name kind autype code mfr prefix; do
             sb="$WORK/sandbox/auval-$key"
             mkdir -p "$sb"
             log="$OUT/auval-$key.log"
             rc=0
+            touch "$WORK/crash-mark"; sleep 1
             env "${prefix}PREFS_DIR=$sb" "${prefix}FACTORY=off" "${prefix}UPDATES=off" "${prefix}WHATSNEW=off" \
                 "${prefix}MCP_DIR=$sb/mcp" \
               auval -strict -v "$autype" "$code" "$mfr" < /dev/null > "$log" 2>&1 || rc=$?
             if [ "$rc" = 0 ] && grep -q 'AU VALIDATION SUCCEEDED' "$log"; then verdict=passed
-            else verdict="**failed** (exit $rc)"; failed=1; fi
+            else
+              verdict="**failed** (exit $rc)"; failed=1
+              # every crash report written after its start, whichever process it names (auval, auvaltool, the
+              # AUHostingService that hosts an AU out of process)
+              mkdir -p "$OUT/crash"
+              "$PY" "$TOOLS/scripts/measure.py" reports --mark "$WORK/crash-mark" --dest "$OUT/crash" \
+                --stem "auval-$key" --md "$OUT/crash/auval.md" \
+                --title "auval: $name: exit $rc (its log: auval-$key.log)"
+            fi
             why=$(grep -E 'FATAL|ERROR|FAIL' "$log" | head -n 5 | sed 's/|/\\|/g' | tr '\n' ' ' || true)
             echo "$name ($autype $code $mfr): $verdict"
             tail -n 30 "$log"
@@ -422,6 +600,9 @@ jobs:
             echo "| --- | --- | --- | --- |"
             printf '%s' "$rows"
             echo
+            if [ -s "$OUT/crash/auval.md" ]; then
+              echo "### auval's crashes (macOS crash reports)"; echo; cat "$OUT/crash/auval.md"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
           exit $failed
 
@@ -430,9 +611,17 @@ jobs:
         id: bench_build
         if: steps.build.outcome == 'success'
         continue-on-error: true
+        env:
+          BASE_BUILT: ${{ steps.build_base.outcome }}
         run: |
           targets=$(cut -f1 "$OUT/products.tsv" | sed 's/$/-editor-bench/' | tr '\n' ' ')
           cmake --build --preset ${{ matrix.preset }} --parallel ${{ matrix.jobs }} --target $targets
+          if [ -n "$BASELINE" ] && [ "$BASE_BUILT" = success ]; then
+            base_targets=$(cut -f1 "$OUT/products-base.tsv" | sed 's/$/-editor-bench/' | tr '\n' ' ')
+            (cd "$BASE_TREE" && cmake --build --preset ${{ matrix.preset }} --parallel ${{ matrix.jobs }} \
+              --target $base_targets)
+            echo "built=yes" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Editor bench, at 1 and at 8
         id: bench
@@ -440,6 +629,7 @@ jobs:
         continue-on-error: true
         env:
           RUNS: ${{ needs.plan.outputs.runs }}
+          BASE_BENCH: ${{ steps.bench_build.outputs.built }}
         run: |
           # Linux: a headless desktop for the windows (Xvfb and openbox), stopped when the step ends
           if [ "$RUNNER_OS" = Linux ]; then
@@ -451,22 +641,124 @@ jobs:
             sleep 1
           fi
           failed=0
+          # one run: its JSON, its log and its exit beside them (a run that wrote its numbers and then crashed is no
+          # good run); $1 the side's folder under $OUT and the sandbox's prefix, $2 the bench
+          # macOS: a run that exits with an error leaves a crash report (.ips) in DiagnosticReports, written by
+          # ReportCrash a little after the process went; it is waited for (20 s at most), kept, and its crashed
+          # thread's frames printed and put in the summary
+          mkdir -p "$OUT/crash"
+          crashes="$OUT/crash/summary.md"; : > "$crashes"
+          reports="$HOME/Library/Logs/DiagnosticReports"
+          one() {
+            local side=$1 exe=$2 stem="bench-$key-n$n-r$r" rc=0
+            if [ "$RUNNER_OS" = macOS ]; then touch "$WORK/crash-mark"; sleep 1; fi
+            "$exe" --sandbox "$WORK/sandbox/$side-$key-n$n-r$r" --editors "$n" < /dev/null \
+              > "$OUT/$side/$stem.json" 2> "$OUT/$side/$stem.log" || rc=$?
+            echo "$rc" > "$OUT/$side/$stem.exit"
+            echo "$side: $name, $n editors, run $r: exit $rc"
+            tail -n 3 "$OUT/$side/$stem.log"
+            if [ "$rc" != 0 ]; then
+              failed=1
+              if [ "$RUNNER_OS" = macOS ]; then
+                local found="" i
+                for i in $(seq 20); do
+                  found=$(find "$reports" -maxdepth 1 -name "$(basename "$exe")*.ips" -newer "$WORK/crash-mark" \
+                    2> /dev/null | head -n 1)
+                  if [ -n "$found" ]; then break; fi
+                  sleep 1
+                done
+                if [ -n "$found" ]; then
+                  sleep 1   # written whole
+                  cp "$found" "$OUT/crash/$side-$stem.ips"
+                  echo "**$side: $name, $n editors, run $r: exit $rc** (its report: crash/$side-$stem.ips, its stderr:" \
+                    "$side/$stem.log)" >> "$crashes"
+                  "$PY" "$TOOLS/scripts/measure.py" stack "$OUT/crash/$side-$stem.ips" --md "$crashes"
+                else
+                  echo "**$side: $name, $n editors, run $r: exit $rc**: no crash report within 20 s (its stderr:" \
+                    "$side/$stem.log)" | tee -a "$crashes"
+                  echo >> "$crashes"
+                fi
+              fi
+            fi
+          }
+          # paired mode: the baseline's run and the measured one in turn (A, B, A, B, ...), so each pair shares the
+          # runner's state of its moment
+          paired=no; if [ -n "$BASELINE" ] && [ "$BASE_BENCH" = yes ]; then paired=yes; fi
           while IFS=$'\t' read -r key name kind autype code mfr prefix; do
             exe="$BUILD/${name}EditorBench"; if [ "$RUNNER_OS" = Windows ]; then exe="$exe.exe"; fi
+            base_exe=""
+            if [ "$paired" = yes ]; then
+              base_name=$(awk -F'\t' -v k="$key" '$1 == k { print $2 }' "$OUT/products-base.tsv")
+              if [ -n "$base_name" ]; then
+                base_exe="$BASE_TREE/$BUILD/${base_name}EditorBench"
+                if [ "$RUNNER_OS" = Windows ]; then base_exe="$base_exe.exe"; fi
+              else
+                echo "the baseline has no product $key: measured alone"
+              fi
+            fi
             for n in 1 8; do
               for r in $(seq "$RUNS"); do
-                sb="$WORK/sandbox/bench-$key-n$n-r$r"
-                json="$OUT/bench/bench-$key-n$n-r$r.json"
-                rc=0
-                "$exe" --sandbox "$sb" --editors "$n" < /dev/null > "$json" 2> "$OUT/bench/bench-$key-n$n-r$r.log" || rc=$?
-                echo "$name, $n editors, run $r: exit $rc"
-                tail -n 3 "$OUT/bench/bench-$key-n$n-r$r.log"
-                if [ "$rc" != 0 ]; then failed=1; fi
+                if [ -n "$base_exe" ]; then one bench-base "$base_exe"; fi
+                one bench "$exe"
               done
             done
           done < "$OUT/products.tsv"
+          if [ "$paired" = yes ]; then
+            "$PY" "$TOOLS/scripts/measure.py" pair --a "$OUT/bench-base" --b "$OUT/bench" --a-name "$BASELINE" \
+              --b-name "${{ inputs.ref || github.ref }}" --json "$OUT/bench-paired.json" --md "$GITHUB_STEP_SUMMARY"
+          fi
           "$PY" "$TOOLS/scripts/measure.py" bench --dir "$OUT/bench" --md "$GITHUB_STEP_SUMMARY"
+          if [ -s "$crashes" ]; then
+            { echo "### The bench's crashes (macOS crash reports)"; echo; cat "$crashes"; } >> "$GITHUB_STEP_SUMMARY"
+          fi
           exit $failed
+
+      # macOS, on request (`crash_hunt`): each product's bench at 1 editor, that many times, under lldb, which stops the
+      # process on its fault and prints every thread's backtrace (-k: only when it stopped); a run that ends on its own
+      # leaves lldb at once. Each run's lldb output and the bench's own JSON and stderr are kept; a crash's stopped
+      # thread printed. Counted, not judged: a crash here fails the step, as one in the bench does.
+      - name: Crash hunt under lldb (macOS)
+        id: hunt
+        if: steps.bench_build.outcome == 'success' && runner.os == 'macOS' && needs.plan.outputs.hunt != '0'
+        continue-on-error: true
+        timeout-minutes: 90
+        env:
+          HUNT: ${{ needs.plan.outputs.hunt }}
+        run: |
+          mkdir -p "$OUT/hunt"
+          lldb --version
+          sum="$OUT/hunt/summary.md"
+          { echo "### Crash hunt: each product's bench at 1 editor, $HUNT times under lldb"; echo; } > "$sum"
+          total_crashed=0
+          while IFS=$'\t' read -r key name kind autype code mfr prefix; do
+            exe="$GITHUB_WORKSPACE/$BUILD/${name}EditorBench"
+            crashed=0; other=0
+            for r in $(seq "$HUNT"); do
+              stem="$OUT/hunt/$key-r$r"
+              sb="$WORK/sandbox/hunt-$key-r$r"
+              lldb --batch \
+                -o "process launch -i /dev/null -o $stem.json -e $stem.log" \
+                -k "thread backtrace all" -k "quit 1" \
+                -- "$exe" --sandbox "$sb" --editors 1 < /dev/null > "$stem.lldb" 2>&1 || true
+              status=$(sed -nE 's/.*exited with status = (-?[0-9]+).*/\1/p' "$stem.lldb" | tail -n 1)
+              if grep -q 'stop reason = ' "$stem.lldb"; then
+                crashed=$((crashed + 1))
+                echo "$name run $r: stopped on a fault"
+                "$PY" "$TOOLS/scripts/measure.py" stack --lldb "$stem.lldb" --md "$sum"
+              elif [ "$status" = 0 ]; then
+                echo "$name run $r: exit 0"
+              else
+                other=$((other + 1))
+                echo "$name run $r: no fault, exit ${status:-unknown} (lldb's output: hunt/$key-r$r.lldb)"
+                tail -n 5 "$stem.lldb"
+              fi
+            done
+            echo "**$name: $HUNT runs, $crashed crashed, $other ended otherwise than with exit 0.**" | tee -a "$sum"
+            echo >> "$sum"
+            total_crashed=$((total_crashed + crashed + other))
+          done < "$OUT/products.tsv"
+          cat "$sum" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$total_crashed" != 0 ]; then exit 1; fi
 
       - name: Keep the results
         if: always()
@@ -481,14 +773,17 @@ jobs:
       - name: Verdicts
         if: always()
         env:
+          BUILD_BASE: ${{ steps.build_base.outcome }}
           BUILD_OUTCOME: ${{ steps.build.outcome }}
           SIZES: ${{ steps.sizes.outcome }}
           OBJC: ${{ steps.objc.outcome }}
           PLUGINVAL_GET: ${{ steps.pluginval_get.outcome }}
           PLUGINVAL: ${{ steps.pluginval.outcome }}
+          AU_INSTALL: ${{ steps.au_install.outcome }}
           AUVAL: ${{ steps.auval.outcome }}
           BENCH_BUILD: ${{ steps.bench_build.outcome }}
           BENCH: ${{ steps.bench.outcome }}
+          HUNT: ${{ steps.hunt.outcome }}
         run: |
           bad=0
           row() {
@@ -505,16 +800,18 @@ jobs:
             echo
             echo "| Step | Outcome |"
             echo "| --- | --- |"
+            if [ -n "$BASELINE" ]; then row "Release build, the baseline (paired mode)" "$BUILD_BASE"; fi
             row "Release build" "$BUILD_OUTCOME"
             row "Sizes" "$SIZES"
             if [ "$RUNNER_OS" = macOS ]; then row "Objective-C classes apart (plug-in bundles)" "$OBJC"; fi
             row "pluginval downloaded and checked" "$PLUGINVAL_GET"
             row "pluginval" "$PLUGINVAL"
-            if [ "$RUNNER_OS" = macOS ]; then row "auval" "$AUVAL"; fi
+            if [ "$RUNNER_OS" = macOS ]; then row "Audio Units registered" "$AU_INSTALL"; row "auval" "$AUVAL"; fi
             row "Editor bench built" "$BENCH_BUILD"
             row "Editor bench" "$BENCH"
+            if [ "$RUNNER_OS" = macOS ] && [ "$HUNT" != skipped ] && [ -n "$HUNT" ]; then row "Crash hunt under lldb" "$HUNT"; fi
           } >> "$GITHUB_STEP_SUMMARY"
-          for o in "$BUILD_OUTCOME" "$SIZES" "$OBJC" "$PLUGINVAL_GET" "$PLUGINVAL" "$AUVAL" "$BENCH_BUILD" "$BENCH"; do
+          for o in "$BUILD_BASE" "$BUILD_OUTCOME" "$SIZES" "$OBJC" "$PLUGINVAL_GET" "$PLUGINVAL" "$AU_INSTALL" "$AUVAL" "$BENCH_BUILD" "$BENCH" "$HUNT"; do
             if [ "$o" = failure ]; then bad=1; fi
           done
           exit $bad
