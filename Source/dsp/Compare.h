@@ -18,11 +18,11 @@
 // What it finds, in a few lines: identical bits (over the shorter side when their lengths differ); or how far apart
 // they are (the RMS of A - B against A's, in dB), the peak difference and when, the first and the last sample that
 // differ by more than -120 dBFS; the gain and the lag that fit B to A best (b(t) ~ gain a(t - lag), from their
-// cross-correlation through fft(), Measure.h, over the first 2^17 samples, lags within 0.5 s, each lag's normalised by
-// the energies that overlap there) and what is left after them; B against A in ten octave bands (31.5 Hz to 16 kHz:
-// Measure.h's bandLevels, both channels in kBandSeconds Hann frames, the same at every rate); and the metrics
-// (Measure.h) that differ by more than their tolerance (MetricInfo), side by side (the CPU's aside, which no two renders
-// share). `detail` adds the difference's level in 32 parts of the render.
+// cross-correlation through fft(), Measure.h, both channels', over 2^17 samples from where either side first sounds,
+// lags within 0.5 s, each lag's normalised by the energies that overlap there) and what is left after them; B against A
+// in ten octave bands (31.5 Hz to 16 kHz: Measure.h's bandLevels, both channels in kBandSeconds Hann frames, the same at
+// every rate); and the metrics (Measure.h) that differ by more than their tolerance (MetricInfo), side by side (the
+// CPU's aside, which no two renders share). `detail` adds the difference's level in 32 parts of the render.
 //
 // Off the audio thread only (it compiles and renders). Deterministic: the same sides give the same result.
 #pragma once

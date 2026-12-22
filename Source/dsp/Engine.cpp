@@ -140,6 +140,7 @@ namespace playground
         xfade_.setTarget(1.0f);
         voices_ = {};                                // (their stop() came first, above)
         clock_ = 0;
+        voiceEndedAt_ = kNever;
         // A stopped program stays stopped (Engine.h, "A program that stops"): never made new here.
         if (current_ != nullptr && current_->rate() != fs_ && current_->stopped() == Patch::Method::none)
         {
@@ -630,6 +631,7 @@ namespace playground
             if (at == kNever || at < switchUntil_)
                 instanceSwitch_[static_cast<std::size_t>(v.instance)] = kSwitchesUnknown;   // its ramp cut short
         }
+        voiceEndedAt_ = at;
         v = Voice{};
     }
 

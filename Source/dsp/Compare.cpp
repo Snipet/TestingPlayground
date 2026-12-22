@@ -48,28 +48,40 @@ namespace playground::measure
             return p;
         }
 
-        // The lag of B against A (b(t) ~ a(t - lag)) from the cross-correlation of their mono sums over the first 2^17
-        // samples, within half a second (or half what is compared): at each lag normalised by the energies of the samples
-        // that overlap there (a pure delay scores 1 at its lag, a period's alias less, even where the cut falls while a
-        // note sounds); the highest |score|, the smaller lag on a tie. A lag whose overlap holds less than a millionth of
-        // either side's energy is passed over.
+        // The first of n samples of a sound within 60 dB of its peak (n: silent).
+        std::size_t startOf(const Sound& s, std::size_t n)
+        {
+            const double least = 1e-3 * peakOf(s.l, s.r, n);
+            for (std::size_t i = 0; i < n; ++i)
+                if (std::max(std::fabs(s.l[i]), std::fabs(s.r[i])) > least)
+                    return i;
+            return n;
+        }
+
+        // The lag of B against A (b(t) ~ a(t - lag)) from the cross-correlation of both channels (the left's and the
+        // right's summed) over 2^17 samples from where either side starts to sound, within half a second (or half what is
+        // compared): at each lag normalised by the energies of the samples that overlap there (a pure delay scores 1 at
+        // its lag, a period's alias less, even where the cut falls while a note sounds); the highest |score|, the smaller
+        // lag on a tie. A lag whose overlap holds less than a millionth of either side's energy is passed over.
         int bestLag(const Sound& a, const Sound& b, std::size_t n, double rate)
         {
-            const std::size_t seg = std::min<std::size_t>(n, std::size_t{ 1 } << 17);
+            const std::size_t from = std::min(startOf(a, n), startOf(b, n));
+            const std::size_t seg = std::min<std::size_t>(n - from, std::size_t{ 1 } << 17);
             if (seg < 64)
                 return 0;
             std::size_t size = 1;
             while (size < 2 * seg)
                 size *= 2;
             std::vector<std::complex<double>> x(size), y(size);
+            // The left the real part and the right the imaginary: conj(X) Y's inverse then has their cross-correlations'
+            // sum in its real part.
             std::vector<double> ex(seg + 1, 0.0), ey(seg + 1, 0.0);   // the energies before each sample
             for (std::size_t i = 0; i < seg; ++i)
             {
-                const double u = 0.5 * (static_cast<double>(a.l[i]) + a.r[i]), v = 0.5 * (static_cast<double>(b.l[i]) + b.r[i]);
-                x[i] = { u, 0.0 };
-                y[i] = { v, 0.0 };
-                ex[i + 1] = ex[i] + u * u;
-                ey[i + 1] = ey[i] + v * v;
+                x[i] = { static_cast<double>(a.l[from + i]), static_cast<double>(a.r[from + i]) };
+                y[i] = { static_cast<double>(b.l[from + i]), static_cast<double>(b.r[from + i]) };
+                ex[i + 1] = ex[i] + std::norm(x[i]);
+                ey[i + 1] = ey[i] + std::norm(y[i]);
             }
             fft(x);
             fft(y);

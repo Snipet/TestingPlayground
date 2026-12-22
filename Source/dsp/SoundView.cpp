@@ -36,10 +36,10 @@ namespace playground::measure
 
         [[maybe_unused]] double noteHz(int n) { return 440.0 * std::exp2((n - 69) / 12.0); }
 
-        // Power spectra of Blackman-Harris-windowed frames of one size (a power of two, at least 4) of the mono sum:
-        // the window, the FFT's tables and its buffer are made once, for every frame. The real frame goes through a
-        // complex FFT of half its size (its even samples the real parts, its odd ones the imaginary), whose bins are
-        // then split into the real frame's.
+        // Power spectra of Blackman-Harris-windowed frames of one size (a power of two, at least 4), the mean of the two
+        // channels' (one channel's alone when both are the same vector): the window, the FFT's tables and its buffer are
+        // made once, for every frame. A channel's real frame goes through a complex FFT of half its size (its even samples
+        // the real parts, its odd ones the imaginary), whose bins are then split into the real frame's.
         class Spectra
         {
         public:
@@ -74,15 +74,11 @@ namespace playground::measure
             void power(const std::vector<float>& l, const std::vector<float>& r, long centre, std::vector<double>& p)
             {
                 const long from = centre - static_cast<long>(half_);
-                transform(
-                    [&](std::size_t i) {
-                        const long at = from + static_cast<long>(i);
-                        return at >= 0 && at < static_cast<long>(l.size())
-                                   ? 0.5 * (static_cast<double>(l[static_cast<std::size_t>(at)]) + r[static_cast<std::size_t>(at)])
-                                         * window_[i]
-                                   : 0.0;
-                    },
-                    p);
+                mean(l, r, p, [&](const std::vector<float>& x, std::size_t i) {
+                    const long at = from + static_cast<long>(i);
+                    return at >= 0 && at < static_cast<long>(x.size()) ? static_cast<double>(x[static_cast<std::size_t>(at)]) * window_[i]
+                                                                       : 0.0;
+                });
             }
 
             // A span shorter than the frame, [from, to), alone: tapered over its own length (the same window, in as many
@@ -101,11 +97,9 @@ namespace playground::measure
                     short_[i] = taper(i, n);
                     part += short_[i];
                 }
-                transform(
-                    [&](std::size_t i) {
-                        return i < n ? 0.5 * (static_cast<double>(l[from + i]) + r[from + i]) * short_[i] : 0.0;
-                    },
-                    p);
+                mean(l, r, p, [&](const std::vector<float>& x, std::size_t i) {
+                    return i < n ? static_cast<double>(x[from + i]) * short_[i] : 0.0;
+                });
                 const double gain = part > 0.0 ? (whole / part) * (whole / part) : 0.0;
                 for (double& x : p)
                     x *= gain;
@@ -117,6 +111,18 @@ namespace playground::measure
             {
                 const double t = 2.0 * std::numbers::pi * static_cast<double>(i) / static_cast<double>(n);
                 return 0.35875 - 0.48829 * std::cos(t) + 0.14128 * std::cos(2.0 * t) - 0.01168 * std::cos(3.0 * t);
+            }
+
+            // The mean of both channels' power into `p`, `frame(x, i)` the windowed sample i of channel x's frame.
+            template <typename Frame>
+            void mean(const std::vector<float>& l, const std::vector<float>& r, std::vector<double>& p, const Frame& frame)
+            {
+                transform([&](std::size_t i) { return frame(l, i); }, p);
+                if (&l == &r)
+                    return;
+                transform([&](std::size_t i) { return frame(r, i); }, right_);
+                for (std::size_t k = 0; k < p.size(); ++k)
+                    p[k] = 0.5 * (p[k] + right_[k]);
             }
 
             // The frame x(0) .. x(size - 1) into `p`: bins 0 to size / 2.
@@ -147,7 +153,7 @@ namespace playground::measure
             }
 
             std::size_t size_, half_;
-            std::vector<double> window_, short_;
+            std::vector<double> window_, short_, right_;
             std::vector<std::complex<double>> z_, twiddle_, split_;
             std::vector<std::size_t> reverse_;
         };
@@ -209,13 +215,14 @@ namespace playground::measure
             std::vector<Cell> cells_;
         };
 
+        // Under the loudest, down to the floor; all of it the floor when nothing is there (Axis::place's -300).
         void normalise(std::vector<float>& db)
         {
             float top = -300.0f;
             for (const float v : db)
                 top = std::max(top, v);
             for (float& v : db)
-                v = std::max(static_cast<float>(kFloorDb), v - top);
+                v = top > -300.0f ? std::max(static_cast<float>(kFloorDb), v - top) : static_cast<float>(kFloorDb);
         }
     }
 
@@ -526,6 +533,7 @@ namespace playground::measure
         v.rows = std::max(32, request.rows);
         v.cells.assign(static_cast<std::size_t>(v.rows) * static_cast<std::size_t>(cols), static_cast<float>(kFloorDb));
         const std::size_t frame = frameFor(4096.0);
+        const std::vector<float>& right = v.stereo ? R : L;   // the same channel twice: one transform a frame
         {
             Spectra spectra(frame);
             const Axis axis(rate, frame, v.loHz, v.hiHz, v.rows);
@@ -534,7 +542,7 @@ namespace playground::measure
             for (int c = 0; c < cols && total > 0; ++c)
             {
                 const long centre = static_cast<long>((static_cast<double>(c) + 0.5) / cols * static_cast<double>(total));
-                spectra.power(L, R, centre, p);
+                spectra.power(L, right, centre, p);
                 axis.place(p, col.data());
                 for (int r = 0; r < v.rows; ++r)
                     v.cells[static_cast<std::size_t>(r) * static_cast<std::size_t>(cols) + static_cast<std::size_t>(c)] =
@@ -553,14 +561,14 @@ namespace playground::measure
             int frames = 0;
             if (to < from + welch)
             {
-                spectra.powerOver(L, R, from, to, p);
+                spectra.powerOver(L, right, from, to, p);
                 sum = p;
                 frames = 1;
             }
             else
                 for (std::size_t a = from; a + welch <= to; a += welch / 2)
                 {
-                    spectra.power(L, R, static_cast<long>(a + welch / 2), p);
+                    spectra.power(L, right, static_cast<long>(a + welch / 2), p);
                     for (std::size_t k = 0; k < sum.size(); ++k)
                         sum[k] += p[k];
                     ++frames;

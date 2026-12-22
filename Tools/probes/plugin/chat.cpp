@@ -216,8 +216,9 @@
 //            Hz, over 20 kHz or not a number refused; a check with one names it on its line, is saved with it and loads
 //   TUNE     tune_dials: a level for an RMS (an instrument) or a gain for a gain (an effect): the goal met, the dial
 //            set (measured afterwards, it gives the goal); the editor's files with a dial the program that plays has
-//            not: the one it has set, the other named as not set; an unknown dial an error result; a sweep of two values, its
-//            table, the dial left as it was; a sweep that is no list refused
+//            not: the one it has set, the other named as not set; a goal left out of the search counted in neither the result
+//            nor the chat's row; an unknown dial an error result; a sweep of two values, its table, the dial left as it
+//            was; a sweep that is no list refused
 //   TRIAL    try_edits (ChatScenario.h): measure_output with a passage edited and a file added on a copy says so in
 //            its first line and renders it, the editor's files untouched; an edit whose text is not there is an error
 //            that names it; a scenario through the agent is in the report, and one that cannot be is refused naming
@@ -4401,6 +4402,24 @@ PROBE(plugin, chat)
                 P.eq("tune.missing_dial_others_set", has(said, "Set " + std::string(levelDial) + " to the best value")
                                                          && sp.getParameters()[dialSlot]->getValue() != levelBefore ? 1 : 0, 1);
                 sp.editorPort().setDraft(played);
+            }
+            // A goal no dial can have measured (a single note's with two, a distortion's over too short a window) is left out
+            // of the count, in the result and in the chat's row alike.
+            {
+                juce::var some = input({ { "tune", juce::Array<juce::var>{ juce::var(levelDial) } },
+                                         { "apply", false },
+                                         { "goals", juce::Array<juce::var>{ input({ { "metric", metric }, { "target", goal + 3.0 }, { "tolerance", 0.2 } }),
+                                                                            input({ { "metric", pg::product::kIsInstrument ? "inharmonic_db" : "thd_db" },
+                                                                                    { "max", 0.0 } }) } } });
+                if constexpr (pg::product::kIsInstrument)
+                    some.getDynamicObject()->setProperty("notes", juce::Array<juce::var>{ 57, 64 });
+                else
+                    some.getDynamicObject()->setProperty("window", input({ { "from", 0.5 }, { "to", 0.52 } }));
+                const std::string said = allText(sa.mcpCall("tune_dials", some));
+                const std::string row = lastText(sa.chatState(), pg::ChatEntry::Kind::tool);
+                std::printf("tune_dials with a goal left out:\n%s\n%s\n", row.c_str(), said.c_str());
+                P.eq("tune.left_out_uncounted", has(said, "1 of 1 goals met (0 as the dials were; 1 left out, below)")
+                                                    && has(row, "tuned " + std::string(levelDial) + ": 1 of 1 goals met in ") ? 1 : 0, 1);
             }
             // An int or an unknown dial: an error result.
             ss->add(fake::Response::ok(fake::Sse()

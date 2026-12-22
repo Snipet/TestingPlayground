@@ -4,13 +4,16 @@
 //
 // The search runs over the tuned dials' normalised ranges (a dial with a log taper is searched in its own steps): the
 // dials as they are first, then a few points spread over the ranges (a Halton sequence, the same every time), then
-// Nelder-Mead from the best, started again from the best when it settles while a goal is unmet, until every goal is met,
-// the budget of renders is spent, `progress` says stop, or the time limit passes (`seconds`, wall-clock), each also
+// Nelder-Mead from the best; when it settles while a goal is unmet, a few more points of the sequence and Nelder-Mead
+// from the best again (so a score that is flat but for a corner of the ranges is still searched), until every goal is
+// met, the budget of renders is spent, `progress` says stop, or the time limit passes (`seconds`, wall-clock), each also
 // asked within a render (`cancelled`, Measure.h's Session::setCancel: the render cut is left out). The score is
-// the goals' penalties, weighted (Goals.h). A goal whose metric the render leaves unmeasured (Result::unmeasured: a
-// window that holds none of it, which no dial changes) is left out of the score and named in the outcome; with every
-// goal so, it does not search (an error that says why). Deterministic: the same files and request give the same dials
-// (unless the time limit stops the search).
+// the goals' penalties, weighted (Goals.h). A goal whose metric the render leaves unmeasured for what no dial changes
+// (Result::unmeasured: a window that holds none of it, several notes where it takes one) is left out of the score and
+// of the count of goals met, and named in the outcome; with every goal so, it does not search (an error that says why).
+// One left unmeasured because the dials make it silent (Result::silent) is searched for: a render that lacks it scores as
+// badly as one can. Deterministic: the same files and request give the same dials (unless the time limit stops the
+// search).
 //
 // A sweep (TuneRequest::sweep) searches nothing: one dial, of any type, rendered at each value given in turn, the goals'
 // metrics measured at each, in a table (a row a value; two values are an A/B). A sweep's goal may name a metric alone,
@@ -69,6 +72,7 @@ namespace playground::measure
         Metrics startValues, bestValues;          // the goals' metrics there
         double startScore = 0.0, bestScore = 0.0;
         std::vector<bool> startMet, bestMet;      // each goal's
+        int searched = 0;                         // the goals it searched for: all but those left out (above), never met
         struct SweepRow
         {
             float value = 0.0f;                   // the swept dial's plain value
