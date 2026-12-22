@@ -36,6 +36,11 @@ namespace playground
             assets_ = std::move(next);
             compiler_.setAssets(assets_);                    // under the lock: two replacements reach it in order
         }
+        assetsChanged(who, words);
+    }
+
+    void Processor::assetsChanged(Journal::Who who, const std::string& words)
+    {
         ++assetsRevision_;
         if (!words.empty() && !(who == Journal::Who::chat && chat_.mcpWorking()))   // Claude Desktop knows its own
             journal_.note(who, words);
@@ -56,22 +61,25 @@ namespace playground
             assets_ = assets::with(assets_, asset);
             compiler_.setAssets(assets_);
         }
-        ++assetsRevision_;
-        if (!(who == Journal::Who::chat && chat_.mcpWorking()))                     // Claude Desktop knows its own
-            journal_.note(who, std::string(replaced ? "replaced" : "added") + " the sample " + asset->name() + " ("
-                                   + asset->describe() + ")");
+        assetsChanged(who, std::string(replaced ? "replaced" : "added") + " the sample " + asset->name() + " ("
+                               + asset->describe() + ")");
         return true;
     }
 
     bool Processor::dropAsset(const std::string& name, Journal::Who who, std::string& why)
     {
-        Assets now = assetsNow();
-        if (now == nullptr || now->find(name) == nullptr)
         {
-            why = "the program's samples have no " + name;
-            return false;
+            // Read and written under one lock, as putAsset: one added meanwhile on the other thread stays.
+            const std::lock_guard<std::mutex> lock(assetsMutex_);
+            if (assets_ == nullptr || assets_->find(name) == nullptr)
+            {
+                why = "the program's samples have no " + name;
+                return false;
+            }
+            assets_ = assets::without(assets_, name);
+            compiler_.setAssets(assets_);
         }
-        replaceAssets(assets::without(now, name), who, "removed the sample " + name);
+        assetsChanged(who, "removed the sample " + name);
         return true;
     }
 
@@ -138,23 +146,27 @@ namespace playground
 
     bool Processor::chatRenameAsset(const std::string& name, const std::string& to, std::string& why)
     {
-        const Assets now = assetsNow();
-        if (now == nullptr || now->find(name) == nullptr)
         {
-            why = "the program's samples have no " + name;
-            return false;
+            const std::lock_guard<std::mutex> lock(assetsMutex_);   // as dropAsset
+            if (assets_ == nullptr || assets_->find(name) == nullptr)
+            {
+                why = "the program's samples have no " + name;
+                return false;
+            }
+            if (!assets::validName(to))
+            {
+                why = to + ": a sample's name is a valid file name ending in .wav, .aif, .aiff or .flac";
+                return false;
+            }
+            if (to != name && assets_->find(to) != nullptr)
+            {
+                why = "a sample is named " + to + " already";
+                return false;
+            }
+            assets_ = assets::renamed(assets_, name, to);
+            compiler_.setAssets(assets_);
         }
-        if (!assets::validName(to))
-        {
-            why = to + ": a sample's name is a valid file name ending in .wav, .aif, .aiff or .flac";
-            return false;
-        }
-        if (to != name && now->find(to) != nullptr)
-        {
-            why = "a sample is named " + to + " already";
-            return false;
-        }
-        replaceAssets(assets::renamed(now, name, to), Journal::Who::chat, "renamed the sample " + name + " to " + to);
+        assetsChanged(Journal::Who::chat, "renamed the sample " + name + " to " + to);
         return true;
     }
 

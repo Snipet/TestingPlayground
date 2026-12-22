@@ -29,6 +29,8 @@
 //             refused in words: a path not whole, a file that is not there, a sample the program lacks, no program on
 //             either side, b_rate, try_edits on it; a path told from a sample's name alike on every platform (a
 //             Windows path, a drive's or a share's, is a path, never a sample looked up)
+//   TOGETHER  samples added on one thread while others are removed on another (the user's drop, Claude's delete_file):
+//             none said added is lost, none said removed is back
 //   CAPTURE   a recording of a program that reads a sample (the synth's player from its note-on, the effect's input
 //             with a frame of it added) replays bit for bit: the take's replay line compiles with the samples
 //   TOOLS     write_file's path adds one (its name tidied), get_status lists it (and which the program reads),
@@ -56,12 +58,14 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <memory>
 #include <numbers>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <vector>
 
@@ -220,6 +224,8 @@ namespace
                           "            pos = pos + 1 < s.frames + 2400 ? pos + 1 : 0;\n        }\n"
                           "    }\n};\n";
     }
+
+    constexpr int kTogetherRounds = 1500;            // TOGETHER's
 
     pg::Sources withLibrary(const std::string& program) { return pg::withLibraryIncludes(pg::singleFile(program)); }
 
@@ -775,6 +781,48 @@ PROBE(plugin, samples)
         P.eq("target.refused_b_rate", has(refusal("wav:kick.wav", "editor", { { "b_rate", 96000 } }), "b_rate takes no target sound") ? 1 : 0, 1);
         P.eq("target.refused_try_edits", has(refusal("editor", "wav:kick.wav", { { "try_edits", juce::Array<juce::var>{} } }),
                                              "try_edits apply to b, which is the target sound") ? 1 : 0, 1);
+    }
+
+    // ---- TOGETHER ----------------------------------------------------------------------------------------------------
+    {
+        // Samples removed on one thread while others are added on another: every one said added is in the set, and none
+        // said removed is.
+        pg::Processor p;
+        pg::EditorPort& port = p.editorPort();
+        std::string why;
+        std::vector<std::string> gone, come;
+        for (int k = 0; k < 3; ++k)
+        {
+            gone.push_back(writeFile(dir, "gone" + std::to_string(k) + ".wav", floatWav(hit(64), 48000)).getFullPathName().toStdString());
+            come.push_back(writeFile(dir, "come" + std::to_string(k) + ".wav", floatWav(hit(64), 48000)).getFullPathName().toStdString());
+        }
+        int lost = 0, back = 0;
+        for (int round = 0; round < kTogetherRounds; ++round)
+        {
+            (void)port.addAssets(gone, why);
+            std::atomic<int> ready{ 0 };
+            std::thread other([&] {
+                std::string w;
+                for (++ready; ready.load() < 2;) {}
+                for (int k = 0; k < 3; ++k)
+                    (void)port.removeAsset("gone" + std::to_string(k) + ".wav", w);
+            });
+            for (++ready; ready.load() < 2;) {}
+            const int added = port.addAssets(come, why);
+            other.join();
+            int has = 0;
+            for (const pg::AssetEntry& e : port.assets())
+                ++(e.name.rfind("come", 0) == 0 ? has : back);
+            lost += added - has;
+            for (int k = 0; k < 3; ++k)
+            {
+                (void)port.removeAsset("come" + std::to_string(k) + ".wav", why);
+                (void)port.removeAsset("gone" + std::to_string(k) + ".wav", why);
+            }
+        }
+        std::printf("together: %d rounds, %d added lost, %d removed back\n", kTogetherRounds, lost, back);
+        P.eq("together.added_stay", lost, 0);
+        P.eq("together.removed_gone", back, 0);
     }
 
     // ---- CAPTURE: a recording of a program that plays a sample ---------------------------------------------------------

@@ -521,6 +521,7 @@ namespace playground
         std::atomic<uint64_t> assetsRevision_{ 1 };
         Assets assetsNow() const;
         void replaceAssets(Assets next, Journal::Who who, const std::string& words);
+        void assetsChanged(Journal::Who who, const std::string& words);   // after a change: the revision, the journal
         // A decoded sample into the set (in place of one of its name), its caps checked again against the set as it is
         // then: false, with why.
         bool putAsset(const std::shared_ptr<const assets::Asset>& asset, Journal::Who who, std::string& why);
