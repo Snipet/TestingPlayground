@@ -105,8 +105,9 @@
 //             burst's remainder dropped, and a knob a small part of a step; a Shift-notch as macOS sends it (dx, its
 //             sign kept) raises as the notch does, ten times finer, and a tilt to the right (dx, negative) raises too.
 //             A right double-click writes nothing, on a .gui knob or a plain dial; a right press dragged on a keyboard
-//             plays nothing, nor a left one once a run hid the keyboard. A knob a run hides mid-drag, and a plain dial a
-//             run makes buttons mid-drag, end their host gesture at the release
+//             plays nothing, nor a left one once a run hid the keyboard. A knob a run hides mid-drag, one a run makes
+//             buttons or a slider (which stays where the drag left it), and a plain dial a run makes buttons, end their
+//             host gesture at the release
 //   WRAP      a wrapping row placed at its natural width (align=center), its menu's names of 1 to 20 letters, in areas
 //             of 200 to 400 px: its lines the ones it was measured with, one line where there is room, the label after
 //             it below them; so with maxwidth= on the row and on a column around it
@@ -2321,6 +2322,31 @@ PROBE(gui, panel)
         hh.release();
         hh.tick(2);
         P.eq("hands.hidden_drag_ends", gestures.begins[cut] == 1 && gestures.ends[cut] == 1 ? 1 : 0, 1);
+
+        // One that a run makes another kind of control mid-drag and leaves shown: it moves no further, and its gesture
+        // ends at the release.
+        const auto restyled = [&](const char* row, int slot, const std::string& name, const std::string& to) {
+            run(source, "row {\n    knob " + name + "\n    knob mix\n}\n");
+            const funkgui::Point at = hp.guiControl(slot).centre();
+            dial(slot).setValue01(0.5f);
+            gestures.clear();
+            hh.press(at.x, at.y);
+            hh.moveTo(at.x, at.y - 2.0f, 2);
+            hh.tick(1);
+            const float dragged = dial(slot).value01();
+            run(source, "row {\n    " + to + "\n    knob mix\n}\n");
+            hh.moveTo(at.x + 1.0f, at.y - 3.0f, 1);
+            hh.tick(1);
+            std::printf("%s dragged to %.3f, then a run of \"%s\": %.3f\n", name.c_str(), static_cast<double>(dragged),
+                        to.c_str(), static_cast<double>(dial(slot).value01()));
+            P.near(std::string("hands.") + row + "_stays", static_cast<double>(dial(slot).value01()), 0.51, 1e-4);
+            hh.release();
+            hh.tick(2);
+            P.eq(std::string("hands.") + row + "_drag_ends", hp.guiControl(slot).shown() && gestures.begins[static_cast<std::size_t>(slot)] == 1
+                                                                    && gestures.ends[static_cast<std::size_t>(slot)] == 1 ? 1 : 0, 1);
+        };
+        restyled("to_buttons", three, "three", "buttons three");
+        restyled("to_slider", cut, "cut", "slider cut horizontal");
 
         if constexpr (kInstrument)
         {

@@ -176,6 +176,8 @@ namespace playground::ui
     // ---- GuiControlItem -------------------------------------------------------------------------------------------------
     void GuiControlItem::place(const GuiNode& node, const Rect& cell, const Rect& area, bool shown, const std::string& color)
     {
+        if (!shown || node.kind != kind_ || node.vertical != vertical_)
+            dragging_ = false;                           // a drag on another kind of control, or along the other way
         kind_ = node.kind;
         size_ = node.size;
         vertical_ = node.vertical;
@@ -197,8 +199,6 @@ namespace playground::ui
             geom_ = guiKnobGeom(node, lw);
             geom_.cx = 0.5f * cell_.w;
         }
-        if (!shown_)
-            dragging_ = false;
     }
 
     void GuiControlItem::setLive(float plain)
@@ -702,8 +702,8 @@ namespace playground::ui
 
     void GuiControlItem::pointerUp(const funkgui::PointerEvent&, funkgui::GestureController& g)
     {
-        // Its drag ends here whatever became of it: a run may have hidden it meanwhile (place() ends dragging_, not the
-        // host's gesture).
+        // Its drag ends here whatever became of it: a run may have hidden or restyled it meanwhile (place() ends dragging_,
+        // not the host's gesture).
         dragging_ = false;
         if (g.dragParam() == &value_.port())
             g.endDrag();

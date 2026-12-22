@@ -59,9 +59,10 @@ namespace playground::ui
         float normOfIndex(int k) const { return normOf(control_, control_.min + static_cast<float>(k)); }
         std::string text() const;                // the value as the panel shows it
         float step() const;                      // a wheel notch's or an arrow key's change, 0..1
-        // The wheel over a control or an element with wheel= (one gesture a burst): a notch one step, Shift ten times
-        // finer; a trackpad (WheelEvent::smooth) a step for each kWheelStep of its deltas: a float moves by any part of
-        // one, an int or a bool once whole ones are gathered, a burst's remainder dropped after kWheelIdle.
+        // The wheel over a control or an element with wheel= (writes less than kWheelIdle apart are one gesture): a notch
+        // one step, Shift ten times finer; a trackpad (WheelEvent::smooth) a step for each kWheelStep of its deltas: a
+        // float moves by any part of one, an int or a bool once whole ones are gathered, a burst's remainder dropped
+        // after kWheelIdle.
         void wheel(const funkgui::WheelEvent& e, funkgui::GestureController& g, double now);
 
     private:
