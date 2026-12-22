@@ -357,8 +357,9 @@ namespace playground::installer
     fs::path Engine::realOf(const fs::path& p) const
     {
         const fs::path n = p.lexically_normal();
-        for (const auto& [base, real] : { std::pair<const fs::path&, const fs::path&>{ places_.root, realRoot_ },
-                                          std::pair<const fs::path&, const fs::path&>{ places_.home, realHome_ } })
+        // Home first, as unsafe() has it: home is below the root, and may be reached through a link.
+        for (const auto& [base, real] : { std::pair<const fs::path&, const fs::path&>{ places_.home, realHome_ },
+                                          std::pair<const fs::path&, const fs::path&>{ places_.root, realRoot_ } })
         {
             if (base.empty())
                 continue;
@@ -410,13 +411,13 @@ namespace playground::installer
     {
         const auto fail = [&](const std::string& why) { return "fail " + k + " " + shellQuote(why); };
         std::string s;
-        // Every folder from the root (or home) down to this one is a real folder...
+        // Every folder from home (else the root) down to this one is a real folder...
         const fs::path base = folder.lexically_normal();
-        fs::path anchor = places_.root, rel = base.lexically_relative(places_.root.lexically_normal());
+        fs::path anchor = places_.home, rel = base.lexically_relative(places_.home.lexically_normal());
         if (rel.empty() || *rel.begin() == "..")
         {
-            anchor = places_.home;
-            rel = base.lexically_relative(places_.home.lexically_normal());
+            anchor = places_.root;
+            rel = base.lexically_relative(places_.root.lexically_normal());
         }
         if (!rel.empty() && *rel.begin() != "..")
         {
@@ -567,7 +568,13 @@ namespace playground::installer
                 if (word != "STEP" || i < 0 || i >= steps)
                     continue;
                 if (verb == "start")
+                {
                     setState(i, State::working, what == "install" ? "copying" : "moving to the Trash");
+                    // The password was given: the steps to come wait for this one alone.
+                    for (const int j : indices)
+                        if (r.states[static_cast<std::size_t>(j)] == State::waiting && !r.lines[static_cast<std::size_t>(j)].empty())
+                            setState(j, State::waiting, "");
+                }
                 else if (verb == "done")
                 {
                     std::string l = r.lines[static_cast<std::size_t>(i)];
