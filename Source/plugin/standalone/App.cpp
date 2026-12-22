@@ -182,6 +182,7 @@ namespace playground::standalone
         {
             constrainer_.setWindow(this);
             setUsingNativeTitleBar(true);                // macOS's window (styled in parentHierarchyChanged)
+            setWantsKeyboardFocus(false);                // the keys are the editor's: JUCE's window would take them itself
 #if !JUCE_MAC
             setMenuBar(native::menuBarModel());          // Windows: the menu bar is the window's own
 #endif
@@ -243,7 +244,7 @@ namespace playground::standalone
 
 #if !JUCE_MAC
         // Settings...'s key: JUCE's menu bar only shows it (AppKit runs the menu's on macOS). A key comes here when the
-        // focused editor did not take it.
+        // focused editor did not take it, from the code window too (editor/gpu/CodeWindow.cpp).
         bool keyPressed(const juce::KeyPress& key) override
         {
             if (key != keyPressOf(shortcutOf(Command::settings)))

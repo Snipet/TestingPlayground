@@ -24,4 +24,12 @@ namespace playground::files
 
     // `from` renamed over `to`; false with `ec` set when it did not move.
     bool replace(const std::filesystem::path& from, const std::filesystem::path& to, std::error_code& ec);
+
+#if defined(_WIN32)
+    // Asked on the same thread right after _wsopen_s could not open a store's .lock file: true when another handle
+    // holds it, which is worth waiting for; false when there is no such folder, or when the folder or the file refuses
+    // this user. The C runtime's errno is EACCES for a held file and a refused one alike, so this reads the error
+    // Windows gave.
+    bool lockHeld();
+#endif
 }

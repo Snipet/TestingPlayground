@@ -116,6 +116,7 @@ namespace playground::ui
         {
             constrainer_.setWindow(this);
             setUsingNativeTitleBar(true);
+            setWantsKeyboardFocus(false);                // the keys are its editor's: JUCE's window would take them itself
             setConstrainer(&constrainer_);
             funkgui::EditorConfig config = editorConfig();
             // Each size the user gives it (a drag of its edges or its corner, a zoom) goes to the session.
@@ -159,6 +160,17 @@ namespace playground::ui
             port_.setCodeWindow(cw);
             owner_.followLater();
         }
+
+#if !JUCE_MAC
+        // A key the code left (its EditorHost had it first) goes to the window the editor is in: the Standalone's takes
+        // Settings...'s (plugin/standalone/App.cpp), a host's none. On macOS AppKit runs the menu bar's from any window.
+        bool keyPressed(const juce::KeyPress& key) override
+        {
+            if (auto* top = owner_.getTopLevelComponent(); top != nullptr && top->keyPressed(key))
+                return true;
+            return juce::DocumentWindow::keyPressed(key);
+        }
+#endif
 
         void moved() override
         {

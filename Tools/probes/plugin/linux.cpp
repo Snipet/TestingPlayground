@@ -58,7 +58,9 @@
 //            said; uninstall: every part to the Trash, the links removed, a second one finds nothing; --help
 //   CODEWINDOW  the editor in a window of a process that is no Standalone, as in a host, on the X display (skipped with
 //            none): the code window taken out and focused stays the one X window it opened as, never always on top
-//            (JUCE's X11 window changes that only by being made again, taking the focus from the host each time)
+//            (JUCE's X11 window changes that only by being made again, taking the focus from the host each time); while
+//            it has the focus the keys are the code's; one the code has no use for (Ctrl-,, the Standalone's
+//            Settings...) goes on to the window the editor is in, one it uses (Ctrl-F) does not
 #include "Probe.h"
 
 #if defined(__linux__)
@@ -113,6 +115,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace pg = playground;
@@ -573,6 +576,12 @@ namespace
     {
         HostWindow() : juce::DocumentWindow("Host FX window", juce::Colours::grey, allButtons, true) { setUsingNativeTitleBar(true); }
         void closeButtonPressed() override {}
+        bool keyPressed(const juce::KeyPress& key) override
+        {
+            keys += key.getTextDescription() + "; ";
+            return true;
+        }
+        juce::String keys;                               // those that reached it
     };
 
     // The code window's peer watched while the message loop runs: the X windows it was, and whether it was on top. The loop
@@ -581,7 +590,8 @@ namespace
     struct CodeWindowWatch final : juce::Timer
     {
         std::set<void*> windows;
-        bool onTop = false, focused = false;
+        bool onTop = false, focused = false, typed = false;
+        bool codeFocused = false, keysToCode = false;    // the code window had the X focus; its editor the keys then, last
         double started = juce::Time::getMillisecondCounterHiRes(), since = 0.0;
 
         void timerCallback() override
@@ -592,6 +602,13 @@ namespace
                 {
                     windows.insert(p->getNativeHandle());
                     onTop = onTop || p->getComponent().isAlwaysOnTop();
+                    if (!std::exchange(typed, true))
+                        type(p->getComponent());
+                    if (p->isFocused())
+                    {
+                        codeFocused = true;
+                        keysToCode = juce::Component::getCurrentlyFocusedComponent() == codeOf(p->getComponent());
+                    }
                 }
             if (!windows.empty() && !focused && juce::Process::isForegroundProcess())
             {
@@ -601,13 +618,29 @@ namespace
             if ((focused && now - since > 1500.0) || now - started > 30000.0)
                 juce::MessageManager::getInstance()->stopDispatchLoop();
         }
+
+        static juce::Component* codeOf(juce::Component& window)
+        {
+            return dynamic_cast<juce::DocumentWindow&>(window).getContentComponent();
+        }
+
+        // Ctrl-, and Ctrl-F as the window's peer gives a key to the code while it has the focus: to the code's editor, then
+        // to each component it is in until one takes it.
+        static void type(juce::Component& window)
+        {
+            for (const char key : { ',', 'f' })
+                for (juce::Component* c = codeOf(window); c != nullptr; c = c->getParentComponent())
+                    if (c->keyPressed(juce::KeyPress(key, juce::ModifierKeys::commandModifier, 0)))
+                        break;
+        }
     };
 #endif
 
     void codeWindow(funkgui::test::Probe& P)
     {
         const auto skipped = [&P](const std::string& why) {
-            for (const char* k : { "codewindow.one_window", "codewindow.not_on_top" })
+            for (const char* k : { "codewindow.one_window", "codewindow.not_on_top", "codewindow.key_passed_on",
+                                   "codewindow.keys_to_code" })
                 probe::skip(P, k, why);
         };
 #if defined(FUNKGUI_HAS_BGFX) && FUNKGUI_HAS_BGFX
@@ -636,6 +669,11 @@ namespace
             return skipped("no window of the probe's was given the focus: no window manager here, or a busy one");
         P.eq("codewindow.one_window", static_cast<int64_t>(watch.windows.size()), 1);
         P.eq("codewindow.not_on_top", watch.onTop ? 1 : 0, 0);
+        same(P, "codewindow.key_passed_on", host.keys.toStdString(), "ctrl + ,; ");
+        if (watch.codeFocused)
+            P.eq("codewindow.keys_to_code", watch.keysToCode ? 1 : 0, 1);
+        else
+            probe::skip(P, "codewindow.keys_to_code", "the code window was not given the focus, another of the probe's was");
 #else
         skipped("this build's editor has no code window (FP_WITH_GPU off)");
 #endif

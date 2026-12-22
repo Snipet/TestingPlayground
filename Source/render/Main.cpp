@@ -207,7 +207,8 @@ namespace
         return pg::syncCopies(manifest);
     }
 
-    // The files named on the command line: one folder, or files (the first the program). A folder's sync copies are
+    // The files named on the command line (in the process's own code page on Windows, as main() gets it and fs::path takes
+    // it, never UTF-8): one folder, or files (the first the program). A folder's sync copies are
     // left out, as the plugin leaves them (a library file the program #includes is added again below, saying so), and
     // so is a host.fm that is the plugin's own text: neither counts against kMaxFiles.
     bool readProgram(const std::vector<std::string>& args, pg::Sources& files, std::string& why)

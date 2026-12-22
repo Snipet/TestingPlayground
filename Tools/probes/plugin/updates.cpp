@@ -35,7 +35,9 @@
 //             app.json (an answer, and What's new's seen) and factory.json (an answer); a reader that never lets go:
 //             the write fails as before, nothing lost (the ledger's counts kept and said failed, app.json's answer
 //             written by the next write). On POSIX a rename over an open file always lands, so the never-lets-go rows
-//             are Windows' alone (skipped, saying so); the others pass there by nature and are Windows' test
+//             are Windows' alone (skipped, saying so); the others pass there by nature and are Windows' test. A store's
+//             lock that cannot be opened: one another handle holds told apart from a place that refuses it, as each store
+//             waits for the first alone (lockHeld, Windows' too)
 //   TWO       two processors share one check: one request for two editors' opens
 //   JOIN      a processor (the last holder) going while a check is in flight returns promptly, the thread joined
 //   OFFER     the processor's offer: due with neither answered; Allow with the factory unticked: updates yes, the factory
@@ -63,6 +65,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -76,6 +79,13 @@
 #include <thread>
 #include <unistd.h>
 #include <vector>
+
+#if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+#include <share.h>
+#include <sys/stat.h>
+#endif
 
 namespace pg = playground;
 namespace up = pg::updates;
@@ -751,6 +761,30 @@ PROBE(plugin, updates)
                 P.eq("held.replace.never", !moved && e2 && textOf(to) == "new" && fs::exists(from) ? 1 : 0, 1);
                 never.close();
             }
+        }
+
+        // A store's lock _wsopen_s could not open: held by another handle, or refused (a folder of its name).
+        {
+#if defined(_WIN32)
+            const auto open = [](const fs::path& p, int& fd) {
+                return _wsopen_s(&fd, p.c_str(), _O_RDWR | _O_CREAT | _O_BINARY, _SH_DENYRW, _S_IREAD | _S_IWRITE);
+            };
+            const fs::path lock = dir / "held.lock", refuses = dir / "refuses.lock";
+            fs::create_directories(refuses);
+            int holder = -1, other = -1;
+            const bool first = open(lock, holder) == 0;
+            const errno_t second = open(lock, other);
+            const bool held = pg::files::lockHeld();
+            P.eq("held.lock.held", first && second == EACCES && held ? 1 : 0, 1);
+            const errno_t third = open(refuses, other);
+            const bool refused = !pg::files::lockHeld();
+            P.eq("held.lock.refused", third == EACCES && refused ? 1 : 0, 1);
+            if (holder >= 0)
+                _close(holder);
+#else
+            for (const char* row : { "held.lock.held", "held.lock.refused" })
+                probe::skip(P, row, "POSIX's open and flock tell the two apart themselves");
+#endif
         }
 
         // usage.json: a flush and a Reset.

@@ -109,14 +109,13 @@ namespace playground::updates
                 {
 #if defined(_WIN32)
                     int fd = -1;
-                    const errno_t e = _wsopen_s(&fd, p.c_str(), _O_RDWR | _O_CREAT | _O_BINARY, _SH_DENYRW, _S_IREAD | _S_IWRITE);
-                    if (e == 0 && fd >= 0)
+                    if (_wsopen_s(&fd, p.c_str(), _O_RDWR | _O_CREAT | _O_BINARY, _SH_DENYRW, _S_IREAD | _S_IWRITE) == 0 && fd >= 0)
                     {
                         fd_ = fd;
                         return;
                     }
-                    if (e != EACCES)
-                        return;                      // only a lock another holds (EACCES) is waited for
+                    if (!files::lockHeld())
+                        return;                      // as on POSIX, below
 #else
                     const int fd = ::open(p.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
                     if (fd >= 0)

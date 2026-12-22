@@ -5,6 +5,7 @@
 #include <windows.h>
 
 #include <chrono>
+#include <cstdlib>
 #include <thread>
 #endif
 
@@ -36,4 +37,12 @@ namespace playground::files
         return !ec;
 #endif
     }
+
+#if defined(_WIN32)
+    bool lockHeld()
+    {
+        const unsigned long e = _doserrno;
+        return e == ERROR_SHARING_VIOLATION || e == ERROR_LOCK_VIOLATION;
+    }
+#endif
 }
