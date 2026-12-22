@@ -52,7 +52,8 @@
 //                reaches, a stray tab of the main module: none); a pot's default reads the same in a decimal-comma locale
 //   TEMPLATE     Play this circuit's program (fminus/CirTemplates.h) for each library netlist compiles with no message,
 //                plays finitely, calls no set() (its pots dials of their own) and is in the house style; a two-channel
-//                netlist's too; a law input named as one of the template's words (rate, i) gets a param <law>_in
+//                netlist's too; a law input named as one of the template's words (rate, i) gets a param <law>_in; one's
+//                RANGE= and SCALE= read in any case; a netlist whose module is named by a word the program uses refused
 //   SWITCH       a netlist with a switch (FMinus's switch.cir, open by default): its dial an int 0 to 1; still, no call;
 //                flipped to 1, exactly ceil(0.02 rate / 16) + 1 calls at 48 kHz, and its ramp at 1; an instrument's note
 //                from silence on that instance (its start's clear()) leaves it at 1 with no call; a fresh instance with
@@ -956,6 +957,29 @@ namespace
             std::printf("Play a netlist whose law is named %s: %s%s\n", law, dials.c_str(), messages.empty() ? "" : ("; " + messages).c_str());
             P.eq(std::string("template.law_named_") + law, loaded && messages.empty() && dials == std::string(law) + "_in" && finite(out)
                                                                && probe::rmsDb(out.l, 0, out.size()) > -80.0 ? 1 : 0, 1);
+        }
+
+        {
+            // FMinus reads a key and a suffix in any case: the same program
+            const std::string netlist = replaced(libraryText("otalp.cir"), "kind=current", "kind=current scale=2");
+            const std::string upper = replaced(replaced(netlist, "scale=2", "SCALE=2"), "range=10u:2m", "Range=10U:2M");
+            const std::string a = pg::cir::hostProgram("ota.cir", netlist, kInstrument).text;
+            P.eq("template.law_any_case", upper != netlist && has(upper, "Range=") && has(a, "expf(") && a == pg::cir::hostProgram("ota.cir", upper, kInstrument).text ? 1 : 0, 1);
+        }
+        {
+            // a netlist whose module is named by a word of the program's (a module it defines or #includes, a field, an
+            // argument): refused, saying why, where the compile would fail; the other kind's words play
+            const auto titled = [](const char* title) {
+                return pg::cir::hostProgram("tone.cir", replaced(libraryText("diodetone.cir"), ".title DiodeTone", std::string(".title ") + title), kInstrument);
+            };
+            const std::vector<const char*> effect{ "Effect", "amp" }, instrument{ "Voice", "Osc", "Adsr", "circuit", "env" };
+            int refused = titled("left").why.empty() ? 0 : 1, played = 0;
+            for (const char* t : kInstrument ? instrument : effect)
+                refused += titled(t).text.empty() && has(titled(t).why, std::string("tone.cir's module is named ") + t + ", ") ? 1 : 0;
+            for (const char* t : kInstrument ? effect : instrument)
+                played += titled(t).why.empty() && !titled(t).text.empty() ? 1 : 0;
+            P.eq("template.own_words_refused", refused, static_cast<int64_t>((kInstrument ? instrument : effect).size() + 1));
+            P.eq("template.other_words_play", played, static_cast<int64_t>((kInstrument ? effect : instrument).size()));
         }
 
         // ---- SWITCH: a switch dial keeps its position through clear() --------------------------------------------------

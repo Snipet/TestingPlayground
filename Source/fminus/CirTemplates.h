@@ -9,6 +9,8 @@
 // Each law input (.input NAME - kind=...) gets a param of its name (NAME_in when the program uses that word itself:
 // rate, i, osc, ...), 0 to 1, mapped across its range each sample (geometrically when the range starts above 0). No
 // dial is written for a pot or a switch: the program never calls set(), so the plugin makes them dials of their own.
+// A netlist whose module is named by a word the program uses (Effect, amp; Voice, Osc, circuit; left) gets none: FMinus
+// would refuse it.
 // Each one compiles with no message for every library netlist, in both products (fminus.circuit TEMPLATE).
 #pragma once
 

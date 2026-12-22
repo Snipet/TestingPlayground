@@ -46,7 +46,7 @@ namespace playground::cir
                 double scale = 1.0;
                 for (const Token& k : t.tokens)
                 {
-                    const std::string& x = k.text;
+                    const std::string x = folded(k.text);   // FMinus reads a key and a suffix in any case
                     if (x.rfind("scale=", 0) == 0)
                     {
                         if (const std::optional<double> v = lang::spiceNumber(x.substr(6)); v && *v != 0.0 && std::isfinite(*v))
@@ -142,8 +142,9 @@ namespace playground::cir
         const std::vector<Law> laws = lawsOf(read(netlist));
         const std::string& m = out.module;
         std::string params, values, args;
-        // the words the template uses (below), which no law's param may take
-        std::vector<std::string> taken = { m, "i", "n", "x", "y", "left", "right", "rate", "init", "process", "expf", "float2",
+        // the words the template uses (below), which no law's param may take, nor the module (case and all: a module's
+        // name is a type's, as C has it)
+        std::vector<std::string> taken = { "i", "n", "x", "y", "left", "right", "rate", "init", "process", "expf", "float2",
                                            "float", "int", "bool", "void", "const", "if", "else", "for", "while", "return",
                                            "true", "false", "param", "module", "restrict", "fminus", "range", "default" };
         for (const char* w : instrument ? std::initializer_list<const char*>{ "Voice", "Osc", "Adsr", "osc", "env", "circuit", "step",
@@ -152,6 +153,12 @@ namespace playground::cir
                                                                               "set", "saw" }
                                         : std::initializer_list<const char*>{ "Effect", "amp", "tick" })
             taken.push_back(w);
+        if (std::find(taken.begin(), taken.end(), m) != taken.end())
+        {
+            out.why = name + "'s module is named " + m + ", a word the program that plays it uses: give it another name with .title";
+            return out;
+        }
+        taken.push_back(m);
         lawLines(laws, taken, params, values, args, "            ");
         std::string& s = out.text;
         if (instrument)

@@ -169,8 +169,11 @@ namespace playground::cir
         {
             Token t = a;
             t.text += b.text;
-            if (a.at.line == b.at.line)
+            if (a.more.empty() && a.at.line == b.at.line)
                 t.len = b.at.col + b.len - a.at.col;
+            else
+                t.more.emplace_back(b.at, b.len);
+            t.more.insert(t.more.end(), b.more.begin(), b.more.end());
             return t;
         }
 
@@ -541,19 +544,16 @@ namespace playground::cir
     std::string stripLayout(std::string_view text)
     {
         std::string out;
-        out.reserve(text.size());
-        bool first = true;
-        for (const std::string_view l : splitAt(text))
-        {
-            if (isLayoutLine(l))
-                continue;
-            if (!first)
-                out += '\n';
-            out += lfLine(l);                         // CRLF and LF: the same netlist
-            first = false;
-        }
-        if (!out.empty() && out.back() != '\n')
-            out += '\n';
+        out.reserve(text.size() + 1);
+        std::vector<std::string_view> lines = splitAt(text);
+        if (lines.back().empty())
+            lines.pop_back();                         // the empty piece after the last line break (or of no text)
+        for (const std::string_view l : lines)
+            if (!isLayoutLine(l))
+            {
+                out += lfLine(l);                     // CRLF and LF: the same netlist
+                out += '\n';                          // each line ended, as withBlock ends it
+            }
         return out;
     }
 
@@ -1429,7 +1429,9 @@ namespace playground::cir
                         break;
                     }
         }
-        // Nets: their style and their stored routes.
+        // Nets: their style and their stored routes, as many unit edges in all as the router's grid has (no two nets share
+        // one, so no drawing's wires come near it): a short line that says long wires costs neither seconds nor memory.
+        int64_t stored = 0;
         for (std::size_t n = 0; n < d.nets.size(); ++n)
         {
             if (netLine[n] < 0)
@@ -1440,13 +1442,24 @@ namespace playground::cir
             net.labels = l.labels;
             std::sort(net.labels.begin(), net.labels.end());
             if (l.flag)
-                net.style = Style::flag;
-            else
             {
-                for (const Polyline& poly : l.route)
-                    edgesOf(poly, net.edges);
-                sortEdges(net.edges);
+                net.style = Style::flag;
+                continue;
             }
+            int64_t length = 0;
+            for (const Polyline& poly : l.route)
+                for (std::size_t k = 1; k < poly.size(); ++k)
+                    length += std::abs(poly[k].x - poly[k - 1].x) + std::abs(poly[k].y - poly[k - 1].y);
+            if (stored + length > 2 * kRouteCells)
+            {
+                d.notes.push_back((l.line >= 0 ? "line " + std::to_string(l.line + 1) + ": " : std::string()) + "*@ net " + l.node
+                                  + ": its route is longer than what the router holds (it is routed again)");
+                continue;
+            }
+            stored += length;
+            for (const Polyline& poly : l.route)
+                edgesOf(poly, net.edges);
+            sortEdges(net.edges);
         }
 
         // The rest placed: the full layout when nothing is, else incremental placement; then every net repaired.
@@ -1882,11 +1895,20 @@ namespace playground::cir
             }
         };
 
-        // `text` with these tokens replaced (positions as read() gives them).
+        // `text` with these tokens replaced (positions as read() gives them; a token's pieces on + lines go with it, and
+        // so does a + line left with nothing on it).
         std::string patched(std::string_view text, std::vector<std::pair<Token, std::string>> repl)
         {
             Lines l(text);
+            for (std::size_t i = 0, n = repl.size(); i < n; ++i)
+                if (repl[i].first.len > 0)
+                {
+                    const std::vector<std::pair<Pos, int>> more = repl[i].first.more;
+                    for (const auto& [at, len] : more)
+                        repl.push_back({ Token{ {}, at, len, {} }, std::string() });
+                }
             std::sort(repl.begin(), repl.end(), [](const auto& a, const auto& b) { return b.first.at < a.first.at; });
+            std::set<int> emptied;
             for (const auto& [t, s] : repl)
             {
                 if (t.at.line < 0 || t.at.line >= static_cast<int>(l.lines.size()))
@@ -1895,7 +1917,19 @@ namespace playground::cir
                 const std::size_t a = std::min(line.size(), static_cast<std::size_t>(t.at.col));
                 const std::size_t n = std::min(line.size() - a, static_cast<std::size_t>(t.len));
                 line.replace(a, n, s);
+                if (s.empty())
+                    emptied.insert(t.at.line);
             }
+            std::vector<std::string> kept;
+            for (std::size_t i = 0; i < l.lines.size(); ++i)
+            {
+                const std::string& line = l.lines[i];
+                const std::size_t plus = line.find_first_not_of(" \t");
+                if (emptied.count(static_cast<int>(i)) == 0 || plus == std::string::npos || line[plus] != '+'
+                    || line.find_first_not_of(" \t\r", plus + 1) != std::string::npos)
+                    kept.push_back(line);
+            }
+            l.lines = std::move(kept);
             return l.text();
         }
 
@@ -1941,7 +1975,18 @@ namespace playground::cir
             {
                 nl = read(text);
                 d = reconcile(nl, layout);
+                keepLayout();
+            }
+
+            // The drawing's lines, a net with no route left untagged: between two ops the next drawing tries it again,
+            // and only the block written at the end says `flag`.
+            void keepLayout()
+            {
                 layout = layoutOf(nl, d);
+                for (const Net& n : d.nets)
+                    if (n.unroutable && n.style != Style::flag)
+                        if (NetLine* l = netLine(n.name))
+                            l->flag = false;
             }
 
             PartLine* partLine(std::string_view name)
@@ -2219,17 +2264,21 @@ namespace playground::cir
                 return "place needs X,Y";
             if (!withinReach(*op.at))
                 return farOut(*op.at);
-            const Part part = w.d.parts[static_cast<std::size_t>(p)];
+            const Part& part = w.d.parts[static_cast<std::size_t>(p)];
+            Orient o = Orient::r0;
             if (part.element >= 0)
             {
-                const Orient o = op.orient.value_or(part.orient);
                 if (PartLine* l = w.partLine(part.name))
                 {
                     l->at = *op.at;
-                    l->orient = o;
+                    l->orient = op.orient.value_or(l->orient);   // (its line's: a place before it in the run may have turned it)
+                    o = l->orient;
                 }
                 else
+                {
+                    o = op.orient.value_or(part.orient);
                     w.layout.parts.push_back({ part.name, *op.at, o, part.extra, -1 });
+                }
             }
             else
             {
@@ -2241,11 +2290,52 @@ namespace playground::cir
                     (part.kind == Kind::Input ? w.layout.inputs : w.layout.outputs).push_back({ part.name, *op.at, -1 });
             }
             placedNames.push_back(part.name);
+            out.said.push_back("placed " + part.name + " at " + ptText(*op.at) + (o == Orient::r0 ? std::string() : std::string(" ") + orientName(o)));
+            out.touched.push_back(part.name);
+            return {};                                    // drawn once its run of places ends (redrawPlaced)
+        }
+
+        // The end of a run of place ops: a net whose drawn pins all moved by one offset, none turned, takes its wires and
+        // its name tags with it (a group moved keeps its shape), then everything is drawn once.
+        void redrawPlaced(Work& w)
+        {
+            for (const Net& n : w.d.nets)
+            {
+                std::optional<Pt> by;
+                bool together = true;
+                for (const PinRef& r : n.pins)
+                {
+                    const Part& p = w.d.parts[static_cast<std::size_t>(r.part)];
+                    Pt at = p.origin;
+                    Orient o = p.orient;
+                    if (p.element < 0)
+                    {
+                        if (const TerminalLine* t = w.terminalLine(p.kind == Kind::Input, p.name))
+                            at = t->at;
+                    }
+                    else if (const PartLine* l = w.partLine(p.name))
+                    {
+                        at = l->at;
+                        o = l->orient;
+                    }
+                    together = together && o == p.orient && (!by || *by == at - p.origin);
+                    by = at - p.origin;
+                }
+                NetLine* l = together && by && !(*by == Pt{}) ? w.netLine(n.name) : nullptr;
+                if (l == nullptr)
+                    continue;
+                std::vector<Pt*> points;
+                for (Pt& q : l->labels)
+                    points.push_back(&q);
+                for (Polyline& poly : l->route)
+                    for (Pt& q : poly)
+                        points.push_back(&q);
+                if (std::any_of(points.begin(), points.end(), [&](const Pt* q) { return std::abs(q->x + by->x) > kCoordLimit || std::abs(q->y + by->y) > kCoordLimit; }))
+                    continue;                             // past what a line says: routed again where the parts are
+                for (Pt* q : points)
+                    *q = *q + *by;
+            }
             w.redraw();
-            const Part& now = w.d.parts[static_cast<std::size_t>(w.d.part(part.name))];
-            out.said.push_back("placed " + now.name + " at " + where(now));
-            out.touched.push_back(now.name);
-            return {};
         }
 
         // The name the merge of nets a and b keeps: ground; a node a directive names (the input's first); a
@@ -2693,26 +2783,20 @@ namespace playground::cir
                     const bool ok = !v.empty() && std::all_of(v.begin(), v.end(), [](char c) { return digit(c) || c == ','; });
                     if (!ok)
                         return "'" + v + "' is not a list of positions, as 0,2";
-                    // the positions: token 4 up to the first key=value
-                    Token first, last;
+                    // the positions: token 4 up to the first key=value, a span for each line they are on
+                    std::vector<Token> spans;
                     for (std::size_t i = 4; i < e.tokens.size() && e.tokens[i].text.find('=') == std::string::npos; ++i)
-                    {
-                        if (i == 4)
-                            first = e.tokens[i];
-                        last = e.tokens[i];
-                    }
-                    if (first.len == 0)
+                        if (const Token& t = e.tokens[i]; spans.empty() || spans.back().at.line != t.at.line)
+                            spans.push_back(t);
+                        else
+                            spans.back().len = t.at.col + t.len - spans.back().at.col;
+                    if (spans.empty())
                     {
                         if (std::string why = setToken(4, v); !why.empty())
                             return why;
                     }
-                    else
-                    {
-                        Token span = first;
-                        if (last.at.line == first.at.line)
-                            span.len = last.at.col + last.len - first.at.col;
-                        repl.emplace_back(span, v);
-                    }
+                    for (std::size_t i = 0; i < spans.size(); ++i)
+                        repl.emplace_back(spans[i], i == 0 ? v : std::string());
                     said = e.name + "'s positions";
                 }
                 else if (key == "taper")
@@ -2898,10 +2982,7 @@ namespace playground::cir
                     if (*t && folded((*t)->name) == folded(name))
                     {
                         const Terminal& term = **t;
-                        int last = term.line;
-                        for (const Token& x : term.tokens)
-                            last = std::max(last, x.at.line);
-                        for (const int l : ownLines(w.nl.lines, term.line, last))
+                        for (const int l : directiveLines(w.nl.lines, term.line))   // its + lines too
                             gone.insert(l);
                         auto& lines = term.input ? w.layout.inputs : w.layout.outputs;
                         lines.erase(std::remove_if(lines.begin(), lines.end(), [&](const TerminalLine& x) { return folded(x.name) == folded(name); }), lines.end());
@@ -3231,6 +3312,19 @@ namespace playground::cir
             return {};
         }
 
+        // An op takes a part by its name alone, so it cannot tell an input and an output of one name (FMinus takes them)
+        // apart: refused, "" for any other op.
+        std::string twoOfAName(const Netlist& nl, const Op& op)
+        {
+            if (!nl.input || !nl.output || folded(nl.input->name) != folded(nl.output->name) || nl.element(nl.input->name) >= 0)
+                return {};
+            const auto both = [&](const std::string& name) { return folded(name) == folded(nl.input->name); };
+            const bool node = op.type == Op::Type::cut || op.type == Op::Type::label || op.type == Op::Type::style;   // (its name)
+            if (!(!node && both(op.name)) && !both(op.a.part) && !both(op.b.part) && std::none_of(op.names.begin(), op.names.end(), both))
+                return {};
+            return "the input and the output are both " + nl.input->name + ": rename one in the text";
+        }
+
         std::string opText(const Op& op)
         {
             if (!op.text.empty())
@@ -3267,7 +3361,7 @@ namespace playground::cir
         w.text = std::string(text);
         w.nl = read(text);
         w.d = d;
-        w.layout = layoutOf(w.nl, d);
+        w.keepLayout();
         std::vector<std::string> placedNames;           // the parts an add, a place or a paste put down ...
         std::vector<std::size_t> placedBy;               // ... and the op that did
         std::vector<std::pair<std::string, std::size_t>> tagged;   // the nets a style op shows as name tags, and the op
@@ -3275,25 +3369,43 @@ namespace playground::cir
         {
             const Op& op = ops[i];
             const std::size_t touchedBefore = out.touched.size();
-            std::string why;
-            switch (op.type)
+            std::string why = twoOfAName(w.nl, op);
+            if (why.empty())
+                switch (op.type)
+                {
+                    case Op::Type::add: why = doAdd(w, op, out, placedNames); break;
+                    case Op::Type::place: why = doPlace(w, op, out, placedNames); break;
+                    case Op::Type::connect: why = doConnect(w, op, out); break;
+                    case Op::Type::disconnect: why = doDisconnect(w, op, out); break;
+                    case Op::Type::cut: why = doCut(w, op, out); break;
+                    case Op::Type::set: why = doSet(w, op, out); break;
+                    case Op::Type::rename: why = doRename(w, op, out); break;
+                    case Op::Type::remove: why = doRemove(w, op, out); break;
+                    case Op::Type::label: why = doLabel(w, op, out, false); break;
+                    case Op::Type::style: why = doLabel(w, op, out, true); break;
+                    case Op::Type::paste: why = doPaste(w, op, out); break;
+                    case Op::Type::layout: why = doLayout(w, op, out); break;
+                }
+            // places in a row are one step: the parts all move, then the drawing is made once
+            if (why.empty() && op.type == Op::Type::place)
             {
-                case Op::Type::add: why = doAdd(w, op, out, placedNames); break;
-                case Op::Type::place: why = doPlace(w, op, out, placedNames); break;
-                case Op::Type::connect: why = doConnect(w, op, out); break;
-                case Op::Type::disconnect: why = doDisconnect(w, op, out); break;
-                case Op::Type::cut: why = doCut(w, op, out); break;
-                case Op::Type::set: why = doSet(w, op, out); break;
-                case Op::Type::rename: why = doRename(w, op, out); break;
-                case Op::Type::remove: why = doRemove(w, op, out); break;
-                case Op::Type::label: why = doLabel(w, op, out, false); break;
-                case Op::Type::style: why = doLabel(w, op, out, true); break;
-                case Op::Type::paste: why = doPaste(w, op, out); break;
-                case Op::Type::layout: why = doLayout(w, op, out); break;
+                placedBy.resize(placedNames.size(), i);
+                if (i + 1 < ops.size() && ops[i + 1].type == Op::Type::place)
+                    continue;
+                redrawPlaced(w);
             }
-            // a drawing the router wires stays one: its parts never spread past its grid (Budget::wide)
+            // a drawing the router wires stays one: its parts never spread past its grid (Budget::wide). Of a run of
+            // places the one farthest from the drawing as it was is named.
+            std::size_t named = i;
             if (why.empty() && !d.budget.wide && w.d.budget.wide)
             {
+                const Box was = d.bounds();
+                const auto away = [&](std::size_t k) {
+                    const Pt q = ops[k].at.value_or(Pt{});
+                    return std::max(std::abs(2 * q.x - was.x0 - was.x1), std::abs(2 * q.y - was.y0 - was.y1));
+                };
+                for (std::size_t k = i; op.type == Op::Type::place && k > 0 && ops[k - 1].type == Op::Type::place; --k)
+                    named = away(k - 1) >= away(named) ? k - 1 : named;
                 Box b;
                 for (const Part& p : w.d.parts)
                     b = b.joined(p.body);
@@ -3304,7 +3416,7 @@ namespace playground::cir
             {
                 Applied failed;
                 failed.text = std::string(text);
-                failed.error = "op " + std::to_string(i + 1) + " (" + opText(op) + "): " + why;
+                failed.error = "op " + std::to_string(named + 1) + " (" + opText(ops[named]) + "): " + why;
                 return failed;
             }
             if (op.type == Op::Type::paste)
@@ -3635,7 +3747,10 @@ namespace playground::cir
         for (const Suffix& s : kSuffixes)
             if (s.dec == thousands)
                 suffix = upper ? s.upperText : s.lowerText;
-        return digits + suffix + sp->tail;
+        // the unit after it ("100nF"), left out where it would read as a suffix: 820mF up is 1, since 1F is a femtofarad
+        const std::string whole = digits + suffix + sp->tail;
+        const std::optional<Spice> back = spiceParts(whole);
+        return back && folded(back->suffix) == folded(suffix) ? whole : digits + suffix;
     }
 
     std::string taperOf(const Netlist& nl, const Element& e)

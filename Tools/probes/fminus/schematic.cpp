@@ -24,7 +24,10 @@
 //              the input's when it is the net's first pin and the output is on it too); label's tags, connect's drawn
 //              path and a cut's split wires as the exact net lines, on netlists drawn by hand; the edits are sorted,
 //              apart, and make the text the result says (on a text of 2,500 lines too); a failing op in a list changes
-//              nothing and names that op; parseOp reads edit_circuit's grammar (a line break refused); a directive
+//              nothing and names that op; places in a row are one step (the order they are named in, and where another
+//              part stood, change nothing; a drawing moved whole keeps its wires and name tags), a net with no route
+//              between two ops wired after them; a value that goes on on a + line is replaced whole; an input and an
+//              output of one name refused; parseOp reads edit_circuit's grammar (a line break refused); a directive
 //              added after another's + lines, a part deleted with its .pot's; a cut's name tag goes with its piece, a
 //              tag on no wire of its net dropped
 //   PINS       placing each of the 13 kinds writes its placement line; `connect R4.2 XU1.inn` rewrites XU1's token 2;
@@ -41,7 +44,8 @@
 //              that join it name tags, one note naming them; the write a fixed point), two groups far apart each
 //              wire their own nets; an op that would spread the parts so is refused, as is a point past reach (place,
 //              add, paste); a stray route far out is dropped and the net routed again; a drawing at the edge of reach
-//              places a new part within it and writes only what reads back
+//              places a new part within it and writes only what reads back; stored routes of tens of thousands of units
+//              in a short *@ net line cost a bounded time (the thread's own), one past what the router holds dropped
 //   CLIP       copied(): parts as text (their lines, no terminal, part lines from the selection's top-left), pasted at a
 //              point (new names, fresh nodes, the top-left there), text no netlist's refused (prose of any first letter:
 //              a value no number, a model or a switch never declared), a paste onto parts refused, a .model's + lines
@@ -940,6 +944,99 @@ PROBE(fminus, schematic)
             const cir::Applied b = run(drawn, { "place R1 50,50", "place R2 70,70", "layout" });
             same(P, "edits.tidy", b.text, cir::written(text));
         }
+        // places in a row are one step: the parts move together, whatever the order they are named in
+        {
+            const std::string two = cir::written(".input u in\n.output y out\nR1 in a 1k\nR2 a out 1k\n*@ input u -8,0\n*@ output y 14,0\n"
+                                                 "*@ part R1 0,0\n*@ part R2 6,0\n.end\n");
+            int moved = 0;
+            for (const int by : { 3, 4, 6, 8, 11 })
+            {
+                const std::string r1 = "place R1 " + std::to_string(by) + ",0", r2 = "place R2 " + std::to_string(6 + by) + ",0",
+                                  y = "place y " + std::to_string(14 + by) + ",0";
+                const cir::Applied a = run(two, { r1, r2, y }), b = run(two, { y, r2, r1 });
+                moved += a.error.empty() && b.error.empty() && a.text == b.text && a.text.find(" flag") == std::string::npos ? 1 : 0;
+            }
+            P.eq("edits.places_one_step", moved, 5);
+            // two parts of otalp.cir each where the other stood: what their part lines alone make
+            const std::string filter = cir::written(libraryText("otalp.cir"));
+            const cir::Drawing d = cir::reconcile(filter);
+            const std::string r3 = ptText(partOf(d, "R3")->origin), r8 = ptText(partOf(d, "R8")->origin);
+            const cir::Applied swapped = run(filter, { "place R3 " + r8, "place R8 " + r3 });
+            std::string at = replaced(filter, partLine(filter, "R3"), replaced(partLine(filter, "R3"), r3, r8));
+            at = replaced(at, partLine(filter, "R8"), replaced(partLine(filter, "R8"), r8, r3));
+            same(P, "edits.places_swap", swapped.text, cir::written(at));
+            // the drawings moved whole: every net's wires and name tags with them
+            int unchanged = 0, nets = 0;
+            for (const pg::SourceFile& f : library)
+            {
+                const std::string t = cir::written(f.text);
+                cir::Drawing was = cir::reconcile(t);
+                cir::Op tag;
+                tag.type = cir::Op::Type::label;
+                for (const cir::Net& n : was.nets)
+                    if (tag.name.empty() && n.style == cir::Style::wired && !n.edges.empty())
+                    {
+                        tag.name = n.name;
+                        tag.points = { n.edges.front().a };
+                    }
+                const std::string tagged = cir::apply(t, was, std::span<const cir::Op>(&tag, 1)).text;
+                was = cir::reconcile(tagged);
+                std::vector<cir::Op> ops;
+                for (const cir::Part& p : was.parts)
+                {
+                    cir::Op op;
+                    op.name = p.name;
+                    op.at = p.origin + cir::Pt{ 1, 3 };
+                    ops.push_back(op);
+                }
+                const cir::Drawing now = cir::reconcile(cir::apply(tagged, was, ops).text);
+                for (std::size_t n = 0; n < was.nets.size(); ++n)
+                {
+                    cir::Net want = was.nets[n];
+                    for (cir::UnitEdge& e : want.edges)
+                        e.a = e.a + cir::Pt{ 1, 3 };
+                    for (cir::Pt& l : want.labels)
+                        l = l + cir::Pt{ 1, 3 };
+                    ++nets;
+                    unchanged += now.nets[n].edges == want.edges && now.nets[n].labels == want.labels && now.nets[n].style == want.style ? 1 : 0;
+                }
+            }
+            std::printf("edits: the library's drawings moved whole: %d of %d nets as they were\n", unchanged, nets);
+            P.eq("edits.places_keep_wires", unchanged, nets);
+            // a turn holds for the places after it; a net with no route between two other ops is wired again
+            const cir::Applied turned = run(drawn, { "place R1 3,9 r90", "place R1 5,9" });
+            same(P, "edits.places_turn_kept", partLine(turned.text, "R1"), "*@ part R1 5,9 r90");
+            const cir::Applied between = run(two, { "place y 20,0", "place R1 5,0", "set R2 2k", "place R2 12,0" });
+            P.eq("edits.routed_again", between.error.empty() && between.text.find(" flag") == std::string::npos
+                                           && !cir::reconcile(between.text).nets.empty() ? 1 : 0, 1);
+        }
+        // a value that goes on on a + line is replaced, or goes, whole
+        {
+            const std::string t = ".input u in\n.output y out scale =\n+ 2\nR1 in out 1k\n.end\n";
+            same(P, "edits.delete_continued", cir::stripLayout(run(t, { "delete y" }).text), ".input u in\nR1 in out 1k\n.end\n");
+            same(P, "edits.set_scale_continued", cir::stripLayout(run(t, { "set y 3" }).text), ".input u in\n.output y out scale=3\nR1 in out 1k\n.end\n");
+            const std::string sw = ".input u in\n.output y out\n.switch sw 3 0\nS1 in out sw 0,\n+ 1\n.end\n";
+            const cir::Netlist nl = cir::read(run(sw, { "set S1 positions=2" }).text);
+            std::string positions;
+            for (std::size_t k = 4; k < nl.elements.front().tokens.size(); ++k)
+                positions += nl.elements.front().tokens[k].text;
+            same(P, "edits.set_positions_continued", positions, "2");
+            const std::string pot = ".input u in\n.output y out\n.pot tone 0.5\nP1 in out 0 10k {tone} taper\n* a comment between\n+ = audio\n.end\n";
+            const cir::Netlist np = cir::read(run(pot, { "set P1 taper=rlog" }).text);
+            same(P, "edits.set_taper_continued", np.elements.front().tokens.back().text + " " + cir::taperOf(np, np.elements.front()), "taper=rlog rlog");
+        }
+        // an input and an output of one name (FMinus takes them): no op can tell them apart, so none guesses
+        {
+            const std::string t = cir::written(".input sig in\n.output sig out\nR1 in out 1k\n.end\n");
+            int refused = 0;
+            for (const char* op : { "delete sig", "place sig 3,3", "set sig 2", "rename sig x", "layout sig", "connect sig.1 R1.2", "disconnect sig.1" })
+            {
+                const cir::Applied a = run(t, { op });
+                refused += a.edits.empty() && a.error.find("the input and the output are both sig") != std::string::npos ? 1 : 0;
+            }
+            P.eq("edits.terminals_of_a_name", refused, 7);
+            P.eq("edits.terminals_rest", run(t, { "place R1 9,9", "rename in a" }).error.empty() ? 1 : 0, 1);
+        }
         // a failing op: nothing changes, and it is named
         {
             std::string why;
@@ -1148,6 +1245,12 @@ PROBE(fminus, schematic)
         same(P, "text.strip_end", cir::stripLayout("a\n*@ x"), "a\n");
         same(P, "text.strip_only", cir::stripLayout("*@ x\n"), "");
         same(P, "text.strip_crlf", cir::stripLayout("a\r\n*@ x\r\nb\r\n"), "a\nb\n");
+        same(P, "text.strip_blank_end", cir::stripLayout("a\n\n*@ b"), "a\n\n");
+        {
+            // a block the text ends in with no line break, a blank line before it: its write changes no netlist line
+            const std::string t = "R1 a b 1k\n.end\n\n*@ part R1 5,5", w = cir::written(t);
+            P.eq("text.written_same_netlist", w != t && cir::sameNetlist(t, w) && cir::lineMap(t, w).size() == linesOf(t).size() ? 1 : 0, 1);
+        }
         P.eq("text.not_layout", cir::isLayoutLine("* @ x") || cir::isLayoutLine("R1 a b 1k ;*@") || !cir::isLayoutLine("\t*@x") ? 0 : 1, 1);
         P.eq("text.same_netlist", cir::sameNetlist("R1 a b 1k\n*@ part R1 0,0\n.end\n", "*@ net a 1,0 2,0\nR1 a b 1k\n.end") ? 1 : 0, 1);
         P.eq("text.other_netlist", cir::sameNetlist("R1 a b 1k\n", "R1 a b 2k\n") ? 0 : 1, 1);
@@ -1287,6 +1390,22 @@ PROBE(fminus, schematic)
         std::string why;
         run(tone, { "place C2 9000,9000" }, &why);
         P.eq("budget.wide_refused", why.rfind("op 1 (place C2 9000,9000): the parts would span", 0) == 0 && why.find("past what the router wires") != std::string::npos ? 1 : 0, 1);
+        run(tone, { "place C2 9000,9000", "place R1 " + ptText(partOf(cir::reconcile(tone), "R1")->origin) }, &why);
+        P.eq("budget.wide_names_the_far", why.rfind("op 1 (place C2 9000,9000): the parts would span", 0) == 0 ? 1 : 0, 1);
+        {
+            // parts moved far out together stay a drawing the router wires: accepted
+            std::vector<cir::Op> ops;
+            const cir::Drawing t = cir::reconcile(tone);
+            for (const cir::Part& p : t.parts)
+            {
+                cir::Op op;
+                op.name = p.name;
+                op.at = p.origin + cir::Pt{ 8000, 0 };
+                ops.push_back(op);
+            }
+            const cir::Applied a = cir::apply(tone, t, ops);
+            P.eq("budget.far_together", a.error.empty() && !cir::reconcile(a.text).budget.wide ? 1 : 0, 1);
+        }
         run(tone, { "place C2 9999,0" }, &why);
         P.eq("budget.far_place_refused", why.rfind("op 1 (place C2 9999,0): 9999,0 is too far out", 0) == 0 ? 1 : 0, 1);
         run(tone, { "add C9 b 0 1n at 0,-9990" }, &why);
@@ -1354,6 +1473,44 @@ PROBE(fminus, schematic)
         P.eq("budget.edge_placed", c9 != nullptr && cir::withinReach(c9->origin) && readable && cir::written(ew) == ew ? 1 : 0, 1);
     }
 
+    // Stored routes are bounded too: a short *@ net line that says long wires costs neither seconds nor memory (the
+    // thread's own time, a bound far over what it takes).
+    {
+        const std::string parts = "R1 a b 1k\nR2 b a 1k\n*@ part R1 0,0\n";
+        const auto point = [](int x, int y) { return " " + std::to_string(x) + "," + std::to_string(y); };
+        // a wire of 76 legs that ends nowhere, peeled back to the pins
+        std::string serpentine = parts + "*@ part R2 0,9\n*@ net a";
+        for (int k = 0; k < 76; ++k)
+            serpentine += point(k % 2 * 150, 20 + 2 * k) + point(150 - k % 2 * 150, 20 + 2 * k);
+        // one that goes back and forth, 20 million units in all: past what the router holds, dropped with a note
+        std::string back = parts + "*@ part R2 0,9\n*@ net a";
+        for (int k = 0; k < 1000; ++k)
+            back += point(k % 2 == 0 ? -9999 : 9999, 0);
+        // two lattices of 40,000 points or more, each on a pin of a, 80 units apart: joined
+        std::string lattices = parts + "*@ part R2 0,320\n*@ net a -2,0 -6,0 -6,4 | 2,320 6,320 6,316";
+        for (const auto& [top, lines] : { std::pair{ 4, 120 }, std::pair{ 200, 117 } })
+        {
+            for (int y = top; y < top + lines; ++y)
+                lattices += " |" + point(-200, y) + point(200, y);
+            for (const int x : { -200, 200 })
+                lattices += " |" + point(x, top) + point(x, top + lines - 1);
+        }
+        for (const auto& [key, text, most] : { std::tuple{ "budget.stored_serpentine", serpentine, 3000.0 }, std::tuple{ "budget.stored_back_and_forth", back, 700.0 },
+                                               std::tuple{ "budget.stored_lattices", lattices, 12000.0 } })
+        {
+            const double t0 = probe::threadMs();
+            const cir::Drawing d = cir::reconcile(text + "\n.end\n");
+            const double ms = probe::threadMs() - t0;
+            std::string why;
+            const cir::Net& a = d.nets[static_cast<std::size_t>(d.net("a"))];
+            std::printf("budget: %s: %zu bytes, %.0f ms, %zu unit edges%s%s\n", key, text.size(), ms, a.edges.size(), d.notes.empty() ? "" : ": ",
+                        d.notes.empty() ? "" : d.notes.front().c_str());
+            P.eq(std::string(key) + ".wired", !a.unroutable && !a.edges.empty() && routesClean(d, why) ? 1 : 0, 1);
+            P.le(std::string(key) + ".ms", ms, most);
+        }
+        P.eq("budget.stored_long_noted", !cir::reconcile(back + "\n.end\n").notes.empty() ? 1 : 0, 1);
+    }
+
     // ---- CLIP: the view's clipboard and its value fields' helpers -----------------------------------------------------
     {
         const std::string tone = cir::written(libraryText("diodetone.cir"));
@@ -1404,6 +1561,9 @@ PROBE(fminus, schematic)
                              && step("100n", 1, false) == "120n" && step("5k", 1, false) == "5.6k" && step("5k", -1, false) == "4.7k"
                              && step("820", 1, true) == "8.2k" && step("1K", 1, false) == "1.2K" && step("{x}", 1, false) == "-" ? 1 : 0, 1);
         std::string meg;
+        // farads: a unit that would read as a suffix (1F is a femtofarad) is left out, any other kept
+        P.eq("clip.e12_farads", step("820mF", 1, false) == "1" && step("1kF", -1, false) == "820" && step("100nF", 1, false) == "120nF"
+                                    && step("820ohm", 1, false) == "1kohm" ? 1 : 0, 1);
         P.eq("clip.milli", cir::milliWarning("1M", &meg) == "'1M' is 1 milliohm in SPICE; write 1meg for a megohm" && meg == "1meg"
                                && cir::milliWarning("4.7m").size() > 0 && cir::milliWarning("1meg").empty() && cir::milliWarning("10k").empty()
                                && cir::milliWarning("1000m").empty() ? 1 : 0, 1);

@@ -157,7 +157,9 @@ namespace playground::cir
     // groups: its parts split at the widest empty gap between their bodies, across x or y, until each group's grid
     // fits, each group then routed on its own grid (another group's wires in it crossed only, as another net's are);
     // a net whose pins lie in two groups is drawn as name tags (Budget::far, one note), and so is every net of a group
-    // with no gap left to split at. An op that would make a drawing so is still refused.
+    // with no gap left to split at. An op that would make a drawing so is still refused. The wires a block stores count
+    // too: at most as many unit edges in all as such a grid has (2 * kRouteCells; a net past them is routed again), and
+    // what is done with them grows with their length, so a short line that says long wires costs no more than the rest.
     inline constexpr long kRouteCells = 1L << 18;
 
     struct Budget

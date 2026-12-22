@@ -1115,12 +1115,24 @@ namespace playground::cir
         struct Taken
         {
             std::vector<Box> boxes;
-            std::set<Pt> points;
+            std::set<Pt> pins, wires;
 
+            // The stored wires (placing parts changes none: gathered once, as there may be many).
+            explicit Taken(const Drawing& d)
+            {
+                for (const Net& n : d.nets)
+                    for (const UnitEdge& e : n.edges)
+                    {
+                        wires.insert(e.a);
+                        wires.insert(e.a + (e.h ? Pt{ 1, 0 } : Pt{ 0, 1 }));
+                    }
+            }
+
+            // The parts placed now.
             void add(const Drawing& d)
             {
                 boxes.clear();
-                points.clear();
+                pins.clear();
                 for (const Part& p : d.parts)
                 {
                     if (!p.placed)
@@ -1128,17 +1140,11 @@ namespace playground::cir
                     boxes.push_back(p.body);
                     for (const PinAt& pin : p.pins)
                     {
-                        points.insert(pin.at);
+                        pins.insert(pin.at);
                         if (pin.net >= 0 && tagged(d.nets[static_cast<std::size_t>(pin.net)]))
                             boxes.push_back(flagBox(pin.at, pin.out));
                     }
                 }
-                for (const Net& n : d.nets)
-                    for (const UnitEdge& e : n.edges)
-                    {
-                        points.insert(e.a);
-                        points.insert(e.a + (e.h ? Pt{ 1, 0 } : Pt{ 0, 1 }));
-                    }
             }
 
             bool meets(const Box& b) const
@@ -1146,9 +1152,10 @@ namespace playground::cir
                 for (const Box& x : boxes)
                     if (x.meets(b))
                         return true;
-                for (auto it = points.lower_bound({ b.x0, INT_MIN }); it != points.end() && it->x <= b.x1; ++it)
-                    if (b.contains(*it))
-                        return true;
+                for (const std::set<Pt>* points : { &pins, &wires })
+                    for (int x = b.x0; x <= b.x1; ++x)    // (a column of a long wire may hold thousands)
+                        if (const auto it = points->lower_bound({ x, b.y0 }); it != points->end() && it->x == x && it->y <= b.y1)
+                            return true;
                 return false;
             }
         };
@@ -1162,7 +1169,7 @@ namespace playground::cir
             if (!d.parts[k].placed)
                 rest.push_back(static_cast<int>(k));
         std::stable_sort(rest.begin(), rest.end(), [&](int a, int b) { return naturalLess(d.parts[static_cast<std::size_t>(a)].name, d.parts[static_cast<std::size_t>(b)].name); });
-        Taken taken;
+        Taken taken(d);
         // A stored wire counts where the router's grid can hold it (the placed parts' box and 18 around it): one drawn
         // far out by hand neither pulls a part nor pushes an island away (the router drops it).
         Box near;
@@ -1747,48 +1754,46 @@ namespace playground::cir
             // ---- 2. pruning ------------------------------------------------------------------------------------------
             void prune(int n)
             {
+                // Each step in proportion to the net's wires: a stored route may be a long one.
                 std::set<UnitEdge>& mine = edges_[static_cast<std::size_t>(n)];
-                for (bool again = true; again;)
+                std::vector<Pt> ends;                     // the points a wire dangles at, each edge peeled from one
+                const auto dangling = [&](Pt p) { return degree(ownBits(p, n)) == 1 && pinNet_[at(p)] != n; };
+                for (const UnitEdge& e : mine)
+                    for (const Pt p : { e.a, e.a + (e.h ? Pt{ 1, 0 } : Pt{ 0, 1 }) })
+                        if (dangling(p))
+                            ends.push_back(p);
+                while (!ends.empty())
                 {
-                    again = false;
-                    std::map<Pt, int> deg;
-                    for (const UnitEdge& e : mine)
+                    const Pt p = ends.back();
+                    ends.pop_back();
+                    if (!dangling(p))
+                        continue;                         // its wire went from the other end
+                    for (int k = 0; k < 4; ++k)
                     {
-                        ++deg[e.a];
-                        ++deg[e.a + (e.h ? Pt{ 1, 0 } : Pt{ 0, 1 })];
-                    }
-                    for (auto it = mine.begin(); it != mine.end();)
-                    {
-                        const Pt b = it->a + (it->h ? Pt{ 1, 0 } : Pt{ 0, 1 });
-                        const auto dangling = [&](Pt p) { return deg[p] == 1 && pinNet_[at(p)] != n; };
-                        if (dangling(it->a) || dangling(b))
-                        {
-                            setEdge(*it, -1);
-                            it = mine.erase(it);
-                            again = true;
-                        }
-                        else
-                            ++it;
+                        const Dir dir = static_cast<Dir>(k);
+                        if (edgeNet(p, dir) != n)
+                            continue;
+                        const Pt q = p + unit(dir);
+                        const UnitEdge e{ std::min(p, q), horizontal(dir) };
+                        setEdge(e, -1);
+                        mine.erase(e);
+                        if (dangling(q))
+                            ends.push_back(q);
                     }
                 }
                 // pieces with no pin of the net
-                const std::vector<std::set<Pt>> pieces = componentsOf(n);
-                for (const std::set<Pt>& piece : pieces)
-                {
-                    const bool pinned = std::any_of(piece.begin(), piece.end(), [&](Pt p) { return pinNet_[at(p)] == n; });
-                    if (pinned)
-                        continue;
-                    for (auto it = mine.begin(); it != mine.end();)
+                std::set<Pt> loose;
+                for (const std::set<Pt>& piece : componentsOf(n))
+                    if (std::none_of(piece.begin(), piece.end(), [&](Pt p) { return pinNet_[at(p)] == n; }))
+                        loose.insert(piece.begin(), piece.end());
+                for (auto it = mine.begin(); it != mine.end();)
+                    if (loose.count(it->a) != 0)
                     {
-                        if (piece.count(it->a) != 0)
-                        {
-                            setEdge(*it, -1);
-                            it = mine.erase(it);
-                        }
-                        else
-                            ++it;
+                        setEdge(*it, -1);
+                        it = mine.erase(it);
                     }
-                }
+                    else
+                        ++it;
             }
 
             // The connected pieces of a net's wires (their points).
@@ -1870,14 +1875,24 @@ namespace playground::cir
                 while (!pieces.empty())
                 {
                     // the farthest first when the tree is a lone pin (the trunk), else the nearest
-                    std::size_t pick = 0;
+                    std::size_t pick = 0, points = 0;
                     long pickDist = -1;
+                    for (const Piece& pc : pieces)
+                        points += pc.points.size();
+                    // (point by point, or, where long wires make that more than the grid has points, over the grid: the
+                    // same distances)
+                    const bool byGrid = points > wall_.size() / tree.points.size();
+                    if (byGrid)
+                        distancesTo(tree.points);
                     for (std::size_t i = 0; i < pieces.size(); ++i)
                     {
                         long dist = LONG_MAX;
                         for (const Pt a : pieces[i].points)
-                            for (const Pt b : tree.points)
-                                dist = std::min(dist, static_cast<long>(std::abs(a.x - b.x) + std::abs(a.y - b.y)));
+                            if (byGrid && inside(a))
+                                dist = std::min(dist, static_cast<long>(searchH_[at(a)]));
+                            else
+                                for (const Pt b : tree.points)
+                                    dist = std::min(dist, static_cast<long>(std::abs(a.x - b.x) + std::abs(a.y - b.y)));
                         const bool better = pickDist < 0 || (first ? dist > pickDist : dist < pickDist)
                                          || (dist == pickDist && pieces[i].firstPin < pieces[pick].firstPin);
                         if (better)
@@ -1916,6 +1931,34 @@ namespace playground::cir
                 }
             }
 
+            // Every grid point's L1 distance to the nearest of `points`, in searchH_ (a two-pass transform).
+            template <typename Points> void distancesTo(const Points& points)
+            {
+                std::vector<int>& h = searchH_;
+                h.assign(static_cast<std::size_t>(w_) * static_cast<std::size_t>(h_), INT_MAX / 4);
+                for (const Pt p : points)
+                    if (inside(p))
+                        h[at(p)] = 0;
+                for (int y = area_.y0; y <= area_.y1; ++y)
+                    for (int x = area_.x0; x <= area_.x1; ++x)
+                    {
+                        int& v = h[at({ x, y })];
+                        if (x > area_.x0)
+                            v = std::min(v, h[at({ x - 1, y })] + 1);
+                        if (y > area_.y0)
+                            v = std::min(v, h[at({ x, y - 1 })] + 1);
+                    }
+                for (int y = area_.y1; y >= area_.y0; --y)
+                    for (int x = area_.x1; x >= area_.x0; --x)
+                    {
+                        int& v = h[at({ x, y })];
+                        if (x < area_.x1)
+                            v = std::min(v, h[at({ x + 1, y })] + 1);
+                        if (y < area_.y1)
+                            v = std::min(v, h[at({ x, y + 1 })] + 1);
+                    }
+            }
+
             // A* from `from` to any point of `tree`, inside `region` (spec 7.8): a step 1, a bend 4, a crossing 8; a
             // pin entered and left only along its outward direction; bodies, terminals and flags walls; another net's
             // wire crossed only at a right angle through a point where it runs straight. Counted pops.
@@ -1943,29 +1986,9 @@ namespace playground::cir
                 }
                 if (goals.empty())
                     return false;
-                // the heuristic: the L1 distance to the nearest goal (a two-pass transform)
-                std::vector<int>& h = searchH_;
-                h.assign(cells, INT_MAX / 4);
-                for (const Pt p : goals)
-                    h[at(p)] = 0;
-                for (int y = area_.y0; y <= area_.y1; ++y)
-                    for (int x = area_.x0; x <= area_.x1; ++x)
-                    {
-                        int& v = h[at({ x, y })];
-                        if (x > area_.x0)
-                            v = std::min(v, h[at({ x - 1, y })] + 1);
-                        if (y > area_.y0)
-                            v = std::min(v, h[at({ x, y - 1 })] + 1);
-                    }
-                for (int y = area_.y1; y >= area_.y0; --y)
-                    for (int x = area_.x1; x >= area_.x0; --x)
-                    {
-                        int& v = h[at({ x, y })];
-                        if (x < area_.x1)
-                            v = std::min(v, h[at({ x + 1, y })] + 1);
-                        if (y < area_.y1)
-                            v = std::min(v, h[at({ x, y + 1 })] + 1);
-                    }
+                // the heuristic: the L1 distance to the nearest goal
+                distancesTo(goals);
+                const std::vector<int>& h = searchH_;
                 // the net's other pieces and its pins outside the tree and the source are walls
                 std::vector<uint8_t>& blocked = searchBlocked_;
                 blocked.assign(cells, 0);
