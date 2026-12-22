@@ -7,10 +7,11 @@
 //                  the level (RMS over 10 ms, dBFS) at each column
 //   spectrogram    `rows` rows on a log frequency axis from 20 Hz to 20 kHz (or the Nyquist frequency) by `columns`
 //                  columns in time (an 85 ms Blackman-Harris window about each: 4096 points at 48 kHz), in dB under
-//                  the loudest cell, down to -120
+//                  the loudest cell, down to -120 (all of it when nothing sounds)
 //   the spectrum   the held part's average (Welch: 171 ms Blackman-Harris windows, 8192 points at 48 kHz, half
 //                  overlapped; a part shorter than one, one window over it alone, nothing from outside it), on the same
 //                  axis, in dB under its loudest; with one note, its harmonics' frequencies, to mark
+// Both are of the channels' mean power (as Measure.h's spectra), so that what is opposite in them shows.
 // The windows are fixed in seconds as nearly as a power of two allows (the 48 kHz sizes scaled by the rate, so 44.1 kHz
 // keeps them): a picture at 96 kHz shows the detail of one at 48 kHz.
 //   a close-up     a few cycles of the held sound (four of the lowest note; an effect's: of its sine, or 10 ms), or the
@@ -59,7 +60,8 @@ namespace playground::measure
         std::string errors;                       // the compiler's messages when it did not
         double rate = 48000.0;
         std::size_t length = 0;                   // samples rendered
-        double heldUntil = -1.0;                  // seconds: the note-off (an effect's input's end; -1 for none)
+        double heldUntil = -1.0;                  // seconds: the note-off, or the end of a recording that ends with a
+                                                  // key down (an effect's input's end; -1 for none)
         double windowFrom = -1.0, windowTo = -1.0;   // seconds: the window the spectrum and the RMS are over (-1: none)
         std::string title;                        // what played ("Note 48 (C3) at velocity 0.80, held 1.00 s, ...")
         std::string dials;                        // "cutoff 1200, resonance 0.3"

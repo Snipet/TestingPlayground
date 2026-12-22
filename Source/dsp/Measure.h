@@ -37,10 +37,10 @@
 // The held part (heldSpans) is an instrument's notes from kSettleSeconds after each note-on (half the note when it is
 // shorter) to its note-off, a phrase's notes joined where they overlap; an effect's test signal from kSettleSeconds
 // after it starts to its end. Its levels are over all of it, and its spectra Welch's average over all of it (Spectrum:
-// frames fixed in seconds, so a frame holds the same stretch of sound at 48 and at 192 kHz; a span shorter than a frame
-// is one frame of it, so a note held under kSettleSeconds + kPitchSeconds reads its pitch in a shorter frame, and one
-// whose frame cannot part what a metric reads leaves it unmeasured, saying how long a note it takes: the pitch, and
-// inharmonic_db).
+// both channels' power, so that what is opposite in them counts as it does in the levels, in frames fixed in seconds,
+// so a frame holds the same stretch of sound at 48 and at 192 kHz; a span shorter than a frame is one frame of it, so a
+// note held under kSettleSeconds + kPitchSeconds reads its pitch in a shorter frame, and one whose frame cannot part
+// what a metric reads leaves it unmeasured, saying how long a note it takes: the pitch, and inharmonic_db).
 //
 // A request's window (Window: the render settings' `window`, from and to in seconds) replaces the held part, for a
 // part of the sound that no note holds (a key that is a control, a sound that goes on after its note-off, the stretch
@@ -53,8 +53,9 @@
 // signal from 0), cut at their end (hold_seconds): their metrics measure it, sine_peak_db too; the impulse's,
 // silence's and the whole renders' keep theirs. A window that holds too little of what a metric needs (an effect's
 // that starts after hold_seconds, or less than kMinWindowSeconds before it) leaves it unmeasured, saying why
-// (Result::unmeasured), as a held part (or a window) leaves wobble_db with fewer than three of its frames, and
-// off_order_db with no frame or a base under twice an order's zone.
+// (Result::unmeasured), as a held part (or a window) leaves wobble_db with fewer than three of its frames,
+// off_order_db with no frame or a base under twice an order's zone, and thd_db with a frame too short to part the sine's
+// second harmonic from it.
 // view_sound's average spectrum and RMS are over it (SoundView.h).
 //
 // How long a render may be (Request::longest): its times (holdSeconds, a phrase's notes, the moves, the wheels, the
@@ -361,7 +362,10 @@ namespace playground::measure
         std::size_t length = 0;                   // samples rendered
         std::size_t plain = 0;                    // the samples it renders without the request's window, when the window
                                                   // makes it longer (0: length); a call ends there (render())
-        std::size_t heldUntil = 0;                // the last note-off (an effect: its input's end)
+        std::size_t heldUntil = 0;                // the last note-off, or All Notes Off with a key down (an effect: its
+                                                  // input's end)
+        bool keyDown = false;                     // a recording that ends with a key still down: heldUntil is its end,
+                                                  // where no note-off comes
         std::size_t firstNote = 0;                // the first note-on
         std::vector<std::pair<std::size_t, Event>> events;          // the MIDI, by sample (Event::offset unused)
         // The transport the host sends with the first block at or after its sample; `here`: at the position the
@@ -463,6 +467,8 @@ namespace playground::measure
         std::map<std::string, std::string> unmeasured;   // a metric the part (or the window) holds too little for, and
                                                          // why ("the window starts after the sine and the noise end, at
                                                          // 1.00 s"): no value in `values`
+        std::set<std::string> silent;             // those of `unmeasured` left out because the render is silent there:
+                                                  // another value of a dial may measure them (tune_dials searches on)
         std::string dials;                        // the dials rendered with, "cutoff 1200, resonance 0.3"
         std::vector<std::string> unknown;         // dials asked for by a name the program has not
         Patch::Method stopped = Patch::Method::none;  // a render stopped (Patch.h, "The loop budget", "Bounds
@@ -696,8 +702,8 @@ namespace playground::measure
     // each harmonic's lobe past the six bins within a frame, and that skirt, falling away from its harmonic, has none. A
     // decay through the held part can still make peaks of its own (frames whose level falls across them: 60 dB in 0.1 s
     // reads about -29 dB, in 1 s about -87), so a decaying sound's aliasing is judged on a held, steady note. db relative
-    // to the strongest component, -200 when nothing is found. The second form reads all of `x` through kPuritySeconds
-    // Blackman-Harris frames.
+    // to the strongest component in the band (a DC offset, or what lies under 20 Hz, is none), -200 when nothing is
+    // found. The second form reads all of `x` through kPuritySeconds Blackman-Harris frames.
     Peak inharmonic(const Spectrum& spectrum, double f0, double maxHz);
     Peak inharmonic(const std::vector<float>& x, double rate, double f0, double maxHz);
     // The energy in the band farther than six resolution bins from `hz`, against all of it in the band, in dB: a sine's
@@ -747,7 +753,8 @@ namespace playground::measure
         double halfDb = std::numeric_limits<double>::quiet_NaN();
         double thirdDb = std::numeric_limits<double>::quiet_NaN();
         std::vector<Peak> lines;                  // the strongest local maxima off the orders (within 60 dB of the
-                                                  // strongest component), at most 3, strongest first, db under the strongest
+                                                  // strongest component in the band), at most 3, strongest first, db
+                                                  // under that component
     };
     Orders orders(const Spectrum& spectrum, double baseHz);
 
@@ -758,8 +765,10 @@ namespace playground::measure
     // at most half a frame apart (a span over 1.5 frames has three). With `onPeriod` (an effect's, of steadyTone's
     // output) they lie end to end, each from a multiple of a frame from the render's start: on the tone's period, so that
     // an effect that holds still gives every frame the same samples once its memory has settled (a delay, an echo, an
-    // allpass or a filter 0, a reverb whose tail is still building a little), and only what moves reads. A silent frame
-    // has no shape and is left out; NaN with fewer than three frames that sound.
+    // allpass or a filter 0, a reverb whose tail is still building a little), and only what moves reads. So a motion that
+    // repeats every frame reads as none: one at a multiple of 10 Hz on the period, and one in step with an instrument's
+    // frames (0.05 s apart held 1 s: a 10 Hz sine LFO that starts with the note, any at a multiple of 20 Hz), where one of
+    // 9 Hz reads clearly. A silent frame has no shape and is left out; NaN with fewer than three frames that sound.
     struct Wobble
     {
         double db = std::numeric_limits<double>::quiet_NaN();
@@ -773,8 +782,9 @@ namespace playground::measure
     // How the level moves (level_wobble_db): over wobble()'s frames (the same places, `onPeriod` too), each frame's level
     // in dB (both channels' mean square, Hann-weighted; at least kWobbleFloorDb under the loudest frame's), and its
     // trend there: a straight line fitted (least squares) to the levels of its span's frames within kLevelTrendSeconds of
-    // it. The standard deviation of the levels about their trends: a tremolo moves them, a fade or a decay (a straight
-    // line in dB, or near one over a second) does not. A silent frame is left out; NaN with fewer than three that sound.
+    // it. The standard deviation of the levels about their trends: a tremolo moves them (one that repeats every frame does
+    // not, as wobble() says), a fade or a decay (a straight line in dB, or near one over a second) does not. A silent
+    // frame is left out; NaN with fewer than three that sound.
     inline constexpr double kLevelTrendSeconds = 0.5;
     struct LevelWobble
     {

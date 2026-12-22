@@ -1579,8 +1579,10 @@ place (its `products/<key>.cmake`, and its names in the docs).
   octave bands compare and the capture's report read too (`stereoSpectrum` in `kBandSeconds` frames), so that none of
   them moves with the rate. Every
   metric is over its own span and the same at every rate: the held part (`heldSpans`: each note from 50 ms after its
-  note-on, half the note when shorter, to its note-off; an effect's signal from 50 ms in to its end), its spectra
-  Welch's average over all of it in frames fixed in seconds (`measure::spectrum`: 0.1 s Hann for the centroid and the
+  note-on, half the note when shorter, to its note-off, a recording's key still down to its end (`Timeline::heldUntil`,
+  `keyDown`); an effect's signal from 50 ms in to its end), its spectra Welch's average over all of it of both channels'
+  power (never of their sum, which leaves out what is opposite in them) in frames fixed in seconds
+  (`measure::stereoSpectrum`: 0.1 s Hann for the centroid and the
   partials, 0.4 s Hann for the pitch, 0.4 s Blackman-Harris for inharmonic_db and thd_db; a part shorter than a frame
   one frame of it), the centroids power-weighted over 20 Hz to 20 kHz, the pitch the strongest partial within 600
   cents of the expected note (`pitchOf`, a harmonic sum without one), read stretch by stretch (`measure::stretches`:
@@ -1591,7 +1593,9 @@ place (its `products/<key>.cmake`, and its names in the docs).
   from 0 Hz and from the key above it, 4 / min(f, gap) seconds, is left out, and with none the pitch is unmeasured,
   naming the note it takes, or the wheel when it moves too often), inharmonic_db the strongest peak (a local maximum:
   a level that moves in a frame, a slow attack, widens a harmonic's lobe into a skirt with none) off each stretch's
-  harmonics (unmeasured when its frames' zones leave no room between them: 12 / f0 seconds), one click rule (`measure::clicks`) for the click metric, the step lines and
+  harmonics, under the strongest component in the band (no DC offset) (unmeasured when its frames' zones leave no room
+  between them: 12 / f0 seconds, as thd_db is under 12 / 220), voice_end_s where the voice's process returned false
+  (`Engine::voiceEndedAt`, never the host block's end), one click rule (`measure::clicks`) for the click metric, the step lines and
   trace, the loudness BS.1770's (`loudness`: K-weighting made for the rate from the analog shelf and high-pass its 48 kHz
   coefficients come from, 0.4 s blocks every 0.1 s inside each span, the -70 LUFS and -10 LU gates) and IEC 61672's A
   (`aWeightedPower`, of a stereo spectrum in frames as long as the part, up to 2 s), off_order_db the power farther than
@@ -1604,13 +1608,15 @@ place (its `products/<key>.cmake`, and its names in the docs).
   uncounted in step, alerts and cpu_percent), level_wobble_db the SD of the same frames' levels about their trend
   (`levelWobble`: each frame's Hann-weighted mean square in dB, floored 60 dB under the loudest, against a least-squares
   line through its span's frames within `kLevelTrendSeconds`, so a fade or a decay reads about 0 and a tremolo high;
-  unmeasured where wobble_db is, with its reason) (`dsp.metrics` checks each at 48 and 192 kHz). The render settings' `window` ({from, to}, `Request::window`, at least
-  `kMinWindowSeconds`) takes the held part's place: seconds of an instrument's render, which then lasts to its end,
+  unmeasured where wobble_db is, with its reason; a motion in step with these frames, at a multiple of 10 Hz, can read 0
+  in both, which their lines say) (`dsp.metrics` checks each at 48 and 192 kHz). The render settings' `window` ({from,
+  to}, `Request::window`, at least `kMinWindowSeconds`) takes the held part's place: seconds of an instrument's render, which then lasts to its end,
   for the metrics "while held", peak_db and cpu_percent (the calls that render it); attack_s and release_s keep the
   notes', and the whole render's metrics the length it has without the window (`Timeline::plain`, where a call ends);
   seconds of the effect's sine's, noise's and steady tone's renders, cut at hold_seconds. One that holds too little of what a metric
   needs (as a held part under wobble_db's three frames, or a base under twice off_order_db's zone) leaves it out of the values with why (`Result::unmeasured`, a check's NOT MEASURED line; tune_dials leaves
-  such a goal out of its search, and with none left does not search); `sameRender` tells checks apart by it, and the
+  such a goal out of its search, and with none left does not search, but for one left out because the render is silent,
+  `Result::silent`, which a dial may change: a new reason that is a silence goes in both); `sameRender` tells checks apart by it, and the
   session keeps a check's; trace and compare refuse one. Change a definition and its line together. The report's pitch line is a judgement
   on top, the metrics untouched: with the whole report asked and the part not silent (a stretch read or none), the
   lowest note and the note a whole tone up (not an octave: a fixed pitch's second harmonic sits there), each alone
@@ -1675,9 +1681,9 @@ place (its `products/<key>.cmake`, and its names in the docs).
   `plugin.chat` LONG check it.
 - **view_sound** (`dsp/SoundView.h`, `plugin/SoundPicture.h`): the render (the effect's with an input: a sweep, noise,
   an impulse, a sine or silence; the synth's the notes held, then released) analysed (the waveform's extent and level
-  per column, a Blackman-Harris spectrogram on a log axis, the held part's average spectrum, a close-up) and drawn as
-  a 1120 x 800 PNG on the worker thread with JUCE (its frames fixed in seconds as nearly as a power of two allows: the
-  48 kHz sizes scaled by the rate, and `View::spectrumTop` on the 48 kHz frame's scale, so a picture at 96 kHz, as
+  per column, a Blackman-Harris spectrogram on a log axis, the held part's average spectrum, both of the channels' mean
+  power, a close-up) and drawn as a 1120 x 800 PNG on the worker thread with JUCE (its frames fixed in seconds as nearly
+  as a power of two allows: the 48 kHz sizes scaled by the rate, and `View::spectrumTop` on the 48 kHz frame's scale, so a picture at 96 kHz, as
   compare's at two rates, shows what one at 48 does; with a `window`, seconds of the render it draws for both products,
   the average spectrum and the RMS over it (a part shorter than a frame: one frame over it alone), the close-up at its
   middle, its edges marked and the waveform shaded); it goes in the tool's result like view_panel's
@@ -2086,8 +2092,9 @@ place (its `products/<key>.cmake`, and its names in the docs).
   `Request::captureFromMark`, `captureToMark`, resolved against the take in `scenario::captured`). `plugin.capture`
   checks it (MARKS); `gui.dump` RECORD the notice, its keys and its PNGs.
 - **tune_dials** (`dsp/Tune.h`): Nelder-Mead over the named float dials' normalised ranges, from the dials as they
-  are and a Halton spread, restarted when it settles with a goal unmet, until every goal is met, the budget (150, at
-  most 400 renders) is spent, its time limit passes (`seconds`: 120, at most 170, under the MCP server's deadline)
+  are and a Halton spread, going on when it settles with a goal unmet (the sequence's next points, then again from the
+  best: a score that is flat but for a corner of the ranges is searched too), until every goal is met, the budget (150,
+  at most 400 renders) is spent, its time limit passes (`seconds`: 120, at most 170, under the MCP server's deadline)
   or the stop button cancels, each also within a render (`TuneRequest::cancelled`, the render cut left out);
   deterministic but for the time limit. The best values go on the dials through
   `chatSetDial` (a dial the program that plays lacks, the editor's files not run, named with its value, never said

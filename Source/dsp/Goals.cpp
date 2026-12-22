@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <memory>
 
@@ -156,7 +157,12 @@ namespace playground::measure
             return *s;
         };
         std::string cut;                                     // a render cancelled: it and those after it not measured
-        if (Session& first = sessionFor(checks.front().request.rate); !first.compiled())
+        // The program does not compile, or stops as it begins at the one rate asked: none is measured. One whose init
+        // stops at a rate (Session::initStopped) may play at another: each check then says so of its own, below.
+        const bool oneRate = std::all_of(checks.begin(), checks.end(),
+                                         [&](const Check& c) { return c.request.rate == checks.front().request.rate; });
+        if (Session& first = sessionFor(checks.front().request.rate);
+            !first.compiled() && (oneRate || first.initStopped() == Patch::Method::none))
         {
             for (CheckResult& r : out)
                 r.text = "not measured: the program does not compile";
@@ -196,6 +202,15 @@ namespace playground::measure
                 }
             }
             Session& session = sessionFor(r.rate);
+            if (!session.compiled())
+            {
+                char rate[32];
+                std::snprintf(rate, sizeof rate, "%g", session.rate());
+                for (const std::size_t j : group)
+                    out[j].text = "not measured: at " + std::string(rate) + " Hz the program does not play: "
+                                + session.errors().substr(0, session.errors().find('\n'));
+                continue;
+            }
             const Result m = session.measure(r);
             if (m.cancelled)
             {
@@ -226,10 +241,7 @@ namespace playground::measure
                 if (it == m.values.end())
                 {
                     const auto why = m.unmeasured.find(g.metric);
-                    c.text = why != m.unmeasured.end() ? "not measured: " + why->second
-                                                       : "not measured: " + g.metric + " needs "
-                                                             + (g.metric == "inharmonic_db" || g.metric == "chord_peak_db" ? "one note"
-                                                                                                                             : "another render");
+                    c.text = "not measured: " + (why != m.unmeasured.end() ? why->second : g.metric + " needs another render");
                     continue;
                 }
                 c.measured = true;

@@ -378,6 +378,10 @@ namespace playground
         bool playing() const noexcept { return current_ != nullptr || pending_.load() != nullptr; }
         bool swapping() const noexcept { return old_ != nullptr || pending_.load() != nullptr; }
         int activeVoices() const noexcept;
+        // Offline only: where the last voice freed was, on the clock (setClock's count): the multiple of kGrid at which a
+        // voice whose process returned false ended, all ones for one dropped or cut short (and for none since restart()).
+        // Measure's voice_end_s, so that it reads the same in blocks of any size.
+        uint64_t voiceEndedAt() const noexcept { return voiceEndedAt_; }
         // Offline only, after restart() and before the first process(): the clock's start, so that the voices' grid
         // (kGrid) has a recording's phase (a replay of the capture, Measure.h's Request::clock).
         void setClock(uint64_t samples) noexcept { clock_ = samples; }
@@ -618,6 +622,7 @@ namespace playground
         uint64_t presses_ = 0;
         uint64_t noteCount_ = 0;
         uint64_t clock_ = 0;                          // samples processed since prepare(): the grid's origin
+        uint64_t voiceEndedAt_ = kNever;              // where on it the last voice was freed (freeVoice)
         HostBlock host_;                              // what the programs' Host block holds (host.fm)
         std::array<uint16_t, wheelcc::kAxes> wheel14_{ { wheelcc::kCentre, 0, 0, 0 } };   // a racing wheel's 14-bit
                                                       // values as its MSBs and LSBs left them (controller)

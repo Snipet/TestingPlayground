@@ -82,8 +82,9 @@ namespace playground::measure
     };
 
     // Each check measured on `files`, the dials it does not fix at `current` (the plugin's, by name), at its snapshot
-    // or at the defaults, as its dialsFrom says: one compile, one render for the checks that share one. A program that
-    // does not compile measures none (`errors`: its messages). A check whose dials or moves name a dial the program
+    // or at the defaults, as its dialsFrom says: one compile a rate, one render for the checks that share one. A program
+    // that does not compile measures none (`errors`: its messages); one that stops as it begins at one of the rates leaves
+    // the checks at that rate not measured, saying why (`errors` empty). A check whose dials or moves name a dial the program
     // has not fails, saying so, whatever the metric gives: rendered without that dial it measures another sound.
     // `cancel`: each render asks it as it goes (Measure.h's Session::setCancel, its time limit over them all); a render
     // cancelled leaves its checks and those after it not measured, saying how far it got.

@@ -17,12 +17,17 @@
 //   CHECKS   evaluate: passing and failing checks, a check whose metric needs one note not measured, a program that
 //            does not compile measured not at all; a check that passes at the defaults fails with the plugin's level
 //            (gain) turned up and names that dial alone (not one at its default, nor one it fixes itself); the same
-//            check from its snapshot or the defaults passes, and from a snapshot it fails names the dial moved since
+//            check from its snapshot or the defaults passes, and from a snapshot it fails names the dial moved since; at
+//            two rates, a program whose init stops at one of them has the checks there not measured, naming the access
+//            that stopped it, and the other's measured, whichever comes first
 //   TUNE     tune_dials finds a level for an RMS, a release for a release time (an instrument), a gain for a gain and
 //            a drive for a THD+N (an effect), each goal met within its budget; two dials at once; goals met already
 //            take one render; an int, a name the program has not and an empty request are refused; progress can stop
 //            it; the same request gives the same dials; an effect's window after its test signals leaves a goal on them
-//            out of the search, and with no other goal does not search, saying why
+//            out of the search, and with no other goal does not search, saying why (an instrument's two notes the same for
+//            a goal that takes one); a goal flat but over the top fifth of a dial (a click there gone) is found within the
+//            budget, and one out of reach spends it, saying so; from a silent start (the level dial at 0) a goal its
+//            silence leaves unmeasured is searched for
 //   SWEEP    tune_dials' sweep: the level dial over three values, a row each in their order, its metric 10 dB apart,
 //            one render each, nothing set, the same twice; a judged goal marks each cell and names the values that meet
 //            every goal, or the nearest; an int's A/B (the synth's saw brighter than its sine); an unknown dial (every
@@ -32,7 +37,8 @@
 //            loudest row and the spectrum's loudest column, within a row; the close-up four of its cycles; the waveform
 //            and the level as rendered; an effect's sweep rises through the rows; the note-off where it was; analyse()
 //            of a render's samples gives the view's own; the tone at 96 and 192 kHz as at 48 (the spectrum's top within
-//            0.1 dB, its loudest column and the spectrogram's loudest row the same)
+//            0.1 dB, its loudest column and the spectrogram's loudest row the same); with its right channel inverted the
+//            same spectrogram and spectrum; silence -120 dB everywhere
 //   SCENARIO a scenario's render (Measure.h): an instrument's phrase (a retrigger, fast notes, a 17th note that
 //            steals, legato) with the wheels, the pedal and a stop, an effect's host edits: the same bits in blocks of 64
 //            and 333, and again; with a dial moving (a float glide, an int step), the same bits again at each block size,
@@ -42,11 +48,12 @@
 //            in its words; a RenderHooks that cuts every call to 16 samples sees every sample once, on its host
 //            blocks, and leaves the bits as they were; one that stops leaves the rest silent; a move after the held
 //            part is rendered (and an effect's report says it came after the test signals; the CPU line that the
-//            scenario's dials moved)
+//            scenario's dials moved); a glide over a recording's dials starts from where the recording has the dial then
 //   COMPARE  compare (Compare.h): a program against itself gives identical bits, and a recording of it against it
 //            too; a gain dial shows as that gain (no delay, nothing left; every octave band and the level metric
 //            moved; the bands the same at 192 kHz), a delay dial as that lag (the gain 1), also of a note still sounding past the correlation's 2^17
-//            samples; the detail's 32 parts; a recording shorter than the render identical (rendered as long)
+//            samples, one that starts after them (3 s of silence first), and of a sound whose channels are opposite; the
+//            detail's 32 parts; a recording shorter than the render identical (rendered as long)
 //   RATES    compare at two rates (B at 96 kHz): a program that computes from its rate (the synth's sine through its
 //            low-pass, its envelope in seconds; the effect at its defaults) the same: no null test, every octave band
 //            within 0.2 dB (the synth's to 2 kHz), every metric within its tolerance but those the rate moves by
@@ -71,6 +78,7 @@
 #include "Probe.h"
 
 #include "dsp/Compare.h"
+#include "dsp/Controls.h"
 #include "dsp/Goals.h"
 #include "dsp/Measure.h"
 #include "dsp/SoundView.h"
@@ -79,12 +87,16 @@
 #include "Product.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <map>
+#include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace pg = playground;
@@ -264,6 +276,136 @@ namespace
             right[i] = g * ringR[r];
             w = w + 1;
             if (w >= 512) w = 0;
+        }
+    }
+};
+)";
+
+    // A program whose init writes the last of `rate` samples into an array of 48,000: it plays at 48 kHz, not at 192.
+    const char* kSizedVoice = R"(module Voice
+{
+    float line[48000];
+    bool held;
+    void init(float r) { const int n = (int)r; line[n - 1] = 1; }
+    void start(float note, float v) { held = true; }
+    void stop() { held = false; }
+    bool process(float* restrict left, float* restrict right, int n)
+    {
+        for (int i = 0; i < n; ++i) { left[i] += 0.1f * line[47999]; right[i] += 0.1f * line[47999]; }
+        return held;
+    }
+};
+)";
+
+    const char* kSizedEffect = R"(module Effect
+{
+    float line[48000];
+    void init(float r) { const int n = (int)r; line[n - 1] = 1; }
+    void process(float* restrict left, float* restrict right, int n)
+    {
+        for (int i = 0; i < n; ++i) { left[i] *= line[47999]; right[i] *= line[47999]; }
+    }
+};
+)";
+
+    // tune_dials' hard starts. `clear` over 0.8: the sound steps no more (a step to 0.4 at 0.5 s below it), the same
+    // everywhere under it; `level` (0 at its default: silence) a gain; a tremolo of 3 Hz as deep as `depth`.
+    const char* kHardVoice = R"(module Voice
+{
+    param float clear [[fminus::range(0, 1)]] [[fminus::default(0.1)]];
+    param float level [[fminus::range(0, 1)]] [[fminus::default(0)]];
+    param float depth [[fminus::range(0, 1)]] [[fminus::default(0.2)]];
+    float rate, ph, step, t;
+    bool held;
+    void init(float r) { rate = r; }
+    void start(float note, float v) { step = 440 * expf(0.0577622650f * (note - 69)) / rate; held = true; ph = 0; t = 0; }
+    void stop() { held = false; }
+    bool process(float* restrict left, float* restrict right, int n)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            const float jump = clear[0] < 0.8f && t >= 0.5f && t < 0.502f ? 0.4f : 0.0f;
+            const float x = level[0] * 0.2f * (1 + depth[0] * sinf(18.8495559f * t)) * sinf(6.28318531f * ph) + jump;
+            ph += step;
+            if (ph >= 1) ph -= 1;
+            t += 1 / rate;
+            left[i] += x;
+            right[i] += x;
+        }
+        return held;
+    }
+};
+)";
+
+    const char* kHardEffect = R"(module Effect
+{
+    param float clear [[fminus::range(0, 1)]] [[fminus::default(0.1)]];
+    param float level [[fminus::range(0, 1)]] [[fminus::default(0)]];
+    param float depth [[fminus::range(0, 1)]] [[fminus::default(0.2)]];
+    float rate, t;
+    void init(float r) { rate = r; }
+    void process(float* restrict left, float* restrict right, int n)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            const float g = level[0] * (1 - depth[0] * (0.5f + 0.5f * sinf(18.8495559f * t)));
+            const float add = clear[0] < 0.8f ? 8.0f : 0.0f;
+            t += 1 / rate;
+            left[i] = g * left[i] + add;
+            right[i] = g * right[i] + add;
+        }
+    }
+};
+)";
+
+    // A sine that both channels play, the right one times -1 (`opposite`) or not, `delay` samples late, `level` 0 silent;
+    // and the effect that does the same to its input.
+    const char* kSidesVoice = R"(module Voice
+{
+    param float level [[fminus::range(0, 1)]] [[fminus::default(1)]];
+    param bool opposite [[fminus::default(0)]];
+    param int delay [[fminus::range(0, 256)]] [[fminus::default(0)]];
+    float rate, ph, step, env;
+    float ring[512];
+    int w;
+    bool held;
+    void init(float r) { rate = r; }
+    void start(float note, float v) { step = 440 * expf(0.0577622650f * (note - 69)) / rate; held = true; env = 0; ph = 0; }
+    void stop() { held = false; }
+    bool process(float* restrict left, float* restrict right, int n)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            if (held) env = fminf(1, env + 0.001f); else env *= 0.999f;
+            ring[w] = 0.2f * level[0] * env * sinf(6.28318531f * ph);
+            ph += step;
+            if (ph >= 1) ph -= 1;
+            const float x = ring[(w - delay[0] + 512) % 512];
+            w = (w + 1) % 512;
+            left[i] += x;
+            right[i] += opposite[0] ? -x : x;
+        }
+        return held || env > 0.00001f;
+    }
+};
+)";
+
+    const char* kSidesEffect = R"(module Effect
+{
+    param float level [[fminus::range(0, 1)]] [[fminus::default(1)]];
+    param bool opposite [[fminus::default(0)]];
+    param int delay [[fminus::range(0, 256)]] [[fminus::default(0)]];
+    float ring[512];
+    int w;
+    void process(float* restrict left, float* restrict right, int n)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            ring[w] = level[0] * left[i];
+            const float x = ring[(w - delay[0] + 512) % 512];
+            w = (w + 1) % 512;
+            left[i] = x;
+            right[i] = opposite[0] ? -x : x;
         }
     }
 };
@@ -625,6 +767,25 @@ PROBE(dsp, tune)
         const std::vector<ms::CheckResult> since = ms::evaluate(files(), { shot }, { { dial, fine } });
         P.eq("checks.snapshot_names_moved_since", since.size() == 1 && !since[0].pass && since[0].away.size() == 1
                                                       && since[0].away[0].now == fine && since[0].away[0].reference == up ? 1 : 0, 1);
+
+        // At two rates, a program that plays at one of them only: the checks at the other not measured, for the access
+        // that stopped its init there, those at this one measured, whichever is asked first; no word of a compile.
+        ms::Check slow{ "At 48 kHz", atMost("alerts", 0.5), base, ms::DialsFrom::current, {} };
+        ms::Check fast = slow;
+        fast.request.rate = 192000.0;
+        for (const bool fastFirst : { false, true })
+        {
+            std::string why;
+            const std::vector<ms::CheckResult> rates =
+                ms::evaluate(pg::singleFile(kInstrument ? kSizedVoice : kSizedEffect),
+                             fastFirst ? std::vector<ms::Check>{ fast, slow } : std::vector<ms::Check>{ slow, fast }, {}, &why);
+            const ms::CheckResult &at48 = rates[fastFirst ? 1 : 0], &at192 = rates[fastFirst ? 0 : 1];
+            std::printf("checks at two rates: %s; %s\n", at48.text.c_str(), at192.text.c_str());
+            P.eq(std::string("checks.rate_that_stops") + (fastFirst ? "_first" : ""),
+                 at48.measured && at48.pass && !at192.measured && why.empty()
+                         && at192.text.rfind("not measured: at 192000 Hz the program does not play: ", 0) == 0
+                         && at192.text.find("191999") != std::string::npos && at192.text.find("line") != std::string::npos ? 1 : 0, 1);
+        }
     }
 
     // ---- TUNE ----------------------------------------------------------------------------------------------------------
@@ -729,6 +890,56 @@ PROBE(dsp, tune)
         stop.progress = [](int done, int) { return done < 5; };
         const ms::TuneResult s = ms::tune(files(), stop);
         P.eq("tune.progress_stops", s.stopped && s.renders == 5 ? 1 : 0, 1);
+
+        // A score flat but over the top fifth of a dial's range (a step there gone, an effect's offset): the search goes on
+        // past the points that say nothing until one tells, and one it cannot reach spends the budget, saying so.
+        const pg::Sources hard = pg::singleFile(kInstrument ? kHardVoice : kHardEffect);
+        ms::TuneRequest flat;
+        flat.render = base;
+        flat.render.tailSeconds = 0.1f;
+        flat.dials = { "clear" };
+        flat.goals = { atMost(kInstrument ? "click" : "alerts", 0.0) };
+        const ms::TuneResult f = ms::tune(hard, flat);
+        report("a flat score", f);
+        P.eq("tune.flat_met", f.bestMet.size() == 1 && f.bestMet[0] && f.renders <= flat.budget ? 1 : 0, 1);
+        P.ge("tune.flat_dial", f.best.count("clear") != 0 ? static_cast<double>(f.best.at("clear")) : 0.0, 0.8);
+        flat.goals = { atLeast(kInstrument ? "click" : "alerts", 9.0) };
+        flat.budget = 40;
+        const ms::TuneResult spent = ms::tune(hard, flat);
+        report("out of reach", spent);
+        P.eq("tune.out_of_reach_spends_budget", spent.renders == 40 && spent.text.find("Not every goal was met within 40 renders") != std::string::npos
+                                                    ? 1 : 0, 1);
+        // The level at 0: the first render is silent, so its wobble is not measured, which the level changes: searched for,
+        // beside a goal it measures too, and with none.
+        ms::TuneRequest quietStart;
+        quietStart.render = base;
+        quietStart.render.tailSeconds = 0.1f;
+        quietStart.render.dials = { { "clear", 1.0f }, { "depth", 0.9f } };
+        quietStart.dials = { "level" };
+        quietStart.goals = { atLeast("level_wobble_db", 0.5) };
+        const ms::TuneResult q1 = ms::tune(hard, quietStart);
+        report("from silence", q1);
+        P.eq("tune.silent_start_searched", q1.error.empty() && q1.renders > 1 && q1.bestMet.size() == 1 && q1.bestMet[0]
+                                               && q1.text.find("1 of 1 goals met (0 as the dials were)") != std::string::npos
+                                               && q1.text.find("; it was not measured.") != std::string::npos ? 1 : 0, 1);
+        quietStart.goals.push_back(atMost(kInstrument ? "rms_db" : "sine_gain_db", 100.0));
+        const ms::TuneResult q2 = ms::tune(hard, quietStart);
+        P.eq("tune.silent_start_beside_another", q2.error.empty() && q2.bestMet.size() == 2 && q2.bestMet[0] && q2.bestMet[1]
+                                                     && q2.text.find("left out") == std::string::npos ? 1 : 0, 1);
+        if constexpr (kInstrument)
+        {
+            quietStart.goals = { target("pitch_cents", 0.0) };
+            const ms::TuneResult q3 = ms::tune(hard, quietStart);
+            P.eq("tune.silent_pitch_searched", q3.error.empty() && q3.bestMet.size() == 1 && q3.bestMet[0] ? 1 : 0, 1);
+            // Two notes: what takes one is no dial's, so there is nothing to search for.
+            ms::TuneRequest two = q;
+            two.render.notes = { 48, 55 };
+            two.goals = { atMost("inharmonic_db", -6.0), atMost("chord_peak_db", 0.0) };
+            const ms::TuneResult c = ms::tune(files(), two);
+            report("two notes", c);
+            P.eq("tune.one_note_stops", c.renders == 1 && c.error.rfind("Nothing to tune for: inharmonic_db is not measured in this render: "
+                                                                        "it takes one note", 0) == 0 ? 1 : 0, 1);
+        }
     }
 
     // ---- SWEEP ---------------------------------------------------------------------------------------------------------
@@ -938,6 +1149,28 @@ PROBE(dsp, tune)
             P.eq(at48 + "spectrum_column", static_cast<int64_t>(col), static_cast<int64_t>(loudCol));
             P.eq(at48 + "spectrogram_row", row, loudRow);
         }
+        // Both channels' power: a tone whose right channel is the left inverted shows as one alike in both; and silence
+        // is the floor everywhere, not the scale's top.
+        const auto sides = [&](std::map<std::string, float> dials) {
+            ms::ViewRequest s = vr;
+            s.render.dials = std::move(dials);
+            return ms::view(pg::singleFile(kInstrument ? kSidesVoice : kSidesEffect), s);
+        };
+        const ms::View alike = sides({}), opposite = sides({ { "opposite", 1.0f } }), silent = sides({ { "level", 0.0f } });
+        double apart = opposite.cells.size() == alike.cells.size() && opposite.spectrum.size() == alike.spectrum.size() ? 0.0 : 1e9;
+        for (std::size_t k = 0; k < std::min(alike.cells.size(), opposite.cells.size()); ++k)
+            apart = std::max(apart, static_cast<double>(std::fabs(alike.cells[k] - opposite.cells[k])));
+        for (std::size_t k = 0; k < std::min(alike.spectrum.size(), opposite.spectrum.size()); ++k)
+            apart = std::max(apart, static_cast<double>(std::fabs(alike.spectrum[k] - opposite.spectrum[k])));
+        std::printf("view: channels opposite against alike, %.4f dB apart at most; the spectrum's top %.2f and %.2f dB\n", apart,
+                    static_cast<double>(opposite.spectrumTop), static_cast<double>(alike.spectrumTop));
+        P.eq("view.opposite_is_stereo", opposite.stereo && !alike.stereo ? 1 : 0, 1);
+        P.le("view.opposite_as_alike_db", apart, 0.1);
+        P.near("view.opposite_top_db", static_cast<double>(opposite.spectrumTop), static_cast<double>(alike.spectrumTop), 0.01);
+        const auto atFloor = [](const std::vector<float>& db) {
+            return !db.empty() && std::all_of(db.begin(), db.end(), [](float x) { return x == -120.0f; });
+        };
+        P.eq("view.silence_at_the_floor", atFloor(silent.cells) && atFloor(silent.spectrum) ? 1 : 0, 1);
     }
 
     // ---- SCENARIO ------------------------------------------------------------------------------------------------------
@@ -992,6 +1225,30 @@ PROBE(dsp, tune)
         P.eq("scenario.length", static_cast<int64_t>(played.lengthOf(sc)), kInstrument ? (67200 + 24000) : (48000 + 24000));
         P.eq("scenario.held_until", static_cast<int64_t>(r64.heldUntil), kInstrument ? 67200 : 48000);
         P.eq("scenario.same_render", sc.sameRender(sc) && !sc.sameRender(ms::Request{}) && !sc.sameRender(moving) ? 1 : 0, 1);
+        {
+            // A recording that moves a dial at 1 s, and a glide of it from 2 s: from the recorded value, not the first.
+            const pg::Controls& dials = played.controls();
+            const std::string moved = kInstrument ? "cutoff" : "gain";
+            std::size_t slot = 0;
+            while (slot + 1 < dials.size() && dials[slot].name != moved)
+                ++slot;
+            ms::Request over;
+            std::array<float, pg::kMaxControls> frame{};
+            for (std::size_t k = 0; k < dials.size(); ++k)
+                frame[k] = dials[k].used ? pg::normOf(dials[k], dials[k].def) : 0.0f;
+            frame[slot] = 0.0f;
+            over.frames.push_back({ 0, frame });
+            frame[slot] = 0.8f;
+            over.frames.push_back({ 48000, frame });
+            over.transport = { { 0, {} }, { 144000, {} } };
+            over.automate = { { moved, 0.5, pg::plainOf(dials[slot], 0.3f), 0.0 }, { moved, 2.0, pg::plainOf(dials[slot], 0.6f), 1.0 } };
+            const ms::Timeline both = played.timeline(over);
+            over.automate.erase(over.automate.begin());
+            const ms::Timeline glide = played.timeline(over);
+            P.near("scenario.glide_from_the_recording", glide.moves.size() == 1 ? pg::normOf(dials[slot], glide.moves[0].from) : -1.0f, 0.8, 1e-4);
+            // A move before it has taken the dial from the recording by then.
+            P.near("scenario.glide_from_a_move", both.moves.size() == 2 ? pg::normOf(dials[slot], both.moves[1].from) : -1.0f, 0.3, 1e-4);
+        }
         P.eq("scenario.text", ms::scenarioText(sc).find(kInstrument ? "a phrase of 24 notes" : "the host stops at") != std::string::npos
                                       ? 1 : 0, 1);
         Sixteen hooks;
@@ -1138,6 +1395,37 @@ PROBE(dsp, tune)
         for (const std::string& line : longLag.lines)
             std::printf("long delay: %s\n", line.c_str());
         P.eq("compare.long_lag", static_cast<int64_t>(longLag.lag), 100);
+        // A sound that starts after 3 s of silence (more than the 2^17 samples) and one whose channels are opposite: the lag
+        // of each, and nothing left after it.
+        const pg::Sources wide = pg::singleFile(kInstrument ? kSidesVoice : kSidesEffect);
+        const auto delayed = [&](const char* what, const ms::Request& q) {
+            ms::CompareSide x{ wide, q, nullptr, nullptr, {} }, y = x;
+            y.request.dials["delay"] = 48.0f;
+            const ms::Comparison d = ms::compare(x, y, quick);
+            for (const std::string& line : d.lines)
+                std::printf("%s: %s\n", what, line.c_str());
+            P.eq(std::string("compare.") + what + "_lag", static_cast<int64_t>(d.lag), 48);
+            P.le(std::string("compare.") + what + "_nothing_left", d.residualDb, -60.0);
+        };
+        ms::Request late = r;
+        if constexpr (kInstrument)
+            late.phrase = { { 57, 3.0, 0.4, 0.8f }, { 64, 3.5, 0.3, 0.8f } };
+        else
+        {
+            auto in = std::make_shared<ms::Input>();
+            in->l.assign(4 * 48000, 0.0f);
+            uint32_t seed = 777;
+            for (std::size_t i = 3 * 48000; i < in->l.size() - 4800; ++i)
+            {
+                seed = seed * 1664525u + 1013904223u;
+                in->l[i] = 0.25f * (static_cast<float>(seed >> 8) / 8388608.0f - 1.0f);
+            }
+            late.input = std::move(in);
+        }
+        delayed("late", late);
+        ms::Request opposite = r;
+        opposite.dials["opposite"] = 1.0f;
+        delayed("opposite", opposite);
     }
 
     // ---- RATES: compare at two rates (B at 96 kHz): the levels, the bands and the metrics, not the samples -------------

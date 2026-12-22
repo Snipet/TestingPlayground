@@ -327,9 +327,10 @@ namespace playground::measure
         Point best;
         Metrics bestValues;
         bool allMet = false;
-        // A goal whose metric the render leaves unmeasured, and why (Result::unmeasured: its window, which no dial
-        // changes): left out of the score and of "every goal met", and named in the outcome.
-        std::map<std::string, std::string> unmeasured;
+        // A goal whose metric the render leaves unmeasured for what no dial changes, and why (Result::unmeasured: its
+        // window, its notes): left out of the score and of the goals met, and named in the outcome. One left unmeasured
+        // by a silence (Result::silent) stays in the search, scored as badly as one can; the best render's reasons.
+        std::map<std::string, std::string> unmeasured, bestUnmeasured;
         const auto plainAt = [&](const std::vector<double>& x, std::size_t i) {
             return plainOf(controls[static_cast<std::size_t>(slots[i])], static_cast<float>(x[i]));
         };
@@ -357,7 +358,11 @@ namespace playground::measure
                 return Point{ x, std::numeric_limits<double>::infinity() };
             }
             if (out.renders == 0)
+            {
                 unmeasured = m.unmeasured;
+                for (const std::string& metric : m.silent)
+                    unmeasured.erase(metric);
+            }
             double score = 0.0;
             bool every = true;
             for (const Goal& g : request.goals)
@@ -375,6 +380,7 @@ namespace playground::measure
             {
                 best = { x, score };
                 bestValues = m.values;
+                bestUnmeasured = m.unmeasured;
             }
             allMet = allMet || every;
             if (request.progress && !request.progress(out.renders, budget))
@@ -410,13 +416,19 @@ namespace playground::measure
             return out;
         }
 
-        // A few points spread over the ranges, then Nelder-Mead from the best (and again from the best when it settles).
+        // A few points spread over the ranges, then Nelder-Mead from the best; when it settles, the sequence's next few
+        // points and again from the best, until goOn() says stop. Each round renders points no round has, so a score flat
+        // about the best (a click, a release that never ends: the same everywhere but where it goes) ends no search.
         const int spread = std::min(static_cast<int>(2 * n + 2), budget / 5);
-        for (int k = 1; k <= spread && goOn(); ++k)
-            evaluate(halton(k, n));
+        int point = 1;                                   // the sequence's next
+        for (; point <= spread && goOn(); ++point)
+            evaluate(halton(point, n));
         double step = 0.2;
-        for (int restart = 0; restart < 6 && goOn(); ++restart)
+        for (int restart = 0; goOn(); ++restart)
         {
+            if (restart > 0)
+                for (std::size_t k = 0; k <= n && goOn(); ++k)
+                    evaluate(halton(point++, n));
             std::vector<Point> simplex{ best };
             for (std::size_t i = 0; i < n && goOn(); ++i)
             {
@@ -484,16 +496,21 @@ namespace playground::measure
         }
         out.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 
-        // The outcome in words.
+        // The outcome in words: the goals met of those searched for (one left out, `unmeasured`, is never met).
         const int metCount = static_cast<int>(std::count(out.bestMet.begin(), out.bestMet.end(), true));
         const int metBefore = static_cast<int>(std::count(out.startMet.begin(), out.startMet.end(), true));
+        const int searched = static_cast<int>(std::count_if(request.goals.begin(), request.goals.end(), [&](const Goal& g) {
+            return unmeasured.count(g.metric) == 0;
+        }));
+        const int left = static_cast<int>(request.goals.size()) - searched;
         std::string t = "Tuned " + std::to_string(n) + " dial" + (n == 1 ? "" : "s") + " in " + std::to_string(out.renders)
                       + " render" + (out.renders == 1 ? "" : "s") + " (" + seconds2(out.seconds)
                       + (out.timedOut ? ", stopped at the time limit: the best so far" : out.stopped ? ", stopped by the user" : "") + "): " + std::to_string(metCount) + " of "
-                      + std::to_string(request.goals.size()) + " goals met (" + std::to_string(metBefore)
-                      + " as the dials were).\n";
-        if (metBefore == static_cast<int>(request.goals.size()) && out.renders == 1)
-            t = "Every goal is met already, as the dials are (1 render): nothing to tune.\n";
+                      + std::to_string(searched) + " goals met (" + std::to_string(metBefore) + " as the dials were"
+                      + (left > 0 ? "; " + std::to_string(left) + " left out, below" : std::string()) + ").\n";
+        if (metBefore == searched && out.renders == 1)
+            t = std::string("Every goal ") + (left > 0 ? "measured " : "")
+              + "is met already, as the dials are (1 render): nothing to tune.\n";
         t += "Dials:";
         for (std::size_t i = 0; i < n; ++i)
         {
@@ -515,15 +532,17 @@ namespace playground::measure
                 const auto it = m.find(g.metric);
                 return it == m.end() ? std::string("not measured") : valueText(g.metric, it->second);
             };
-            t += "- " + g.metric + " " + value(out.bestValues) + " (" + goalText(g) + "): "
-               + (out.bestMet[j] ? "met" : "NOT met") + "; it was " + value(out.startValues) + ".\n";
+            const auto why = bestUnmeasured.find(g.metric);   // silent at the best too
+            t += "- " + g.metric + " " + value(out.bestValues) + (why != bestUnmeasured.end() ? ", " + why->second : std::string())
+               + " (" + goalText(g) + "): " + (out.bestMet[j] ? "met" : "NOT met") + "; it was " + value(out.startValues) + ".\n";
         }
         int unmet = 0;                                   // the measured goals not met
         for (std::size_t j = 0; j < request.goals.size(); ++j)
             unmet += !out.bestMet[j] && unmeasured.count(request.goals[j].metric) == 0 ? 1 : 0;
         if (unmet > 0)
-            t += "Not every goal was met within " + std::to_string(budget)
-               + " renders: the dials may not reach it (a goal the program cannot give, or one at odds with another), or "
+            t += "Not every goal was met within " + std::to_string(out.renders)
+               + " render" + (out.renders == 1 ? "" : "s")
+               + ": the dials may not reach it (a goal the program cannot give, or one at odds with another), or "
                  "another dial matters. Measure the best, change the program, or tune again with other dials or goals.\n";
         if (!out.cut.empty())
             t += "Its last render was cut short, and left out: " + out.cut + "\n";

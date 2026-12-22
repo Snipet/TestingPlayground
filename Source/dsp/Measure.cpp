@@ -121,7 +121,8 @@ namespace playground::measure
                     lr += static_cast<double>(s.l[i]) * s.r[i];
                 }
             corr = ll > 0.0 && rr > 0.0 ? lr / std::sqrt(ll * rr) : (ll == rr ? 1.0 : 0.0);
-            balanceDb = ll > 0.0 && rr > 0.0 ? 10.0 * std::log10(ll / rr) : 0.0;
+            // At most 120 dB either way, which one channel silent reads (valueText's "none" is under -199).
+            balanceDb = ll == rr ? 0.0 : std::clamp(10.0 * std::log10(std::max(ll, 1e-300) / std::max(rr, 1e-300)), -120.0, 120.0);
         }
 
         // The click locator's line: the largest steps, each with its time, its nearest moment and whether it is a click.
@@ -172,14 +173,6 @@ namespace playground::measure
             if (last < 0)
                 return 0;
             return last + static_cast<long>(w) <= static_cast<long>(s.size() - from) ? last : -1;
-        }
-
-        std::vector<float> mono(const Stereo& s, std::size_t from, std::size_t to)
-        {
-            std::vector<float> m;
-            for (std::size_t i = from; i < to && i < s.size(); ++i)
-                m.push_back(0.5f * (s.l[i] + s.r[i]));
-            return m;
         }
 
         void fftInPlace(std::vector<std::complex<double>>& a)
@@ -489,7 +482,7 @@ namespace playground::measure
             std::size_t cpuSamples = 0;                      // render timeFrom to timeUntil), and their samples
             uint32_t alerts = 0;
             uint32_t plainAlerts = 0;                        // those by Timeline::plain (when it is set)
-            long endedAt = -1;                               // the sample after which no voice was left (-1: never)
+            long endedAt = -1;                               // the sample from which no voice was left (-1: never)
             std::vector<int> voicesAt;                       // per timeline event: the voices sounding as a note-on's
                                                              // call started (-1 for the others)
             int mostVoices = 0;                              // an instrument's: the most voices sounding after a call
@@ -524,14 +517,14 @@ namespace playground::measure
         constexpr const char* kInstrumentTerms =
             "Held: from 50 ms after each note-on (half the note if shorter) to its note-off, a phrase's notes together; a "
             "window {from, to} (seconds of the render) replaces it, except in attack_s and release_s. The spectrum: the "
-            "held part's power, Welch's average of 0.1 s Hann frames overlapped by half (a shorter part: one frame), the same "
-            "at every rate. The band: 20 Hz to 20 kHz. After each unit, the tolerance a target takes unless its goal gives "
-            "one.\n";
+            "held part's power (both channels'), Welch's average of 0.1 s Hann frames overlapped by half (a shorter part: one "
+            "frame), the same at every rate. The band: 20 Hz to 20 kHz. After each unit, the tolerance a target takes unless "
+            "its goal gives one.\n";
         constexpr const char* kEffectTerms =
             "Held: a test signal from 50 ms after it starts to its end (hold_seconds); a window {from, to} (seconds of each "
-            "signal's render) replaces it, cut at hold_seconds. The spectrum: the held part's power, Welch's average of "
-            "0.1 s Hann frames overlapped by half, the same at every rate. The band: 20 Hz to 20 kHz. After each unit, the "
-            "tolerance a target takes unless its goal gives one.\n";
+            "signal's render) replaces it, cut at hold_seconds. The spectrum: the held part's power (both channels'), Welch's "
+            "average of 0.1 s Hann frames overlapped by half, the same at every rate. The band: 20 Hz to 20 kHz. After each "
+            "unit, the tolerance a target takes unless its goal gives one.\n";
 
         constexpr MetricInfo kInstrumentMetrics[] = {
             { "peak_db", "dBFS", "the largest sample from the first note-on to the last note-off, or the window's", 1.0,
@@ -541,7 +534,7 @@ namespace playground::measure
             { "rms_a_db", "dBFS", "while held, rms_db A-weighted in the band", 1.0, false, 0.0 },
             { "dc", "", "the mean sample while held", 0.002, false, 0.0 },
             { "correlation", "", "left against right while held: 1 mono, 0 unrelated, -1 out of phase", 0.05, false, 0.0 },
-            { "balance_db", "dB", "left's energy over right's while held", 0.5, false, 0.0 },
+            { "balance_db", "dB", "left's energy over right's while held (+-120: one side silent)", 0.5, false, 0.0 },
             { "centroid_hz", "Hz", "the spectrum's power-weighted mean frequency in the band: how bright", 0.05, true, 1.0 },
             { "fundamental_hz", "Hz",
               "in 0.4 s Hann frames while held, over the lowest note's longest stretch of one expected pitch (the lowest "
@@ -561,11 +554,12 @@ namespace playground::measure
               3.0, false, 0.0 },
             { "wobble_db", "dB",
               "the SD of each third-octave band's share of the power over the spectrum's frames, power-weighted over bands "
-              "within 30 dB of the loudest: flanging, chorus",
+              "within 30 dB of the loudest: flanging, chorus (one in step with the frames, at a multiple of 10 Hz, can read "
+              "0)",
               0.5, false, 0.0 },
             { "level_wobble_db", "dB",
-              "while held, the SD of wobble_db's frames' levels, each about a line fit to those within 0.5 s: tremolo, not a "
-              "fade",
+              "while held, the SD of wobble_db's frames' levels, each about a line fit to those within 0.5 s: tremolo (at a "
+              "multiple of 10 Hz it can read 0 too), not a fade",
               0.5, false, 0.0 },
             { "step", "", "the largest step between two samples of a channel, the whole render (a jump's is the same at any "
                           "rate, a smooth wave's smaller at a higher one)",
@@ -617,7 +611,8 @@ namespace playground::measure
             { "dc", "", "the sine's output mean sample while held", 0.002, false, 0.0 },
             { "correlation", "", "the sine's output, left against right while held: 1 mono, 0 unrelated, -1 out of phase",
               0.05, false, 0.0 },
-            { "balance_db", "dB", "the sine's output, left's energy over right's while held", 0.5, false, 0.0 },
+            { "balance_db", "dB", "the sine's output, left's energy over right's while held (+-120: one side silent)", 0.5, false,
+              0.0 },
             { "noise_gain_db", "dB", "white noise's (-18 dBFS RMS) output RMS over its input's, while held", 0.5, false, 0.0 },
             { "centroid_in_hz", "Hz", "the noise's spectrum going in, its power-weighted mean frequency in the band (about 10 kHz)",
               0.05, true, 1.0 },
@@ -627,11 +622,12 @@ namespace playground::measure
             { "wobble_db", "dB",
               "a steady tone's output (partials every 10 Hz, flat, -18 dBFS RMS): the SD of each third-octave band's share "
               "of its power over 0.1 s frames on the tone's period while held (an effect that holds still, a delay or a "
-              "reverb, reads about 0), power-weighted over bands within 30 dB of the loudest: a flanger",
+              "reverb, reads about 0), power-weighted over bands within 30 dB of the loudest: a flanger (a motion at a "
+              "multiple of 10 Hz repeats in each frame and reads 0)",
               0.5, false, 0.0 },
             { "level_wobble_db", "dB",
-              "while held, the SD of wobble_db's frames' levels, each about a line fit to those within 0.5 s: tremolo, not a "
-              "fade",
+              "while held, the SD of wobble_db's frames' levels, each about a line fit to those within 0.5 s: tremolo (at a "
+              "multiple of 10 Hz it reads 0 too), not a fade",
               0.5, false, 0.0 },
             { "impulse_peak_db", "dBFS", "the largest output sample after an impulse of 0.5 (-6 dBFS)", 1.0, false, 0.0 },
             { "impulse_delay_ms", "ms", "when that sample comes", 0.05, true, 0.1 },
@@ -1218,10 +1214,26 @@ namespace playground::measure
         return out;
     }
 
+    namespace
+    {
+        // The strongest component in the band, which what is off the harmonics or the orders is stated under: from 20 Hz,
+        // or past 0 Hz's own main lobe (4 bins of the shortest frame) when that reaches further, so that a DC offset is
+        // none.
+        double strongestInBand(const Spectrum& s)
+        {
+            const double lo = std::max(kBandLowHz, 4.0 * s.resolutionHz), hi = std::min(kBandHighHz, 0.5 * s.rate);
+            double top = 0.0;
+            for (std::size_t k = 1; k < s.power.size(); ++k)
+                if (const double hz = static_cast<double>(k) * s.hzPerBin; hz >= lo && hz <= hi)
+                    top = std::max(top, s.power[k]);
+            return top;
+        }
+    }
+
     Peak inharmonic(const Spectrum& s, double f0, double maxHz)
     {
         Peak worst{ 0.0, -200.0 };
-        const double top = s.strongest();
+        const double top = strongestInBand(s);
         if (!(f0 > 0.0) || !(top > 1e-30) || s.power.size() < 8)
             return worst;
         const std::vector<double>& p = s.power;
@@ -1455,8 +1467,8 @@ namespace playground::measure
             o.halfDb = db(half);
         if (thirds)
             o.thirdDb = db(third);
-        // The strongest lines off them: local maxima within 60 dB of the strongest component.
-        const double strongest = s.strongest();
+        // The strongest lines off them: local maxima within 60 dB of the strongest component in the band.
+        const double strongest = strongestInBand(s);
         std::vector<std::pair<double, std::size_t>> found;
         for (std::size_t k = 2; k + 2 < p.size(); ++k)
             if (isOff[k] && p[k] >= strongest * 1e-6 && localMax(p, k))
@@ -2138,6 +2150,8 @@ namespace playground::measure
                 std::stable_sort(tl.transport.begin(), tl.transport.end(),
                                  [](const Timeline::Send& x, const Timeline::Send& y) { return x.at < y.at; });
             }
+            // The recording's dials first (tl.frames): a move over them starts from where they are then.
+            recordingParts(tl, req, controls, base, rate);
             std::vector<DialMove> moves = req.automate;
             std::stable_sort(moves.begin(), moves.end(), [](const DialMove& x, const DialMove& y) { return x.at < y.at; });
             std::array<float, kMaxControls> norm{};
@@ -2159,7 +2173,11 @@ namespace playground::measure
                 mv.a = sampleOf(std::min(m.at, req.longest), rate);
                 const bool glide = k.type == ControlType::real && m.over > 0.0;
                 mv.b = glide ? std::max(mv.a + 1, sampleOf(std::min(m.at + m.over, req.longest), rate)) : mv.a;
-                movedNorm(norm, base, controls, tl, mv.a);   // where the moves so far leave it
+                const std::array<float, kMaxControls>* played = &base;
+                for (const auto& [at, dials] : tl.frames)
+                    if (at <= mv.a)
+                        played = &dials;
+                movedNorm(norm, *played, controls, tl, mv.a);   // where the recording and the moves so far leave it
                 mv.from = plainOf(k, norm[static_cast<std::size_t>(slot)]);
                 mv.to = std::clamp(m.to, std::min(k.min, k.max), std::max(k.min, k.max));
                 if (k.type != ControlType::real)
@@ -2174,7 +2192,6 @@ namespace playground::measure
                                                                         + plainText(mv.to)),
                                      -1, false });
             }
-            recordingParts(tl, req, controls, base, rate);
         }
 
         // A control change's 7-bit value, as Engine::controller reads it.
@@ -2224,6 +2241,19 @@ namespace playground::measure
                 return (cc == 1 ? std::string("the mod wheel") : "controller " + std::to_string(cc)) + " to "
                      + fmt("%.2f", static_cast<double>(e.velocity));
             return {};
+        }
+
+        // Where the timeline's last event, move or edit is (a recording's end among them: the transport it sends there).
+        std::size_t lastChange(const Timeline& tl)
+        {
+            std::size_t end = 0;
+            for (const auto& e : tl.events)
+                end = std::max(end, e.first);
+            for (const Timeline::Move& m : tl.moves)
+                end = std::max(end, m.b);
+            for (const Timeline::Send& t : tl.transport)
+                end = std::max(end, t.at);
+            return end;
         }
 
         // An instrument's MIDI: `keys` held from the start until offAt (the wheels where the request puts them, at the
@@ -2384,6 +2414,8 @@ namespace playground::measure
                         break;
                     case EventKind::allNotesOff:
                         tl.marks.push_back({ at, "all notes off", -1, false });
+                        if (heldCount > 0)
+                            tl.heldUntil = std::max(tl.heldUntil, at);
                         held.fill(false);
                         heldCount = 0;
                         break;
@@ -2437,6 +2469,12 @@ namespace playground::measure
                         break;
                 }
             }
+            // A recording that ends with a key down (a part of a take, a stop as a note sounds) holds it to its end.
+            if (recorded && heldCount > 0)
+            {
+                tl.heldUntil = std::max(tl.heldUntil, lastChange(tl));
+                tl.keyDown = true;
+            }
         }
 
         void sortMarks(Timeline& tl)
@@ -2444,19 +2482,7 @@ namespace playground::measure
             std::stable_sort(tl.marks.begin(), tl.marks.end(), [](const Mark& x, const Mark& y) { return x.at < y.at; });
         }
 
-        // Where the timeline's last event, move or edit is (lastChange), or its held part's end if later (lastMoment).
-        std::size_t lastChange(const Timeline& tl)
-        {
-            std::size_t end = 0;
-            for (const auto& e : tl.events)
-                end = std::max(end, e.first);
-            for (const Timeline::Move& m : tl.moves)
-                end = std::max(end, m.b);
-            for (const Timeline::Send& t : tl.transport)
-                end = std::max(end, t.at);
-            return end;
-        }
-
+        // Where the timeline's last change is, or its held part's end if later.
         std::size_t lastMoment(const Timeline& tl) { return std::max(tl.heldUntil, lastChange(tl)); }
 
         // Where a request's window ends (0: none), which its render reaches at least.
@@ -2757,7 +2783,9 @@ namespace playground::measure
                 if (kInstrument)
                     r.mostVoices = std::max(r.mostVoices, engine.activeVoices());
                 if (kInstrument && r.endedAt < 0 && pos > watchFrom && engine.activeVoices() == 0)
-                    r.endedAt = static_cast<long>(pos);
+                    // Where the last voice ended in this call, or at watchFrom when it had by then; one dropped or cut
+                    // short, or none that ever sounded: the call's end.
+                    r.endedAt = static_cast<long>(std::clamp<uint64_t>(engine.voiceEndedAt() - tl.clock, watchFrom, pos));
                 if (tl.plain > 0 && pos == tl.plain)
                     r.plainAlerts = r.alerts |= engine.takeAlerts();
             }
@@ -3062,6 +3090,7 @@ namespace playground::measure
         const auto halted = [&] {
             res.values.clear();
             res.unmeasured.clear();
+            res.silent.clear();
             res.cancelled = true;
             res.stopped = impl_->stopCall;
             res.report = out.substr(0, header) + cancelWords() + " Nothing was measured.\n";
@@ -3070,7 +3099,8 @@ namespace playground::measure
 
         if constexpr (kInstrument)
         {
-            // The notes held together from the start (or the scenario's phrase): the held part ends at the last note-off.
+            // The notes held together from the start (or the scenario's phrase): the held part ends at the last note-off (or
+            // where a recording ends with a key down: Timeline::heldUntil).
             const bool phrased = !request.phrase.empty() || !request.events.empty() || request.startKey();
             std::vector<int> notes;
             if (phrased)
@@ -3128,7 +3158,8 @@ namespace playground::measure
                      + seconds(hold) + ", then released for " + seconds(tail) + ".\n";
             }
             else
-                out += "Played: from the first note-on (" + seconds(static_cast<double>(from) / rate) + ") to the last note-off ("
+                out += "Played: from the first note-on (" + seconds(static_cast<double>(from) / rate) + ") to "
+                     + (plan.keyDown ? "the recording's end, a key still down (" : "the last note-off (")
                      + seconds(static_cast<double>(heldEnd) / rate) + "), then " + seconds(tail) + " more.\n";
 
             // The held part: each note from 50 ms after its note-on to its note-off (Measure.h), the spectra all of it;
@@ -3137,7 +3168,10 @@ namespace playground::measure
             if (notesHeld.empty())
                 notesHeld.push_back({ from, heldEnd });
             const std::vector<Span> held = windowed ? std::vector<Span>{ win } : notesHeld;
-            const std::vector<float> m = mono(r.out, 0, r.out.size());
+            // The spectra of both channels' power over spans of it.
+            const auto spectrumOver = [&](const std::vector<Span>& spans, Taper taper, double frame) {
+                return stereoSpectrum(r.out.l, r.out.r, rate, spans, taper, frame);
+            };
             const double heldPeak = peak(r.out, win.first, win.second), heldRms = rmsOver(r.out, held);
             const double notesRms = windowed ? rmsOver(r.out, notesHeld) : heldRms;
             const double notesPeak = windowed ? peak(r.out, from, heldEnd) : heldPeak;
@@ -3247,7 +3281,7 @@ namespace playground::measure
             bool follows = true;                             // the pitch follows the note (below): no line says otherwise
             if (need({ "centroid_hz", "fundamental_hz", "pitch_cents" }))
             {
-                const Spectrum sp = spectrum(m, rate, held);
+                const Spectrum sp = spectrumOver(held, Taper::hann, kSpectrumSeconds);
                 const double centroid = sp.centroid();
                 v["centroid_hz"] = centroid;
                 out += std::string(windowed ? "Spectrum in the window" : "Spectrum while held") + ": centroid "
@@ -3276,7 +3310,7 @@ namespace playground::measure
                     const double f = s.hz();
                     const double lo = f * std::exp2(-kPitchCents / 1200.0);
                     const double hi = std::min(f * std::exp2(kPitchCents / 1200.0), s.next >= 0 ? std::sqrt(f * nextHz(s)) : kInf);
-                    const Pitch p = pitchOf(spectrum(m, rate, { s.span }, Taper::hann, kPitchSeconds), f, lo, hi);
+                    const Pitch p = pitchOf(spectrumOver({ s.span }, Taper::hann, kPitchSeconds), f, lo, hi);
                     reads.push_back({ &s, p, p.hz > 0.0 ? 1200.0 * std::log2(p.hz / f) : 0.0 });
                 }
                 double sum = 0.0, weight = 0.0;
@@ -3306,6 +3340,11 @@ namespace playground::measure
                     v["pitch_cents"] = farRead->cents;
                 else if (reads.empty())
                     res.unmeasured["pitch_cents"] = "no stretch could be read (" + tooShortWhy(*ref) + ")";
+                else
+                {
+                    res.unmeasured["pitch_cents"] = "the output is silent in every stretch read";
+                    res.silent.insert("pitch_cents");
+                }
                 // Whether the pitch follows the note, for the report's words alone (the metrics keep their meaning, and a
                 // check or a tune, which asks for some, renders nothing more), whenever the part sounds, a stretch read or
                 // none (a drum's hit too short for the pitch's frames is still no pitch to chase): the lowest note and the
@@ -3328,7 +3367,7 @@ namespace playground::measure
                         const std::size_t n = static_cast<std::size_t>(0.6 * rate);
                         const Rendered o = impl_->render(dials, nullptr, impl_->plan(dials, plainReq, n, &keys, n), n);
                         const std::vector<Span> span{ { std::min(n / 2, static_cast<std::size_t>(kSettleSeconds * rate)), n } };
-                        return pitchOf(spectrum(mono(o.out, 0, o.out.size()), rate, span, Taper::hann, kPitchSeconds), hz,
+                        return pitchOf(stereoSpectrum(o.out.l, o.out.r, rate, span, Taper::hann, kPitchSeconds), hz,
                                        hz * std::exp2(-kPitchCents / 1200.0), hz * std::exp2(kPitchCents / 1200.0))
                             .hz;
                     };
@@ -3413,6 +3452,8 @@ namespace playground::measure
                                                 "one over 0.15 s, so a note held over 0.2 s)");
                     res.unmeasured["wobble_db"] = why;
                     res.unmeasured["level_wobble_db"] = why;
+                    if (wb.frames + wb.silent >= 3)
+                        res.silent.insert({ "wobble_db", "level_wobble_db" });
                     out += "Wobble: not measured, " + why + ".\n";
                 }
                 else
@@ -3423,7 +3464,10 @@ namespace playground::measure
                                       wb, "power-weighted over the bands within 30 dB of the loudest");
                     const LevelWobble lw = levelWobble(r.out.l, r.out.r, rate, held);
                     if (lw.frames < 3)
+                    {
                         res.unmeasured["level_wobble_db"] = levelSilentWhy(lw);
+                        res.silent.insert("level_wobble_db");
+                    }
                     else
                     {
                         v["level_wobble_db"] = lw.db;
@@ -3493,16 +3537,26 @@ namespace playground::measure
 
             // The release under the notes' held level, whatever the window.
             const long fall = fallTime(whole, heldEnd, toDb(notesRms), 60.0, rate);
-            v["release_s"] = notesRms >= 1e-5 && fall >= 0 ? static_cast<double>(fall) / rate : notesRms < 1e-5 ? 0.0 : kInf;
-            v["voice_end_s"] = endedAt >= 0 ? static_cast<double>(endedAt - static_cast<long>(heldEnd)) / rate : kInf;
+            if (plan.keyDown)                                // no note-off to count them from
+                for (const char* name : { "release_s", "voice_end_s" })
+                    res.unmeasured[name] = "a key is still down where the recording ends";
+            else
+            {
+                v["release_s"] = notesRms >= 1e-5 && fall >= 0 ? static_cast<double>(fall) / rate : notesRms < 1e-5 ? 0.0 : kInf;
+                v["voice_end_s"] = endedAt >= 0 ? static_cast<double>(endedAt - static_cast<long>(heldEnd)) / rate : kInf;
+            }
             out += "Release: ";
-            if (notesRms < 1e-5)
+            if (plan.keyDown)
+                out += "not measured, a key is still down where the recording ends.";
+            else if (notesRms < 1e-5)
                 out += "nothing to release.";
             else if (fall < 0)
                 out += "still within 60 dB of the held level " + seconds(tail) + " after the note-off.";
             else
                 out += "falls 60 dB below the held level " + seconds(static_cast<double>(fall) / rate) + " after the note-off.";
-            if (endedAt >= 0)
+            if (plan.keyDown)
+                out += "\n";
+            else if (endedAt >= 0)
                 out += " The last voice ended " + seconds(static_cast<double>(endedAt - static_cast<long>(heldEnd)) / rate)
                      + " after it (process returned false).\n";
             else
@@ -3526,7 +3580,7 @@ namespace playground::measure
                         const double frame = std::min(static_cast<double>(samplesOf(s)) / rate, kPuritySeconds);
                         if (12.0 / frame >= s.hz())
                             continue;
-                        const Peak p = inharmonic(spectrum(m, rate, { s.span }, Taper::blackmanHarris, kPuritySeconds), s.hz(), kBandHighHz);
+                        const Peak p = inharmonic(spectrumOver({ s.span }, Taper::blackmanHarris, kPuritySeconds), s.hz(), kBandHighHz);
                         if (p.db > odd.db)
                             odd = p;
                     }
@@ -3578,6 +3632,10 @@ namespace playground::measure
                         warnings.push_back("The chord peaks above 0 dBFS: lower the voice's level.");
                 }
             }
+            else
+                for (const char* name : { "inharmonic_db", "chord_peak_db" })
+                    if (need({ name }))
+                        res.unmeasured[name] = "it takes one note, held (no chord, phrase or recording)";
             v["alerts"] = static_cast<double>(alerts & 3u);
             out += "Alerts: " + alertsText(alerts) + ".\n";
             // The CPU: the notes asked for while held, and sixteen voices at once, measured: sixteen keys from the lowest
@@ -3725,13 +3783,24 @@ namespace playground::measure
                     double corr = 1.0, bal = 0.0;
                     stereoOver(o, held, corr, bal);
                     const double outDc = dcOver(o, held);
-                    const std::vector<float> mo = mono(o, 0, holdN);
-                    const double thd = outRms > 1e-9 ? awayDb(spectrum(mo, rate, held, Taper::blackmanHarris, kPuritySeconds), 220.0) : -240.0;
+                    // The distortion, over frames that part the sine from its second harmonic: 220 Hz more than 12 of their
+                    // bins (awayDb's zone is six about the sine), as inharmonic_db's do a note's harmonics.
+                    const Spectrum pure = stereoSpectrum(o.l, o.r, rate, held, Taper::blackmanHarris, kPuritySeconds);
+                    const double thd = outRms > 1e-9 ? awayDb(pure, 220.0) : -240.0;
+                    const std::string thdWhy =
+                        pure.frames > 0 && 12.0 * pure.resolutionHz < 220.0
+                            ? std::string()
+                            : std::string(windowed ? "the window" : "the held part")
+                                  + " is too short for frames that part 440 Hz from the sine's 220 Hz: they take 0.055 s"
+                                  + (windowed ? "" : " (hold_seconds 0.11)");
                     const double outPeak = peak(o, win.first, win.second);
                     v["sine_peak_db"] = toDb(outPeak);
                     v["sine_rms_db"] = toDb(outRms);
                     v["sine_gain_db"] = outRms > 1e-12 ? toDb(outRms / inRms) : -240.0;
-                    v["thd_db"] = thd;
+                    if (thdWhy.empty())
+                        v["thd_db"] = thd;
+                    else
+                        res.unmeasured["thd_db"] = thdWhy;
                     v["dc"] = outDc;
                     v["correlation"] = corr;
                     v["balance_db"] = bal;
@@ -3739,8 +3808,11 @@ namespace playground::measure
                          + dbfs(outPeak) + ", RMS " + dbfs(outRms)
                          + (outRms > 1e-9 ? fmt(" (gain %+.1f dB)", toDb(outRms / inRms)) : std::string()) + ", DC "
                          + fmt("%.4f", outDc) + ", left/right correlation " + fmt("%.2f", corr)
-                         + fmt(" (balance %+.1f dB)", bal) + ". Partials out: " + partials(spectrum(mo, rate, held).peaks(8))
-                         + (outRms > 1e-9 ? "; THD+N (all but 220 Hz, in the band) " + valueText("thd_db", thd) : std::string())
+                         + fmt(" (balance %+.1f dB)", bal) + ". Partials out: "
+                         + partials(stereoSpectrum(o.l, o.r, rate, held, Taper::hann, kSpectrumSeconds).peaks(8))
+                         + (!thdWhy.empty()  ? "; THD+N not measured, " + thdWhy
+                            : outRms > 1e-9 ? "; THD+N (all but 220 Hz, in the band) " + valueText("thd_db", thd)
+                                            : std::string())
                          + ".\n";
                     // What is no harmonic of the sine (its orders, 220 Hz's multiples): aliases, noise, a line of its own.
                     if (need({ "off_order_db" }))
@@ -3790,8 +3862,8 @@ namespace playground::measure
                     const double inRms = rmsOver(noise, held), outRms = rmsOver(o, held);
                     double corr = 1.0, bal = 0.0;
                     stereoOver(o, held, corr, bal);
-                    const double cin = spectrum(mono(noise, 0, holdN), rate, held).centroid();
-                    const double cout = spectrum(mono(o, 0, holdN), rate, held).centroid();
+                    const double cin = stereoSpectrum(noise.l, noise.r, rate, held, Taper::hann, kSpectrumSeconds).centroid();
+                    const double cout = stereoSpectrum(o.l, o.r, rate, held, Taper::hann, kSpectrumSeconds).centroid();
                     v["noise_gain_db"] = outRms > 1e-12 ? toDb(outRms / inRms) : -240.0;
                     v["centroid_in_hz"] = cin;
                     v["centroid_out_hz"] = cout;
@@ -3857,6 +3929,8 @@ namespace playground::measure
                                                         + ")";
                         res.unmeasured["wobble_db"] = why;
                         res.unmeasured["level_wobble_db"] = why;
+                        if (wb.frames + wb.silent >= 3)
+                            res.silent.insert({ "wobble_db", "level_wobble_db" });
                         out += lead + ": wobble not measured, " + why + ".\n";
                     }
                     else
@@ -3866,7 +3940,10 @@ namespace playground::measure
                                           wb, "on the tone's period, power-weighted over the bands within 30 dB of the loudest");
                         const LevelWobble lw = levelWobble(o.l, o.r, rate, after, true);
                         if (lw.frames < 3)
+                        {
                             res.unmeasured["level_wobble_db"] = levelSilentWhy(lw);
+                            res.silent.insert("level_wobble_db");
+                        }
                         else
                         {
                             v["level_wobble_db"] = lw.db;
@@ -3945,8 +4022,8 @@ namespace playground::measure
                 const Span part = windowed ? windowSpan(request.window, n, rate) : Span{ 0, n };
                 const auto [a, b] = part;
                 const double inRms = rms(own, a, b), outRms = rms(o, a, b);
-                const double cin = spectrum(mono(own, 0, n), rate, { part }).centroid();
-                const double cout = spectrum(mono(o, 0, n), rate, { part }).centroid();
+                const double cin = stereoSpectrum(own.l, own.r, rate, { part }, Taper::hann, kSpectrumSeconds).centroid();
+                const double cout = stereoSpectrum(o.l, o.r, rate, { part }, Taper::hann, kSpectrumSeconds).centroid();
                 out += "Its own input, " + seconds(static_cast<double>(n) / rate);
                 if (a >= b)
                     out += ": the window starts after it ends.\n";

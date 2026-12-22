@@ -44,7 +44,8 @@
 //             the null test says so; measure_output and compare replay it through scenario::captured ("capture"): the
 //             replay's line in their result, compare with what plays identical bits, a part (from, to) named so, and
 //             status then reports the replay's line; from and to without "capture" are refused
-//             trace's source "capture" replays it through the program that played it, a part of it too
+//             trace's source "capture" replays it through the program that played it, a part of it too; an instrument's
+//             part that ends with a key down is measured to its end, saying so
 //   MARKS     the user's marks (Processor::markRecording, the status bar's Mark): refused before the take starts, two
 //             made while it records, each at the samples played when it was made, each returning its number; stop's
 //             report names them ("m1 at ..."), LAST's (none made) says "Marks: none"; a scenario's from and to take
@@ -950,9 +951,22 @@ PROBE(plugin, capture)
         const std::string stopText = textOf(tool(r.rec, object({ { "action", "stop" } })));
         std::printf("replay, stop:\n%s", stopText.c_str());
         const cap::Reply taken = r.rec.recorder().act(cap::Action::take, {});
+        double keyDownTo = 0.0;                              // where a part of it ends with a key down (an instrument's)
         if (taken.take != nullptr)
         {
             const cap::Take& t = *taken.take;
+            // The key held longest up to a block's start before its note-off: a part that ends there ends with it down.
+            uint64_t on = 0, longest = 0;
+            for (const cap::Note& x : t.events)
+                if (x.kind == pg::EventKind::noteOn)
+                    on = x.sample;
+                else if (x.kind == pg::EventKind::noteOff)
+                    for (const cap::Block& b : t.blocks)
+                        if (b.sample > on + longest && b.sample <= x.sample)
+                        {
+                            longest = b.sample - on;
+                            keyDownTo = static_cast<double>(b.sample) / kFs;
+                        }
             bool over = false, empty = false, one = false;
             for (const cap::Block& b : t.blocks)
             {
@@ -1018,6 +1032,15 @@ PROBE(plugin, capture)
         const std::string wt = textOf(w);
         std::printf("replay, a part: %s\n", wt.substr(0, wt.find("Played:")).c_str());
         P.eq("replay.part", !w.isError && has(wt, "this part starts mid-take") && has(wt, " of its 1.49 s (from 0.4") ? 1 : 0, 1);
+        if constexpr (kInstrument)
+        {
+            // A part that ends while a key is down (no note-off in it): measured to its end, not over nothing.
+            const juce::var down = object({ { "phrase", "capture" }, { "from", 0.0 }, { "to", keyDownTo } });
+            const std::string text = textOf(r.rec.chatAgent().mcpCall("measure_output", object({ { "scenario", down } })));
+            std::printf("replay, a part to %.3f s, a key down:\n%s", keyDownTo, text.c_str());
+            P.eq("replay.key_down_at_the_end", keyDownTo > 0.0 && has(text, "to the recording's end, a key still down (")
+                                                   && has(text, "Held: peak ") && !has(text, "Held: peak silent") ? 1 : 0, 1);
+        }
         // The user's marks as the part's ends: the part between them.
         if (markedAt.size() == 2)
         {

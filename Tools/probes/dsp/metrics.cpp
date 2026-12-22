@@ -27,7 +27,14 @@
 //            note of 0.34 s), held 0.4 s both; a chord of a semitone no pitch ("too near"); a noise hit of 0.05 s,
 //            too short for the pitch's frames, "Unpitched" and no Inharmonic line
 //   INHARMONIC a 0.3 s attack (linear, exponential) widens the harmonics' lobes but makes no peak: inharmonic_db under
-//            -90; a partial of its own at -60 dB under the same attack is found within a dB, at 48 and 192 kHz
+//            -90; a partial of its own at -60 dB under the same attack is found within a dB, at 48 and 192 kHz; a pulse of
+//            5 % duty reads the same aliasing with its DC offset (its strongest line of all) as without
+//   SIDES    both channels count: an instrument whose right channel is its left inverted reads the pitch, the centroid,
+//            the partials and the pitch line of one whose channels are alike, an effect that inverts one or puts its
+//            distortion out of phase in the two the THD+N and the centroid of one that treats both alike; one silent
+//            channel is 100 dB or more out of balance to its side, and a check for a balance near 0 fails
+//   SHORT    an effect's thd_db over a window too short to part the sine's second harmonic from it is not measured, saying
+//            why, in the report too, and over 0.1 s it reads within a dB of the whole held part's
 //   CLICKS   measure's click metric and trace's click finding agree: a sound with a step every 40 ms (an engine's
 //            firing, longer than 1.5 cycles of its note) has none by either, a sine that jumps once has one by both; an
 //            effect's: its report marks no step a click for the engine's, one for the jump, as trace finds, and none
@@ -36,7 +43,12 @@
 //   HELD     heldSpans: a note number above 127 (a malformed message, which the Engine ignores) is no held part;
 //            stretches(): two notes and a bend cut where the lowest key or the wheel changes, each with the key above;
 //            a window's parts no held span covers the key sounding there, else the key released last, else (before
-//            any note-on) the one given; the wheel's moves within a cent of each other one stretch, bent by their mean
+//            any note-on) the one given; the wheel's moves within a cent of each other one stretch, bent by their mean;
+//            a recording that ends with a key down is measured to its end (its release and voice end not measured, saying
+//            why) and one that ends in All Notes Off to that (its level and release a released note's), an earlier note
+//            released or not; voice_end_s the same in blocks of
+//            64 and 8192; a silent voice's pitch_cents, and two notes' inharmonic_db and chord_peak_db, not measured,
+//            saying why
 //   WINDOW   a request's window, at 48 and 192 kHz: an instrument's voice that sounds on after a short note (a sine for
 //            its first second, sixteen harmonics after) measured over 1.5 to 2.5 s reads the bright part (its centroid
 //            within 5 % of the harmonics' power centroid, its RMS and its pitch), where the held part reads the sine;
@@ -102,7 +114,9 @@
 #include <limits>
 #include <memory>
 #include <numbers>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace pg = playground;
@@ -509,6 +523,60 @@ module Voice
             right[i] += x;
         }
         return held || env > 0.00001f;
+    }
+};
+)";
+    }
+
+    // kHarmonicVoice's sound times `l` in the left channel and `r` in the right.
+    [[maybe_unused]] std::string sidesVoice(double l, double r)
+    {
+        std::string s = kHarmonicVoice;
+        s.replace(s.find("left[i] += 0.1f"), 15, "left[i] += " + lit(0.1 * l));
+        s.replace(s.find("right[i] += 0.1f"), 16, "right[i] += " + lit(0.1 * r));
+        return s;
+    }
+
+    // Each channel the input (`dry`) and its cube times 2 (`wet`, a distortion), as much of each as given.
+    [[maybe_unused]] std::string sidesEffect(double dryL, double wetL, double dryR, double wetR)
+    {
+        return R"(module Effect
+{
+    void process(float* restrict left, float* restrict right, int n)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            const float x = left[i];
+            const float wet = 2 * x * x * x;
+            left[i] = )" + lit(dryL) + " * x + " + lit(wetL) + R"( * wet;
+            right[i] = )" + lit(dryR) + " * x + " + lit(wetR) + R"( * wet;
+        }
+    }
+};
+)";
+    }
+
+    // A naive pulse of 5 % duty (+-0.2, so its aliases are loud), its mean kept or taken off.
+    [[maybe_unused]] std::string pulseVoice(bool dc)
+    {
+        return R"(module Voice
+{
+    float rate, ph, step;
+    bool held;
+    void init(float r) { rate = r; }
+    void start(float note, float v) { step = 440 * expf(0.0577622650f * (note - 69)) / rate; held = true; ph = 0; }
+    void stop() { held = false; }
+    bool process(float* restrict left, float* restrict right, int n)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            const float x = (ph < 0.05f ? 0.2f : -0.2f) + )" + lit(dc ? 0.0 : 0.18) + R"(;
+            ph += step;
+            if (ph >= 1) ph -= 1;
+            left[i] += x;
+            right[i] += x;
+        }
+        return held;
     }
 };
 )";
@@ -1107,6 +1175,91 @@ PROBE(dsp, metrics)
             P.le("inharmonic.slow_attack_exponential" + tag, exponential, -90.0);
             P.near("inharmonic.slow_attack_own" + tag, own, -60.0, 1.0);
         }
+        // A DC offset is no component of the band: a pulse's 0 Hz line, 18 dB over its strongest partial, changes nothing.
+        ms::Request q;
+        q.notes = { 72 };
+        q.tailSeconds = 0.1f;
+        q.want = { "inharmonic_db", "off_order_db" };
+        const ms::Metrics with = measured(pg::singleFile(pulseVoice(true)), 48000.0, q).values;
+        const ms::Metrics without = measured(pg::singleFile(pulseVoice(false)), 48000.0, q).values;
+        std::printf("a pulse of 5 %%: inharmonic_db %.2f with its DC offset, %.2f without\n", at(with, "inharmonic_db"),
+                    at(without, "inharmonic_db"));
+        P.near("inharmonic.dc_no_reference", at(with, "inharmonic_db"), at(without, "inharmonic_db"), 0.5);
+        P.in("inharmonic.pulse_aliases", at(without, "inharmonic_db"), -30.0, -10.0);
+    }
+
+    // ---- SIDES ---------------------------------------------------------------------------------------------------------
+    {
+        const auto sides = [](double dryL, double wetL, double dryR, double wetR, ms::Request q) {
+            return measured(pg::singleFile(kInstrument ? sidesVoice(dryL, dryR) : sidesEffect(dryL, wetL, dryR, wetR)), 48000.0, q);
+        };
+        ms::Request q;
+        q.holdSeconds = 1.0f;
+        q.tailSeconds = 0.3f;
+        if constexpr (kInstrument)
+            q.notes = { 57 };
+        const ms::Result alike = sides(1, 1, 1, 1, q), inverted = sides(1, 1, -1, -1, q);
+        if constexpr (kInstrument)
+        {
+            std::printf("inverted: %s", inverted.report.c_str());
+            for (const char* k : { "centroid_hz", "fundamental_hz", "pitch_cents" })
+                P.near(std::string("sides.inverted_") + k, at(inverted.values, k), at(alike.values, k), 1e-3);
+            P.near("sides.inverted_pitch", at(inverted.values, "fundamental_hz"), noteHz(57), 0.1);
+            // The strongest partials and the pitch's line, word for word.
+            const auto spectrumLine = [](const std::string& r) {
+                const std::size_t a = r.find("Spectrum while held");
+                return a == std::string::npos ? std::string() : r.substr(a, r.find('\n', a) - a);
+            };
+            P.eq("sides.inverted_line", !spectrumLine(alike.report).empty() && spectrumLine(inverted.report) == spectrumLine(alike.report)
+                                                && has(spectrumLine(alike.report), "Pitch: ") ? 1 : 0, 1);
+        }
+        else
+        {
+            const ms::Result wide = sides(1, 1, 1, -1, q);       // dry + wet on the left, dry - wet on the right
+            std::printf("thd_db %.2f alike, %.2f inverted, %.2f wide; centroid_out_hz %.0f, %.0f, %.0f\n", at(alike.values, "thd_db"),
+                        at(inverted.values, "thd_db"), at(wide.values, "thd_db"), at(alike.values, "centroid_out_hz"),
+                        at(inverted.values, "centroid_out_hz"), at(wide.values, "centroid_out_hz"));
+            P.in("sides.alike_thd_db", at(alike.values, "thd_db"), -35.0, -25.0);
+            P.near("sides.inverted_thd_db", at(inverted.values, "thd_db"), at(alike.values, "thd_db"), 0.01);
+            // (the cube's own 220 Hz, in phase in one channel and not in the other, adds 0.8 dB to the sine's alike)
+            P.near("sides.wide_thd_db", at(wide.values, "thd_db"), at(alike.values, "thd_db"), 1.0);
+            P.near("sides.inverted_centroid", at(inverted.values, "centroid_out_hz"), at(alike.values, "centroid_out_hz"), 1.0);
+        }
+        // One channel alone: out of balance as far as the metric goes, never "0 dB, balanced".
+        const auto only = [&](double l, double r) {
+            ms::Check c{ "Balanced", {}, q, ms::DialsFrom::current, {} };
+            c.goal.metric = "balance_db";
+            c.goal.hasTarget = true;
+            const std::vector<ms::CheckResult> res =
+                ms::evaluate(pg::singleFile(kInstrument ? sidesVoice(l, r) : sidesEffect(l, 0, r, 0)), { c }, {});
+            std::printf("only one side: %s\n", res[0].text.c_str());
+            return res[0];
+        };
+        const ms::CheckResult left = only(1, 0), right = only(0, 1);
+        P.eq("sides.one_channel_fails", left.measured && !left.pass && right.measured && !right.pass ? 1 : 0, 1);
+        P.ge("sides.left_only_balance_db", left.value, 100.0);
+        P.le("sides.right_only_balance_db", right.value, -100.0);
+        P.eq("sides.one_channel_words", has(left.text, "120.0 dB; 0.0 dB, within") && has(right.text, "-120.0 dB; 0.0 dB, within") ? 1 : 0, 1);
+    }
+
+    // ---- SHORT ---------------------------------------------------------------------------------------------------------
+    if constexpr (!kInstrument)
+    {
+        const pg::Sources shaped = pg::singleFile(sidesEffect(1, 1, 1, 1));
+        const auto over = [&](double seconds) {
+            ms::Request q;
+            q.want = { "thd_db" };
+            if (seconds > 0.0)
+                q.window = { 0.5, 0.5 + seconds };
+            return measured(shaped, 48000.0, q);
+        };
+        const ms::Result whole = over(0.0), tenth = over(0.1), brief = over(0.02);
+        std::printf("thd_db %.2f, over 0.1 s %.2f; %s", at(whole.values, "thd_db"), at(tenth.values, "thd_db"), brief.report.c_str());
+        P.near("short.thd_db_tenth", at(tenth.values, "thd_db"), at(whole.values, "thd_db"), 1.0);
+        P.eq("short.thd_db_unmeasured", brief.values.count("thd_db") == 0 && brief.unmeasured.count("thd_db") != 0
+                                                && has(brief.unmeasured.at("thd_db"), "the window is too short for frames that part 440 Hz from "
+                                                                                      "the sine's 220 Hz")
+                                                && has(brief.report, "THD+N not measured, the window is too short") ? 1 : 0, 1);
     }
 
     // ---- CLICKS --------------------------------------------------------------------------------------------------------
@@ -1250,6 +1403,62 @@ PROBE(dsp, metrics)
         P.eq("held.wheel_within_a_cent", listed(moved) == "[7200,24000) 48/-1 bent; [24000,33600) 48/-1 bent; [33600,48000) 48/-1 bent; "
                                              ? 1 : 0, 1);
         P.near("held.wheel_mean", moved.empty() ? 0.0 : moved[0].bend, static_cast<double>(0.003f) * 9600.0 / 16800.0, 1e-7);
+    }
+    if constexpr (kInstrument)
+    {
+        // A recording (its MIDI, and the transport sent at its end): a note of a -12 dBFS sine from 0.5 s, never let go in
+        // its 2 s (a note released at 0.2 s before it or not), or ended by All Notes Off at 1.5 s, reads as one released.
+        const pg::Sources tone = pg::singleFile(toneVoice(440.0, 0.25));
+        const auto recorded = [&](const pg::Sources& program, std::vector<std::pair<std::size_t, pg::Event>> events) {
+            ms::Request q;
+            q.tailSeconds = 0.3f;
+            q.events = std::move(events);
+            pg::Transport t;
+            t.known = t.playing = true;
+            q.transport = { { 0, t }, { 96000, t } };
+            q.want = { "peak_db", "rms_db", "centroid_hz", "release_s", "voice_end_s" };
+            return measured(program, 48000.0, q);
+        };
+        const pg::Event on{ 0, pg::EventKind::noteOn, 72, 0.8f }, before{ 0, pg::EventKind::noteOn, 48, 0.8f };
+        const ms::Result down = recorded(tone, { { 24000, on } });
+        // (a sine at 131 Hz, then sixteen harmonics of 523 Hz, whose power centroid is 1.1 kHz)
+        const ms::Result after = recorded(pg::singleFile(kTwoToneVoice),
+                                          { { 0, before }, { 9600, pg::Event{ 0, pg::EventKind::noteOff, 48, 0.0f } }, { 24000, on } });
+        const ms::Result cut = recorded(tone, { { 24000, on }, { 72000, pg::Event{ 0, pg::EventKind::allNotesOff, 0, 0.0f } } });
+        std::printf("a recording with a key down: %s... ended by All Notes Off: %s", down.report.c_str(), cut.report.c_str());
+        const double rms = 20.0 * std::log10(0.25 / std::numbers::sqrt2);
+        P.near("held.key_down_rms_db", at(down.values, "rms_db"), rms, 0.05);
+        P.near("held.key_down_peak_db", at(down.values, "peak_db"), 20.0 * std::log10(0.25), 0.05);
+        P.eq("held.key_down_no_release", down.values.count("release_s") == 0 && down.values.count("voice_end_s") == 0
+                                                 && down.unmeasured.count("release_s") != 0 && down.unmeasured.count("voice_end_s") != 0
+                                                 && has(down.report, "to the recording's end, a key still down (2.00 s)")
+                                                 && has(down.report, "Release: not measured, a key is still down") ? 1 : 0, 1);
+        P.ge("held.key_down_after_another_hz", at(after.values, "centroid_hz"), 900.0);
+        P.near("held.all_notes_off_rms_db", at(cut.values, "rms_db"), rms, 0.05);
+        P.near("held.all_notes_off_release_s", at(cut.values, "release_s"), 0.05, 0.011);
+        P.in("held.all_notes_off_voice_end_s", at(cut.values, "voice_end_s"), 0.05, 0.1);
+        // When the last voice ended is the voice's own (a multiple of 16 samples), not the end of the host's block.
+        const auto ended = [&](int block) {
+            ms::Request q;
+            q.tailSeconds = 0.5f;
+            q.block = block;
+            q.want = { "voice_end_s" };
+            return at(measured(tone, 48000.0, q).values, "voice_end_s");
+        };
+        const double small = ended(64), large = ended(8192);
+        std::printf("voice_end_s %.4f in blocks of 64, %.4f in blocks of 8192\n", small, large);
+        P.near("held.voice_end_any_block", large, small, 1e-9);
+        P.in("held.voice_end_s", small, 0.05, 0.1);
+        // Not measured, saying why: a silent voice's pitch (another dial may sound: Result::silent); what takes one note.
+        const ms::Result silent = measured(pg::singleFile(sidesVoice(0, 0)), 48000.0, {});
+        P.eq("held.silent_pitch_why", silent.unmeasured.count("pitch_cents") != 0
+                                              && has(silent.unmeasured.at("pitch_cents"), "silent in every stretch")
+                                              && silent.silent == std::set<std::string>{ "level_wobble_db", "pitch_cents", "wobble_db" } ? 1 : 0, 1);
+        ms::Request two;
+        two.notes = { 57, 64 };
+        const ms::Result chord = measured(tone, 48000.0, two);
+        P.eq("held.one_note_why", chord.unmeasured.count("inharmonic_db") != 0 && chord.unmeasured.count("chord_peak_db") != 0
+                                          && has(chord.unmeasured.at("inharmonic_db"), "it takes one note") && chord.silent.empty() ? 1 : 0, 1);
     }
 
     // ---- WINDOW --------------------------------------------------------------------------------------------------------
