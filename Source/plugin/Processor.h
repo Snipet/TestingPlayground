@@ -887,7 +887,9 @@ namespace playground
         // Claude's view_panel: a picture asked for (the agent's thread waits), made by poll() on the message thread.
         mutable std::mutex pictureMutex_;
         std::condition_variable pictureDone_;
-        bool pictureAsked_ = false, pictureReady_ = false;
+        bool pictureAsked_ = false;
+        uint64_t pictureTicket_ = 0, pictureDrawn_ = 0;          // the newest one asked for, and the one picture_ is:
+                                                                 // one given up while it was drawn answers no other
         PictureView pictureView_ = PictureView::panel;
         std::string picturePage_;                                // its page, or its netlist (a schematic's)
         PictureState pictureState_;                              // what it draws in place of what plays

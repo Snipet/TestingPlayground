@@ -1384,8 +1384,8 @@ namespace playground
     PanelPicture Processor::chatPicture(PictureView view, const std::string& name, const PictureState& state)
     {
         std::unique_lock<std::mutex> lock(pictureMutex_);
+        const uint64_t ticket = ++pictureTicket_;
         pictureAsked_ = true;
-        pictureReady_ = false;
         pictureView_ = view;
         picturePage_ = name;
         pictureState_ = state;
@@ -1393,12 +1393,13 @@ namespace playground
         // waits for it to end (a project opened, a chat switched), which draws nothing until it has.
         using Clock = std::chrono::steady_clock;
         const Clock::time_point until = Clock::now() + std::chrono::seconds(10);
-        while (!pictureReady_)
+        while (pictureDrawn_ != ticket)
         {
             const bool stopped = chat_.stopping();
             if (stopped || Clock::now() >= until)
             {
-                pictureAsked_ = false;
+                if (pictureTicket_ == ticket)
+                    pictureAsked_ = false;
                 PanelPicture none;
                 none.why = stopped ? "stopped before the picture was drawn"
                                    : "the plugin's message thread did not draw the picture in time (the host may be busy); try again";
@@ -1406,7 +1407,6 @@ namespace playground
             }
             pictureDone_.wait_until(lock, std::min(until, Clock::now() + std::chrono::milliseconds(20)));
         }
-        pictureReady_ = false;
         return std::move(picture_);
     }
 
@@ -1419,6 +1419,7 @@ namespace playground
             {
                 pictureDrawn = true;
                 pictureAsked_ = false;
+                const uint64_t ticket = pictureTicket_;
                 const PictureView view = pictureView_;
                 const std::string page = picturePage_;
                 const PictureState state = std::move(pictureState_);
@@ -1429,9 +1430,12 @@ namespace playground
                                      : picturePanel(ports(), editorPort(), editorW_.load(), editorH_.load(),
                                                     view == PictureView::window, page, state);
                 lock.lock();
-                picture_ = std::move(p);
-                pictureReady_ = true;
-                pictureDone_.notify_all();
+                if (ticket == pictureTicket_)                    // else given up meanwhile, and another asked for
+                {
+                    picture_ = std::move(p);
+                    pictureDrawn_ = ticket;
+                    pictureDone_.notify_all();
+                }
             }
         }
         pollPreviews(pictureDrawn);                              // a Projects card's preview, one a poll (package 04)

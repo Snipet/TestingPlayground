@@ -63,7 +63,8 @@
 //            what it shows, drawn on the message thread by the GPU on this Mac (the text says so; on Linux by
 //            SoftRaster, the text saying why: common/Pictures.h); the user's view
 //            stays; with the GPU forced off (editor/Picture.h's test hook), a picture still, the text saying each
-//            shader shows as a striped placeholder and why; the saved session keeps no picture
+//            shader shows as a striped placeholder and why; the saved session keeps no picture; a call cancelled while
+//            its picture is drawn answers no other: the one asked for after it gets its own
 //   PANELSTATE view_panel's values and at, over MCP on a processor of its own playing a program whose fields tell
 //            the time: values draws a Shared field, a dial and the output's level as asked (the text says so, and what
 //            the displays read), names the one that is no dial or field with the panel's fields, refuses a dial's word
@@ -1602,6 +1603,34 @@ PROBE(plugin, chat)
         P.eq("view.fallback_png", softData.rfind("iVBORw0KGgo", 0) == 0 && softData.size() > 2000 ? 1 : 0, 1);
         P.eq("view.fallback_note", has(softAbout, "Drawn without the GPU (forced by a test): each shader shows as a striped "
                                                   "placeholder here, though the user's screen draws it") ? 1 : 0, 1);
+        // Claude Desktop cancels a picture while the message thread draws it (its ask taken: pictureWaiting() false
+        // again), and asks for another: that one's own, never the one given up.
+        {
+            pg::ChatAgent::McpResult gone, next;
+            std::atomic<bool> asked{ false }, done{ false };
+            std::thread desktop([&] {
+                gone = agent.mcpCall("view_panel", input({ { "view", "window" } }), 7101);
+                next = agent.mcpCall("view_panel", input({ { "view", "panel" } }), 7102);
+                done.store(true);
+            });
+            std::thread cancels([&] {
+                while (!asked.load() || processor.pictureWaiting())
+                    std::this_thread::yield();
+                agent.mcpCancel(7101);
+            });
+            while (!processor.pictureWaiting() && !done.load())
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            asked.store(true);
+            for (int k = 0; k < 10000 && !done.load(); ++k)
+            {
+                processor.poll();
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            desktop.join();
+            cancels.join();
+            std::printf("view_panel cancelled as it is drawn: %s\n           then: %s\n", allText(gone).c_str(), allText(next).c_str());
+            P.eq("view.after_a_cancel", !next.isError && has(allText(next), "The program's panel, in the PANEL view") ? 1 : 0, 1);
+        }
         // The session keeps no picture: a line in its place, and the mark that drops the thinking on load.
         const std::string saved = agent.saveState();
         P.eq("view.session_no_picture", has(saved, "iVBORw0KGgo") ? 0 : 1, 1);
