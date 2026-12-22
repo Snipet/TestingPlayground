@@ -284,9 +284,20 @@ function FpFolder([int]$k, [string]$base, [string[]]$names, [bool]$make) {
   }
   return $p
 }
-# A rename to where nothing is: it never replaces.
+# A rename to where nothing is: it never replaces. Tried again for up to 5 s while it is refused: Windows renames no
+# folder while a file in it is open, and an antivirus opens files just copied.
 function FpMove([string]$from, [string]$to) {
-  if ([IO.Directory]::Exists($from)) { [IO.Directory]::Move($from, $to) } else { [IO.File]::Move($from, $to) }
+  $tries = 0
+  while ($true) {
+    try {
+      if ([IO.Directory]::Exists($from)) { [IO.Directory]::Move($from, $to) } else { [IO.File]::Move($from, $to) }
+      return
+    } catch [IO.IOException], [UnauthorizedAccessException] {
+      $tries++
+      if ($tries -ge 50) { throw }
+      [Threading.Thread]::Sleep(100)
+    }
+  }
 }
 # The staging folder and what is in it given to this user to read and remove, never to write (it is in a folder
 # every user's hosts scan), for the installer to empty into the Recycle Bin.
@@ -362,6 +373,25 @@ function FpRemove([int]$k, [string]$base, [string[]]$names, [string]$n, [string]
                 default: break;
             }
             return "it stopped, as an administrator (reason " + std::to_string(reason) + ")";
+        }
+
+        // A rename to where nothing is (MoveFileEx never replaces without MOVEFILE_REPLACE_EXISTING), tried again for up
+        // to kMoveWaitMs while it is refused as something held refuses it: Windows renames no folder while a file in it
+        // is open, and an antivirus opens files just copied (plugin/FileReplace.h has the same rule for the stores).
+        constexpr int kMoveRetryMs = 50, kMoveWaitMs = 5000;
+
+        bool move(const fs::path& from, const fs::path& to, int& error)
+        {
+            for (int waited = 0;; waited += kMoveRetryMs)
+            {
+                if (MoveFileExW(from.c_str(), to.c_str(), 0))
+                    return true;
+                error = static_cast<int>(GetLastError());
+                const bool held = error == ERROR_ACCESS_DENIED || error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION;
+                if (!held || waited >= kMoveWaitMs)
+                    return false;
+                Sleep(static_cast<DWORD>(kMoveRetryMs));
+            }
         }
     }
 
@@ -485,41 +515,36 @@ function FpRemove([int]$k, [string]$base, [string[]]$names, [string]$n, [string]
 
     bool pf::renameItem(const fs::path& from, const fs::path& to, int& error)
     {
-        if (MoveFileExW(from.c_str(), to.c_str(), 0))
-            return true;
-        error = static_cast<int>(GetLastError());
-        return false;
+        return move(from, to, error);
     }
 
     bool pf::renameNew(const fs::path& from, const fs::path& to, int& error)
     {
-        return renameItem(from, to, error);              // MoveFileEx never replaces without MOVEFILE_REPLACE_EXISTING
+        return move(from, to, error);
     }
 
     bool pf::swapItems(const fs::path& a, const fs::path& b, int& error)
     {
-        // Three renames: b aside (beside a: in the staging folder), a into b's place (b put back if that fails), and
-        // b's old self where a was. Between the first two, nothing is at b: a moment without the part, never a broken
-        // one. b's folder must take a new entry first: the second rename and putting b back both need it, so a folder
-        // this user may no longer add to fails here, before anything moved.
+        // Three renames: b aside (beside a: in the staging folder, as `old`, the name sweep() knows a stopped run's by),
+        // a into b's place (b put back if that fails), and b's old self where a was (or left as `old`, if that fails).
+        // Between the first two, nothing is at b: a moment without the part, never a broken one. b's folder must take a
+        // new entry first: the second rename and putting b back both need it, so a folder this user may no longer add
+        // to fails here, before anything moved.
         if (!writable(b.parent_path()))
         {
             error = ERROR_ACCESS_DENIED;
             return false;
         }
-        const fs::path aside = a.parent_path() / (a.filename().wstring() + L".swap");
-        if (!MoveFileExW(b.c_str(), aside.c_str(), 0))
+        const fs::path aside = a.parent_path() / L"old";
+        if (!move(b, aside, error))
+            return false;
+        int ignored = 0;
+        if (!move(a, b, error))
         {
-            error = static_cast<int>(GetLastError());
+            move(aside, b, ignored);
             return false;
         }
-        if (!MoveFileExW(a.c_str(), b.c_str(), 0))
-        {
-            error = static_cast<int>(GetLastError());
-            MoveFileExW(aside.c_str(), b.c_str(), 0);
-            return false;
-        }
-        MoveFileExW(aside.c_str(), a.c_str(), 0);        // a name just freed: the old copy where the new one was
+        move(aside, a, ignored);                         // a name just freed: the old copy where the new one was
         return true;
     }
 

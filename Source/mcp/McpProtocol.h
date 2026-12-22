@@ -192,9 +192,22 @@ namespace playground::mcp
         return true;
     }
 
-    // Two connected sockets over the loopback (Winsock has no socketpair): what one sends, the other reads.
+    // Whether `accepted` is the other end of `connected`: its peer's address is the other's own.
+    inline bool sameConnection(SOCKET connected, SOCKET accepted)
+    {
+        sockaddr_in own{}, peer{};
+        int ownLen = sizeof own, peerLen = sizeof peer;
+        return getsockname(connected, reinterpret_cast<sockaddr*>(&own), &ownLen) == 0
+            && getpeername(accepted, reinterpret_cast<sockaddr*>(&peer), &peerLen) == 0 && own.sin_port == peer.sin_port
+            && own.sin_addr.s_addr == peer.sin_addr.s_addr;
+    }
+
+    // Two connected sockets over the loopback (Winsock has no socketpair): what one sends, the other reads. Any process
+    // of the machine may connect to the port while it listens, so a connection accepted that is not our own is closed
+    // and the next one taken: ours is in the queue once connect() has returned.
     inline bool socketPair(int out[2])
     {
+        constexpr int kQueue = 8;
         if (!netStarted())
             return false;
         const SOCKET l = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
@@ -206,12 +219,24 @@ namespace playground::mcp
         a.sin_port = 0;
         int len = sizeof a;
         SOCKET c = INVALID_SOCKET, d = INVALID_SOCKET;
-        if (bind(l, reinterpret_cast<const sockaddr*>(&a), sizeof a) == 0 && listen(l, 1) == 0
+        BOOL one = TRUE;
+        setsockopt(l, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&one), sizeof one);
+        if (bind(l, reinterpret_cast<const sockaddr*>(&a), sizeof a) == 0 && listen(l, kQueue) == 0
             && getsockname(l, reinterpret_cast<sockaddr*>(&a), &len) == 0)
         {
             c = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
             if (c != INVALID_SOCKET && connect(c, reinterpret_cast<const sockaddr*>(&a), sizeof a) == 0)
-                d = accept(l, nullptr, nullptr);
+                for (int k = 0; k <= kQueue && d == INVALID_SOCKET; ++k)
+                {
+                    d = accept(l, nullptr, nullptr);
+                    if (d == INVALID_SOCKET)
+                        break;
+                    if (!sameConnection(c, d))
+                    {
+                        closesocket(d);
+                        d = INVALID_SOCKET;
+                    }
+                }
         }
         closesocket(l);
         if (d == INVALID_SOCKET)
@@ -220,7 +245,6 @@ namespace playground::mcp
                 closesocket(c);
             return false;
         }
-        BOOL one = TRUE;
         setsockopt(c, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof one);
         setsockopt(d, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof one);
         out[0] = asFd(d);

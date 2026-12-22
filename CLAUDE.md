@@ -1067,8 +1067,9 @@ place (its `products/<key>.cmake`, and its names in the docs).
   and `Places::root`; every folder on the way must be a real one, so a link (a plugin folder on another disk, a linked
   bundle; a junction) is refused in words and never followed, and a scan does not look through it. A part is replaced in
   one rename (`RENAME_SWAP`; Windows: three renames, once the folder still takes a new entry, the old copy put back on
-  a failure: a moment without the part, never a broken one), so a failure leaves the old copy whole; a failure stops
-  the run, and the report says what was and was not changed.
+  a failure: a moment without the part, never a broken one; each rename, the administrator's script's too, tried again
+  for up to 5 s while it is refused, as an antivirus reading the files just copied refuses it), so a failure leaves the
+  old copy whole; a failure stops the run, and the report says what was and was not changed.
 - **No factory projects in the payload or the bundles**: they come from the website after a yes (above, "The factory
   store"); the installer installs none and promises none.
 - **No product named.** The payload names the products (`payload.json`, the build's); the app's name comes from

@@ -42,7 +42,9 @@
 // user may not write in is an icacls deny; and "All users" is the PowerShell script, its exit code its report: every
 // path a quoted literal, no cmdlet, nothing deleted but an empty staging folder, the user's SID named for the grant, a
 // parent folder swapped for a junction refused (1000 + 100 * step + 2), a target that is a junction refused (+ 4), and
-// the old copy reaching the Trash folder after the run, as this user.
+// the old copy reaching the Trash folder after the run, as this user. STALE there has also what a run stopped in its
+// swap leaves, the new copy and the old one as `old`; and HELD: a file of the staged copy open for half a second as the
+// copy ends (an antivirus): the renames wait for it, a part replaced and one put where nothing was.
 #include "Probe.h"
 
 #include "Fixture.h"
@@ -52,9 +54,13 @@
 #include <funkgui/panel/HeadlessGuiScope.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
+#include <fstream>
 #include <iterator>
+#include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #if !defined(_WIN32)
@@ -418,6 +424,7 @@ PROBE(installer, engine)
     // ---- STALE -------------------------------------------------------------------------------------------------------
     {
         fixture::writeBundle(vst3Home / ".installing-Ab12Cd" / "ToneSynth.vst3", "1.2.0", "half", false);   // ours
+        fixture::writeBundle(vst3Home / ".installing-Ab12Cd" / "old", "1.0.0", "was", false);                 // and what it replaced
         fixture::writeText(vst3Home / ".installing-Ef34Gh" / "notes.txt", "not ours");                        // another's
         fixture::setVersion(vst3Home / "ToneSynth.vst3", "1.1.0");                                              // upgrades
         const pi::Plan plan = engine.plan({ { "synth", pi::Part::vst3 } }, pi::Scope::user);
@@ -426,14 +433,54 @@ PROBE(installer, engine)
         if (!r.ok())
             std::printf("stale: %s\n", r.error.c_str());
         P.eq("stale.ours_gone", fs::exists(vst3Home / ".installing-Ab12Cd") ? 1 : 0, 0);
-        int half = 0;
+        int half = 0, was = 0;
         for (const auto& e : fs::directory_iterator(places.trash))
+        {
             half += e.path().extension() == ".vst3" && dataOf(e.path()) == "half" ? 1 : 0;
+            was += e.path().extension() == ".vst3" && dataOf(e.path()) == "was" && contains(win(e.path().filename()), "(old)") ? 1 : 0;
+        }
         P.eq("stale.in_the_trash", half, 1);
+        P.eq("stale.old_in_the_trash", was, 1);
         P.eq("stale.others_left", fs::exists(vst3Home / ".installing-Ef34Gh" / "notes.txt") ? 1 : 0, 1);
         P.eq("stale.said", !r.lines.empty() && contains(r.lines[0], "an earlier run left") ? 1 : 0, 1);
         std::printf("stale: %s\n", r.lines.empty() ? "" : r.lines[0].c_str());
         fs::remove_all(vst3Home / ".installing-Ef34Gh", ec);
+    }
+
+    // ---- HELD --------------------------------------------------------------------------------------------------------
+    {
+        // A file of each staged copy open as its copy ends, without leave to delete it (a std::ifstream's), for half a
+        // second: Windows then refuses to rename the folder it is in.
+        std::vector<std::thread> holders;
+        int held = 0;
+        sys.copied = [&](const fs::path& to) {
+            for (const auto& e : fs::recursive_directory_iterator(to))
+                if (e.is_regular_file())
+                {
+                    auto in = std::make_shared<std::ifstream>(e.path(), std::ios::binary);
+                    held += in->is_open() ? 1 : 0;
+                    holders.emplace_back([in] {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+                        in->close();
+                    });
+                    return;
+                }
+        };
+        fixture::setVersion(vst3Home / "ToneSynth.vst3", "1.1.0");                // replaced
+        fs::rename(vst3Home / "Tone.vst3", root / "spare-held.vst3", ec);         // put where nothing is
+        const pi::Report r = engine.install(engine.plan({ { "synth", pi::Part::vst3 }, { "effect", pi::Part::vst3 } }, pi::Scope::user), {});
+        sys.copied = {};
+        for (std::thread& t : holders)
+            t.join();
+        P.eq("held.files", held, 2);
+        P.eq("held.installed", r.ok() && r.count(pi::State::done) == 2 ? 1 : 0, 1);
+        if (!r.ok())
+            std::printf("held: %s\n", r.error.c_str());
+        int stages = 0;
+        for (const auto& e : fs::directory_iterator(vst3Home))
+            stages += contains(win(e.path().filename()), ".installing-") ? 1 : 0;
+        P.eq("held.no_staging_left", stages, 0);
+        fs::remove_all(root / "spare-held.vst3", ec);
     }
 
     // ---- UNINSTALL ---------------------------------------------------------------------------------------------------

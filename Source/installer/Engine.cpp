@@ -768,7 +768,8 @@ namespace playground::installer
                 trash(staged, where, terr);
             if (pf::removeEmptyFolder(stage) || !pf::nodeOf(stage).exists)
                 return {};
-            return "; the copy it made stays in " + shown(stage);
+            // (`old`: Windows', whose swap could neither put the new copy in nor the old one back.)
+            return (pf::nodeOf(stage / "old").exists ? "; the old copy stays in " : "; the copy it made stays in ") + shown(stage);
         };
         std::string copyError;
         if (!system_.copy(step.source, staged, copyError))
@@ -787,13 +788,14 @@ namespace playground::installer
                 error += discardStage();
                 return false;
             }
-            // The old copy is where the new one was: to the Trash.
+            // The old copy is where the new one was, else beside it (swapItems): to the Trash.
+            const fs::path oldCopy = pf::nodeOf(staged).exists ? staged : stage / "old";
             std::string where, terr;
-            if (trash(staged, where, terr))
+            if (trash(oldCopy, where, terr))
                 line = "the old copy" + (step.from.empty() ? std::string() : " (" + step.from + ")") + " is in " + where;
             else
                 line = "the old copy" + (step.from.empty() ? std::string() : " (" + step.from + ")") + " stays at "
-                       + shown(staged) + " (" + terr + ")";
+                       + shown(oldCopy) + " (" + terr + ")";
         }
         else if (!pf::renameNew(staged, step.target, err))
         {
