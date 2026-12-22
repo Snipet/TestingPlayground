@@ -951,7 +951,9 @@ place (its `products/<key>.cmake`, and its names in the docs).
   (`shaderTempBase`) `$TMPDIR`, else `$XDG_RUNTIME_DIR`, else `/tmp`; `$XDG_RUNTIME_DIR` is taken only when it is a real
   folder of the user's with no group or other bits. The MCP sockets' folder is `$XDG_RUNTIME_DIR/Funk-<name>-mcp`,
   else `$TMPDIR`'s (else `/tmp`'s) `funk-<uid>/`, made 0700 and refused (no MCP) when it is a link or others may write
-  into it. A new store or cache on Linux goes through `xdg::` too; a probe points the variables at its own folders.
+  into it. The Standalone's settings are in `$XDG_CONFIG_HOME/<Name>.settings` (`standalone/SettingsFile.h`, which moves
+  a file an earlier build kept in JUCE's default place, `~/.<Name>/`, there once). A new store or cache on Linux goes
+  through `xdg::` too; a probe points the variables at its own folders.
 - **The chat's keys go to the desktop's keyring** (`plugin/SecretStore.h`: the Secret Service through libsecret,
   loaded at run time, never linked) when a session bus and libsecret are there, else to their FPK1 files. A key's file
   exists only when its last save did not reach the keyring (none ran, or it refused: left locked), so it is newer than
@@ -980,8 +982,9 @@ place (its `products/<key>.cmake`, and its names in the docs).
   cast to `long long` or `unsigned long long` for `%lld` and `%llu`, as the code does everywhere.
 - **The probes there** are every probe, `plugin.mcp` and `plugin.sandbox` too (POSIX child processes; `plugin.sandbox`
   finds the helper's processes through `/proc`), `plugin.linux` (Linux's alone: the folders, the MCP folder, the
-  keyring, the wheel over evdev, the package's install script), and `lint.exports` and `lint.layers`; every one passes,
-  in an amd64 Arch container on Apple silicon too (Rosetta, Mesa's lavapipe, Xvfb with openbox).
+  keyring, the wheel over evdev, the package's install script, the Standalone's settings file, the code window), and
+  `lint.exports` and `lint.layers`; every one passes, in an amd64 Arch container on Apple silicon too (Rosetta, Mesa's
+  lavapipe, Xvfb with openbox).
 - **A row a machine cannot judge is skipped, and says so**, never left out: `probe::skip(P, key, why)`
   (`Tools/probes/common/Probe.h`) prints `SKIP       <key>  <why>` where its SPEC line would be and adds the note
   `skip_<key>` (every character of the key outside `a-z0-9` an underscore: `skip_picture_gpu`) to the probe's results
@@ -1003,10 +1006,12 @@ place (its `products/<key>.cmake`, and its names in the docs).
     names the CPU `VirtualApple`): `dsp.tune`'s `long.seconds` and `long.cancel_at_once`, `plugin.capture`'s
     `size.status_ms` and `size.stop_ms`. On a machine of its own they run;
   - **a JUCE window with no X display** (`probe::noDisplay()`: `$DISPLAY` unset on Linux, where JUCE's X calls end the
-    process, even for a menu shown inside a component): `gui.menus`' and `gui.midi`'s menu pictures (`png.*`). Every
-    other probe is headless (HeadlessHost, SoftRaster) and needs no display. On an X display, a window manager too:
-    JUCE 8.0.4 sets `WM_PROTOCOLS` on each window with an atom it only looks up, which on a bare X server nothing has
-    made, and the X error ends the process (`xvfb-run` alone is not enough; Xvfb with openbox is);
+    process, even for a menu shown inside a component): `gui.menus`' and `gui.midi`'s menu pictures (`png.*`), and
+    `plugin.linux`'s code window (`codewindow.*`: the real editor and its window on the display, which must also give
+    one of them the focus). Every other probe is headless (HeadlessHost, SoftRaster) and needs no display. On an X
+    display, a window manager too: JUCE 8.0.4 sets `WM_PROTOCOLS` on each window with an atom it only looks up, which
+    on a bare X server nothing has made, and the X error ends the process (`xvfb-run` alone is not enough; Xvfb with
+    openbox is);
   - **a premise the machine did not give**: `plugin.reload`'s `wait.table_read_first` (and LISTEN's
     `listen.other_table_no_field`, which needs that read) wants the audio thread's blocks closer than
     `Compiler::audioIdle`'s 20 ms: a try whose blocks came 15 ms apart or more is made again, eight at most, each saying

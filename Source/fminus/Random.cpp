@@ -252,7 +252,13 @@ namespace playground::random
         std::string header(const Program& p, const std::string& what, const Writer& w)
         {
             std::string s = comment(p.title + " (random " + std::to_string(p.seed) + "): " + what + ".", 118);
-            s += "// RANDOM put it together from the library's building blocks: change anything, then RUN (Cmd-Return).\n";
+            // The key as the user's keyboard has it, as the examples' (CMakeLists.txt) and EditorPort.h's shortcutText.
+#if defined(__APPLE__)
+            constexpr const char* kRunKey = "Cmd-Return";
+#else
+            constexpr const char* kRunKey = "Ctrl-Return";
+#endif
+            s += std::string("// RANDOM put it together from the library's building blocks: change anything, then RUN (") + kRunKey + ").\n";
             for (const std::string& f : w.library)
                 s += "#include \"" + f + "\"\n";
             for (const std::string& l : w.panel)

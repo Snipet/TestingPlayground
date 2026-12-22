@@ -128,12 +128,7 @@ namespace playground::ui
     SoftEditorHost::~SoftEditorHost()
     {
         stopTimer();
-        // No menu or chooser calls back into a Panel that is going.
-        dismissMenus();
-        pending_->filesOpen = false;
-        pending_->files = nullptr;
-        chooser_.reset();
-        retiredChooser_.reset();
+        letGo();                                         // no menu or chooser calls back into a Panel that is going
         // A host can close the editor with the mouse still down: the gesture must not stay open.
         panel_->closeGestures();
     }
@@ -286,6 +281,20 @@ namespace playground::ui
         g.setImageResamplingQuality(juce::Graphics::lowResamplingQuality);
         g.drawImageTransformed(image_, juce::AffineTransform::scale(static_cast<float>(getWidth()) / static_cast<float>(image_.getWidth()),
                                                                     static_cast<float>(getHeight()) / static_cast<float>(image_.getHeight())));
+    }
+
+    void SoftEditorHost::parentHierarchyChanged()
+    {
+        if (getPeer() == nullptr)
+        {
+            letGo();                                     // the editor left its window: its menu and chooser go with it
+            return;
+        }
+        if (zoomSteps_.empty())
+            return;
+        updateZoomTarget();                              // the editor's display is known now
+        if (zoomTarget_ != zoomApplied_)
+            applyZoom();
     }
 
     void SoftEditorHost::resized()
@@ -598,6 +607,15 @@ namespace playground::ui
         p.menuOpen = false;
         p.menu = nullptr;
         juce::PopupMenu::dismissAllActiveMenus();
+    }
+
+    void SoftEditorHost::letGo()
+    {
+        dismissMenus();
+        pending_->filesOpen = false;
+        pending_->files = nullptr;
+        chooser_.reset();
+        retiredChooser_.reset();
     }
 
     bool SoftEditorHost::chooseFiles(const funkgui::FileRequest& request, funkgui::FilesCallback done)

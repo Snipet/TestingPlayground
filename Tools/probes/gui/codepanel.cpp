@@ -33,6 +33,9 @@
 //              shows when it attaches); a state from before them shows both;
 //              a second Panel on the processor follows the first's toggle
 //   SCHEMATIC  a netlist's Schematic view: hidden, no dials and no fold's bar, the drawing taller; shown, as before
+//   WORDS      the footer's drawn line under the pointer over every control of the code, the netlist and its Schematic
+//              view, and along the status line, and the status after an edit: the keys and the machine named as this
+//              platform has them (EditorPort.h's shortcutText and kThisMachine), never the other's
 #include "Probe.h"
 
 #include "editor/ChatStyle.h"
@@ -46,6 +49,8 @@
 #include "Library.h"
 #include "Product.h"
 
+#include <funkgui/canvas/PrimList.h>
+#include <funkgui/canvas/Tags.h>
 #include <funkgui/panel/HeadlessGuiScope.h>
 #include <funkgui/panel/HeadlessHost.h>
 #include <funkgui/prefs/UiPreferences.h>
@@ -55,8 +60,12 @@
 
 #include <juce_core/juce_core.h>
 
+#include <cstdint>
 #include <cstdio>
+#include <map>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace pg = playground;
@@ -129,6 +138,24 @@ namespace
     {
         host.click(p.x, p.y);
         host.settle();
+    }
+
+    // The footer's line as drawn (its glyphs, back from the atlas), its spaces left out.
+    std::string footerText(const funkgui::PrimList& f)
+    {
+        static const std::map<std::pair<float, float>, char> glyphs = [] {
+            std::map<std::pair<float, float>, char> m;
+            for (int c = funkgui::FontAtlasSdf::kFirstChar; c <= funkgui::FontAtlasSdf::kLastChar; ++c)
+                if (const auto* g = funkgui::FontService::get().atlas().glyph(static_cast<uint32_t>(c)); g != nullptr)
+                    m[{ g->u0, g->v0 }] = static_cast<char>(c);
+            return m;
+        }();
+        std::string out;
+        for (const funkgui::Prim& p : f.prims)
+            if (p.tag == funkgui::tags::hint && static_cast<int>(p.d2[2] + 0.5f) == static_cast<int>(funkgui::PrimKind::text))
+                if (const auto it = glyphs.find({ p.d0[0], p.d0[1] }); it != glyphs.end())
+                    out += it->second;
+        return out;
     }
 
     std::string guiProgram()
@@ -215,7 +242,7 @@ PROBE(gui, codepanel)
         char line[256] = {};
         panel.codeAssist().specLine(line, sizeof line, sw);
         std::printf("footer: %s\n", line);
-        P.eq("default.footer", std::string(line).rfind("PANEL   SHOWN UNDER THE EDITOR   A CLICK (OR CMD-J) HIDES IT", 0) == 0 ? 1 : 0, 1);
+        P.eq("default.footer", std::string(line).rfind(pg::ui::upper(pg::shortcutText("Panel   shown under the editor   a click (or Cmd-J) hides it")), 0) == 0 ? 1 : 0, 1);
         host.settle();
         writePng(P, host, "gui.codepanel.hover.png");
     }
@@ -241,7 +268,7 @@ PROBE(gui, codepanel)
         P.near("click.switch_follows", static_cast<double>(sw.y), static_cast<double>(panel.editorArea().bottom() - 11.0f), 0.5);
         char line[256] = {};
         panel.codeAssist().specLine(line, sizeof line, sw);
-        P.eq("click.footer", std::string(line).rfind("PANEL   HIDDEN   A CLICK (OR CMD-J) SHOWS IT", 0) == 0 ? 1 : 0, 1);
+        P.eq("click.footer", std::string(line).rfind(pg::ui::upper(pg::shortcutText("Panel   hidden   a click (or Cmd-J) shows it")), 0) == 0 ? 1 : 0, 1);
         host.move(card.centreX(), card.y + 4.0f);
         host.settle();
         writePng(P, host, "gui.codepanel.png");
@@ -511,6 +538,60 @@ PROBE(gui, codepanel)
             host.settle();
             P.eq("schematic.back", !panel.codePanelHidden() && dialsShown(panel) == 3 && same(panel.editorArea(), ed) ? 1 : 0, 1);
         }
+    }
+
+    // ---- WORDS ---------------------------------------------------------------------------------------------------------
+    {
+#if defined(__APPLE__)
+        const std::vector<std::string> others{ "THISCOMPUTER", "CTRL-RETURN", "CTRL-Z", "CTRL-SHIFT-D" };
+        const std::string run = "CMD-RETURN";
+#else
+        const std::vector<std::string> others{ "THISMAC", "CMD-" };
+        const std::string run = "CTRL-RETURN";
+#endif
+        panel.resize(1800, 1000);                        // room for each line whole
+        std::set<std::string> lines;
+        const auto look = [&](funkgui::Point at) {
+            host.move(at.x, at.y);
+            lines.insert(footerText(host.draw()));
+        };
+        const auto sweep = [&] {
+            host.settle();
+            std::vector<funkgui::Point> at;
+            for (const funkgui::A11yItem& it : host.accessibility())
+                at.push_back({ it.bounds.centreX(), it.bounds.centreY() });
+            const funkgui::Rect ed = panel.editorArea();
+            for (float x = ed.x + 6.0f; x < ed.right(); x += 14.0f)
+                at.push_back({ x, ed.bottom() - 11.0f });
+            for (const funkgui::Point p : at)
+                look(p);
+        };
+        sweep();                                         // the netlist's Schematic view
+        panel.setSchematic(false);
+        sweep();                                         // its text
+        click(host, panel.centreOfTab(0));
+        sweep();                                         // the program
+        int wrong = 0;
+        bool runNamed = false;
+        for (const std::string& l : lines)
+        {
+            runNamed = runNamed || l.find(run) != std::string::npos;
+            for (const std::string& o : others)
+                if (l.find(o) != std::string::npos)
+                {
+                    std::printf("footer: %s\n", l.c_str());
+                    ++wrong;
+                }
+        }
+        std::printf("words: %zu footer lines read\n", lines.size());
+        P.ge("words.lines", static_cast<int>(lines.size()), 40);
+        P.eq("words.run_named", runNamed ? 1 : 0, 1);
+        P.eq("words.footer", wrong, 0);
+        panel.editor().setCaret(panel.editor().endPos());
+        host.keys("x");
+        host.settle();
+        std::printf("words: %s\n", panel.statusText().c_str());
+        P.eq("words.status", panel.statusText().find("EDITED: " + run + " RUNS IT") != std::string::npos ? 1 : 0, 1);
     }
 
     return P.finish();

@@ -12,6 +12,9 @@
 //            Funk-<name>-mcp (made, 0700), else $TMPDIR's funk-<uid>/ (made 0700) holding it; a funk-<uid> that is a link
 //            or that others may write into refused (no folder); a socket there listens and takes a connection (AF_UNIX),
 //            its path within sun_path's 108 bytes
+//   SETTINGS the Standalone's settings file (plugin/standalone/SettingsFile.h): ~/.config/<Name>.settings, or
+//            $XDG_CONFIG_HOME's; one an earlier build kept in ~/.<Name>/ moved there with its text, its folder gone; one
+//            there already kept, and the old one left
 //   STANDALONE  the probe as the installed Standalone (hard-linked, else copied, into an app folder beside a
 //            shaderc), started by name through a link in PATH from another folder, as `TestingPlayground` from a
 //            terminal: JUCE's currentExecutableFile is then argv[0] against the working folder (the case reproduced),
@@ -53,11 +56,18 @@
 //            paths, percent-encoded), the new in place; a staging copy a stopped run left goes to the Trash; a dry run
 //            changes nothing; a VST3 place that is a link, and a launcher that is not the script's, left alone and
 //            said; uninstall: every part to the Trash, the links removed, a second one finds nothing; --help
+//   CODEWINDOW  the editor in a window of a process that is no Standalone, as in a host, on the X display (skipped with
+//            none): the code window taken out and focused stays the one X window it opened as, never always on top
+//            (JUCE's X11 window changes that only by being made again, taking the focus from the host each time)
 #include "Probe.h"
 
 #if defined(__linux__)
 #include "FakeClaude.h"
 
+#if defined(FUNKGUI_HAS_BGFX) && FUNKGUI_HAS_BGFX
+#include "editor/Panel.h"
+#include "editor/gpu/CodeWindow.h"
+#endif
 #include "fminus/Shaders.h"
 #include "fminus/Xdg.h"
 #include "mcp/McpProtocol.h"
@@ -70,10 +80,12 @@
 #include "plugin/WheelDriver.h"
 #include "plugin/WheelEvdev.h"
 #include "plugin/WheelMap.h"
+#include "plugin/standalone/SettingsFile.h"
 
 #include "Product.h"
 
 #include <juce_core/juce_core.h>
+#include <juce_gui_basics/juce_gui_basics.h>
 
 #include <fcntl.h>
 #include <linux/input.h>
@@ -95,6 +107,7 @@
 #include <fstream>
 #include <future>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -552,6 +565,83 @@ namespace
     }
 }
 
+// The code window (editor/gpu/CodeWindow.h) on the X display, as a host shows it.
+namespace
+{
+#if defined(FUNKGUI_HAS_BGFX) && FUNKGUI_HAS_BGFX
+    struct HostWindow final : juce::DocumentWindow
+    {
+        HostWindow() : juce::DocumentWindow("Host FX window", juce::Colours::grey, allButtons, true) { setUsingNativeTitleBar(true); }
+        void closeButtonPressed() override {}
+    };
+
+    // The code window's peer watched while the message loop runs: the X windows it was, and whether it was on top. The loop
+    // ends a second and a half after one of the process's windows has the focus and the code window is there (the
+    // editor looks four times a second), or at the deadline.
+    struct CodeWindowWatch final : juce::Timer
+    {
+        std::set<void*> windows;
+        bool onTop = false, focused = false;
+        double started = juce::Time::getMillisecondCounterHiRes(), since = 0.0;
+
+        void timerCallback() override
+        {
+            const double now = juce::Time::getMillisecondCounterHiRes();
+            for (int i = 0; i < juce::ComponentPeer::getNumPeers(); ++i)
+                if (auto* p = juce::ComponentPeer::getPeer(i); p->getComponent().getName().endsWith("Code"))
+                {
+                    windows.insert(p->getNativeHandle());
+                    onTop = onTop || p->getComponent().isAlwaysOnTop();
+                }
+            if (!windows.empty() && !focused && juce::Process::isForegroundProcess())
+            {
+                focused = true;
+                since = now;
+            }
+            if ((focused && now - since > 1500.0) || now - started > 30000.0)
+                juce::MessageManager::getInstance()->stopDispatchLoop();
+        }
+    };
+#endif
+
+    void codeWindow(funkgui::test::Probe& P)
+    {
+        const auto skipped = [&P](const std::string& why) {
+            for (const char* k : { "codewindow.one_window", "codewindow.not_on_top" })
+                probe::skip(P, k, why);
+        };
+#if defined(FUNKGUI_HAS_BGFX) && FUNKGUI_HAS_BGFX
+        if (const std::string why = probe::noDisplay(); !why.empty())
+            return skipped(why);
+        const juce::ScopedJuceInitialiser_GUI gui;
+        pg::Processor processor;                         // no wrapper's: as a host's, no Standalone
+        processor.prepareToPlay(48000.0, 512);
+        auto cw = processor.editorPort().codeWindow();
+        cw.out = true;                                   // the session has the code out: the editor opens its window
+        processor.editorPort().setCodeWindow(cw);
+        const auto editor = std::make_unique<pg::ui::Editor>(
+            processor, pg::ui::editorConfig(), std::make_unique<pg::ui::Panel>(processor.ports(), processor.editorPort()));
+        HostWindow host;
+        host.setContentNonOwned(editor.get(), true);
+        host.setTopLeftPosition(20, 40);
+        host.setVisible(true);
+        CodeWindowWatch watch;
+        watch.startTimer(10);
+        juce::MessageManager::getInstance()->runDispatchLoop();
+        watch.stopTimer();
+        host.clearContentComponent();                    // the editor outlives the window that showed it
+        std::printf("the code window: %zu X windows, %s, %s\n", watch.windows.size(), watch.focused ? "focused" : "never focused",
+                    watch.onTop ? "always on top" : "a plain window");
+        if (!watch.focused)
+            return skipped("no window of the probe's was given the focus: no window manager here, or a busy one");
+        P.eq("codewindow.one_window", static_cast<int64_t>(watch.windows.size()), 1);
+        P.eq("codewindow.not_on_top", watch.onTop ? 1 : 0, 0);
+#else
+        skipped("this build's editor has no code window (FP_WITH_GPU off)");
+#endif
+    }
+}
+
 PROBE(plugin, linux)
 {
     namespace store = pg::chatstore;
@@ -625,6 +715,28 @@ PROBE(plugin, linux)
         fs::create_directory_symlink(run, tmp / "runlink", ec);
         env.set("XDG_RUNTIME_DIR", (tmp / "runlink").string());
         same(P, "folders.runtime.link_refused", pg::xdg::runtimeDir(), "");
+    }
+
+    // ---- SETTINGS ----------------------------------------------------------------------------------------------------------
+    {
+        Env env;
+        const fs::path home = out / "settings-home", old = home / ("." + name), config = out / "config";
+        env.set("HOME", home.string());
+        env.set("XDG_CONFIG_HOME", std::nullopt);
+        fs::create_directories(home);
+        const auto file = [] { return pg::standalone::settingsOptions().getDefaultFile().getFullPathName().toStdString(); };
+        const fs::path at = home / ".config" / (name + ".settings");
+        same(P, "settings.default", file(), at.string());
+        writeText(old / (name + ".settings"), "kept before");
+        same(P, "settings.moved", file(), at.string());
+        same(P, "settings.moved_text", readText(at), "kept before");
+        P.eq("settings.old_folder_gone", fs::exists(old) ? 1 : 0, 0);
+        writeText(old / (name + ".settings"), "older still");
+        same(P, "settings.there_already", file() + " " + readText(at), at.string() + " kept before");
+        same(P, "settings.old_left", readText(old / (name + ".settings")), "older still");
+        env.set("XDG_CONFIG_HOME", config.string());
+        fs::remove_all(old, ec);
+        same(P, "settings.xdg", file(), (config / (name + ".settings")).string());
     }
 
     // ---- MCP --------------------------------------------------------------------------------------------------------------
@@ -1267,6 +1379,9 @@ PROBE(plugin, linux)
         const Run help = runScript(pkg / "install.sh", { "--help" }, env, work, log);
         P.eq("install.help", help.code == 0 && help.out.find("--uninstall") != std::string::npos ? 1 : 0, 1);
     }
+
+    // ---- CODEWINDOW -------------------------------------------------------------------------------------------------------
+    codeWindow(P);
 
     fs::remove_all(tmp, ec);
     return P.finish();

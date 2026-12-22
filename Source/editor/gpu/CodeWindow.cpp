@@ -256,8 +256,11 @@ namespace playground::ui
     void Editor::tick()
     {
         follow();                                        // a session loaded (or an editor opened) with it out or in
+#if !JUCE_LINUX
         // In a host, the window floats over the host's windows (as its plug-in windows do) while the host is the
-        // active app, and is a plain window while another app is (it then sits behind that app's windows).
+        // active app, and is a plain window while another app is (it then sits behind that app's windows). Not on
+        // Linux: JUCE's X11 window changes this only by being made again (a new window takes the focus from the host),
+        // and it cannot tell whether the host is the active app, only whether one of the plugin's own windows is.
         if (window_ != nullptr && processor_.wrapperType != juce::AudioProcessor::wrapperType_Standalone)
         {
             const bool front = juce::Process::isForegroundProcess();
@@ -267,6 +270,7 @@ namespace playground::ui
                 window_->setAlwaysOnTop(front);
             }
         }
+#endif
     }
 
     void Editor::open()

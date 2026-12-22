@@ -1545,9 +1545,9 @@ To add one, add a file there whose first line is `// <Title>: what it is`.
   back; the view you had chosen comes back with it. The session keeps whether it is out, its size and its place: it
   opens where you left it (beside the editor's window the first time, or when that display is gone), and an editor
   closed while it is out (a host's plug-in window) opens it again. In a host it floats over the host's windows, as
-  the plug-in's own window does, while the host is the active app. Claude's picture of the whole editor shows the
-  editor's window as you have it, and says the code is in a window of its own. It is the plugin's editor's (on the
-  GPU; not in a build without it).
+  the plug-in's own window does, while the host is the active app (on Linux it is a window like any other). Claude's
+  picture of the whole editor shows the editor's window as you have it, and says the code is in a window of its own.
+  It is the plugin's editor's (on the GPU; not in a build without it).
 - **The program in a folder**, for VS Code or any editor: the explorer's **FOLDER** section, **Edit in a folder**,
   mirrors the program's files to a folder on disk, `Folders/<name>/` in the projects' folder (the project open's
   name, else the instance's, "Synth 1"; a second instance that wants the same folder gets "Synth 1 2"), and keeps the
@@ -2481,12 +2481,12 @@ macOS:
   later (UTF-8 as its code page), and, as the plugins themselves, the Microsoft Visual C++ Redistributable (x64), which
   most Windows machines already have.
 - **No AU, no signing**: install with the installer (below), or copy the VST3 yourself. The Standalone keeps Windows'
-  own title bar and has a menu bar in the window: File (Settings…, Load State…, Save State As…, Reset to Default
-  State, Exit), Edit, Help. There is no racing wheel in the Standalone (a wheel's MIDI from any MIDI input still
-  reaches the synth).
+  own title bar and has a menu bar in the window: File (Settings…, with Ctrl-, as its key; Load State…, Save State
+  As…, Reset to Default State, Exit), Edit, Help. There is no racing wheel in the Standalone (a wheel's MIDI from any
+  MIDI input still reaches the synth).
 - **Where things live**: the projects in `Documents\Funk\<name>\`; the chat's key and choices in
   `%APPDATA%\Funk\Playground\` (the key encrypted as on macOS, with Windows' own CNG); the Standalone's settings in
-  `%APPDATA%\<name>.settings`; the MCP sockets in `%TEMP%\Funk-<name>-mcp\` (Windows' AF_UNIX sockets).
+  `%APPDATA%\<name>\<name>.settings`; the MCP sockets in `%TEMP%\Funk-<name>-mcp\` (Windows' AF_UNIX sockets).
 - **Pictures the chat reads**: PNG, JPEG and GIF (macOS's ImageIO also reads WebP and HEIC); a project's `.fmpack` is
   written with zlib, and one from macOS (xz) opens as it does there (read with XZ Embedded, the XZ Utils project's
   small decoder, built into the plugin).
@@ -2561,7 +2561,8 @@ headless renderer) and the probes. What differs from macOS:
   `~/.cache/Funk/<name>/Shaders` (`$XDG_CACHE_HOME`), the MCP sockets in `$XDG_RUNTIME_DIR/Funk-<name>-mcp/` (without
   one, in `/tmp/funk-<your uid>/`, which must be a folder of yours that no one else may write into: else there is no
   MCP), and a shader build's temporary folder in `$XDG_RUNTIME_DIR` (unless `$TMPDIR` is set); exports and renders in
-  your Music folder (`XDG_MUSIC_DIR`), the Standalone's settings in `~/.config/<Name>.settings` (JUCE's).
+  your Music folder (`XDG_MUSIC_DIR`), the Standalone's settings in `~/.config/<Name>.settings`
+  (`$XDG_CONFIG_HOME`; a file an earlier build kept in `~/.<Name>/` is moved there).
 - **Claude from outside the plugin.** Anthropic offers Claude Desktop for macOS and Windows (no Linux build of its own
   when this was written), so on Linux the plugin is reached from **Claude Code** or another MCP client: each product's
   MCP server (`<Name>MCP`, which the package installs in `~/.local/lib/Funk/<Name>/server/`) is a stdio server, added

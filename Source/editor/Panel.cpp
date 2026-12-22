@@ -2183,8 +2183,9 @@ namespace playground::ui
             }
             if (pillsShown() && (pillRect(0).contains(pointer_) || pillRect(1).contains(pointer_)))
             {
-                std::snprintf(out, n, "%s   %s   CMD-SHIFT-D SWITCHES THE VIEW", upper(name(active_)).c_str(),
-                              pillRect(0).contains(pointer_) ? "NETLIST: THE TEXT" : "SCHEMATIC: ITS DRAWING, WHICH EDITS THE TEXT");
+                std::snprintf(out, n, "%s   %s   %s", upper(name(active_)).c_str(),
+                              pillRect(0).contains(pointer_) ? "NETLIST: THE TEXT" : "SCHEMATIC: ITS DRAWING, WHICH EDITS THE TEXT",
+                              upper(shortcutText("Cmd-Shift-D switches the view")).c_str());
                 return;
             }
             if (bar_.contains(pointer_))
@@ -2212,22 +2213,21 @@ namespace playground::ui
             if (schematicShown())
             {
                 if (!schematic_.specLine(out, n, pointer_))
-                    std::snprintf(out, n, "%s   SCHEMATIC   CMD-SHIFT-D SHOWS THE NETLIST   CMD-RETURN RUNS THE PROGRAM",
-                                  upper(name(active_)).c_str());
+                    std::snprintf(out, n, "%s   SCHEMATIC   %s", upper(name(active_)).c_str(),
+                                  upper(shortcutText("Cmd-Shift-D shows the netlist   Cmd-Return runs the program")).c_str());
                 return;
             }
             const funkgui::TextPos p = editor().caret();
             const std::string sel = editor().selectedText();
             const std::string file = upper(irShown() ? irName() : name(active_));
+            const std::string keys = upper(shortcutText(irShown() ? "Cmd-F finds   Ctrl-G goes to a line" : "Cmd-Return runs the program"));
             if (irShown())
-                std::snprintf(out, n, "%s   LINE %d   COLUMN %d   READ ONLY   CMD-F FINDS   CTRL-G GOES TO A LINE", file.c_str(),
-                              p.line + 1, p.col + 1);
+                std::snprintf(out, n, "%s   LINE %d   COLUMN %d   READ ONLY   %s", file.c_str(), p.line + 1, p.col + 1, keys.c_str());
             else if (sel.empty())
-                std::snprintf(out, n, "%s   LINE %d   COLUMN %d   CMD-RETURN RUNS THE PROGRAM", file.c_str(),
-                              p.line + 1, p.col + 1);
+                std::snprintf(out, n, "%s   LINE %d   COLUMN %d   %s", file.c_str(), p.line + 1, p.col + 1, keys.c_str());
             else
-                std::snprintf(out, n, "%s   LINE %d   COLUMN %d   %zu SELECTED   CMD-RETURN RUNS THE PROGRAM",
-                              file.c_str(), p.line + 1, p.col + 1, sel.size());
+                std::snprintf(out, n, "%s   LINE %d   COLUMN %d   %zu SELECTED   %s", file.c_str(), p.line + 1, p.col + 1, sel.size(),
+                              keys.c_str());
         }
         funkgui::Point centre() const override { return { editorBounds_.centreX(), editorBounds_.centreY() }; }
         void focusChanged(bool focused) override
@@ -3271,7 +3271,7 @@ namespace playground::ui
         };
         runItem_ = button(TB::Shape::pill, chat::Icon::play, [] { return std::string("Run"); }, false,
                           [] { return TB::Look::primary; }, [this] { runNow(); }, "Run the program",
-                          "RUN   COMPILE THE PROGRAM AND PLAY IT (CMD-RETURN)");
+                          upper(shortcutText("Run   compile the program and play it (Cmd-Return)")));
         examplesItem_ = button(TB::Shape::pill, chat::Icon::book, [] { return std::string("Examples"); }, true,
                                [] { return TB::Look::ghost; }, [this] { openExamples(); }, "Examples",
                                "EXAMPLES   START AFRESH FROM ONE: ITS FILES, THE DIALS AT THEIR DEFAULTS");
@@ -3283,7 +3283,8 @@ namespace playground::ui
                              "RANDOM   A NEW PROGRAM FROM THE LIBRARY'S BUILDING BLOCKS, FOR INSPIRATION");
         projectsItem_ = button(TB::Shape::pill, chat::Icon::list, [this] { return projectLabel(); }, true,
                                [] { return TB::Look::outlined; }, [this] { openProjects(); }, "Projects",
-                               "PROJECTS   SAVE THE PROGRAM ON THIS MAC, A VERSION EACH SAVE (CMD-S); OPEN AN OLDER ONE; ITS PRESETS");
+                               upper(shortcutText(std::string("Projects   save the program on ") + kThisMachine
+                                                  + ", a version each save (Cmd-S); open an older one; its presets")));
         static_cast<TB*>(items_[static_cast<std::size_t>(projectsItem_)].get())->setMenu([this] { projectMenu(); });
         static_cast<TB*>(items_[static_cast<std::size_t>(projectsItem_)].get())->setBranch([this] { return projectBranch(); });
         // The project open's presets, right of the pill: the one before, its name (a click: their list), the next.
@@ -3454,11 +3455,13 @@ namespace playground::ui
         chatsItem_ = add(std::make_unique<B>(
             idFor(), spec(B::Shape::pill, {}, [this] { return chatsLabel(); }, true, [] { return B::Look::ghost; }, {},
                           [this] { openChats(); }, "Chats",
-                          "CHATS   THE PROJECT'S CHATS, KEPT ON THIS MAC ONLY: OPEN ONE, START, RENAME OR DELETE")));
+                          upper(std::string("Chats   the project's chats, kept on ") + kThisMachine
+                                + " only: open one, start, rename or delete"))));
         keyItem_ = add(std::make_unique<B>(
             idFor(), spec(B::Shape::square, [] { return chat::Icon::key; }, {}, false, {}, {}, [this] { openKeyDialog(); },
                           "Model provider and API key",
-                          "API KEY   THE MODEL PROVIDER AND ITS KEY, STORED ENCRYPTED ON THIS MAC, FOR BOTH PLAYGROUND PLUGINS")));
+                          upper(std::string("API key   the model provider and its key, stored encrypted on ") + kThisMachine
+                                + ", for both playground plugins"))));
         chatToggleItem_ = add(std::make_unique<B>(
             idFor(), spec(B::Shape::square, [this] { return chatOpen_ ? chat::Icon::chevronRight : chat::Icon::bubble; }, {},
                           false, {}, {}, [this] { setChatOpen(!chatOpen_); }, "Fold or open the chat",
@@ -3599,7 +3602,7 @@ namespace playground::ui
                 dirty_ = true;
             };
             sp.a11yTitle = "Theme: Graphite or Paper";
-            sp.spec = "THEME   GRAPHITE (DARK) OR PAPER (LIGHT), FOR EVERY PLAYGROUND EDITOR ON THIS MAC";
+            sp.spec = upper(std::string("Theme   Graphite (dark) or Paper (light), for every playground editor on ") + kThisMachine);
             themeItem_ = add(std::make_unique<TB>(idFor(), std::move(sp)));
         }
         frozenItem_ = add(std::make_unique<FrozenItem>(idFor()));   // left of the load, while the dials are frozen
@@ -6264,7 +6267,8 @@ namespace playground::ui
         else
         {
             char buf[96];
-            std::snprintf(buf, sizeof buf, "%s   %s IN %.0f MS", edited_ ? "EDITED: CMD-RETURN RUNS IT" : "RUNNING",
+            std::snprintf(buf, sizeof buf, "%s   %s IN %.0f MS",
+                          edited_ ? upper(shortcutText("Edited: Cmd-Return runs it")).c_str() : "RUNNING",
                           lastPanelOnly_ ? "PANEL UPDATED" : "COMPILED", lastMs_);
             status_ = buf;
         }
