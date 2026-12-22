@@ -285,16 +285,22 @@ namespace playground
 
     std::string asEditorHolds(std::string& text)
     {
+        // A UTF-8 byte order mark, which some editors on Windows write first, is no character of the text's.
+        const bool mark = text.compare(0, 3, "\xEF\xBB\xBF") == 0;
+        if (mark)
+            text.erase(0, 3);
         const std::size_t nul = text.find('\0');            // sanitise reads the text to its first NUL
         const std::string_view kept = std::string_view(text).substr(0, nul);
         const int replaced = outsideAscii(kept);
         const bool lineEnds = kept.find('\r') != std::string_view::npos;
-        if (replaced == 0 && !lineEnds && nul == std::string::npos)
+        if (!mark && replaced == 0 && !lineEnds && nul == std::string::npos)
             return {};
         text = funkgui::TextEditor::sanitise(text);
         std::string out;
+        if (mark)
+            out = "a byte order mark left out";
         if (lineEnds)
-            out = "CR LF line ends read as LF";
+            out += std::string(out.empty() ? "" : "; ") + "CR LF line ends read as LF";
         if (replaced > 0)
             out += (out.empty() ? "" : "; ") + std::to_string(replaced) + (replaced == 1 ? " character" : " characters")
                  + " outside ASCII became '?', as the editor holds ASCII";

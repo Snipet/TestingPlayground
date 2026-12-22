@@ -30,16 +30,33 @@
 //   INCLUDES a library file an #include names but the draft lacks: a read-only copy; host.fm changed in the folder is
 //            written again (the text kept in .conflicts/) and never taken; the library file then added in the plugin:
 //            the folder's own, writable
-//   MANY     a second sync of the same name takes "<name> 2"; once the first stops, the name is free again
+//   MANY     a second sync of the same name takes "<name> 2"; once the first stops, the name is free again; a folder
+//            that cannot be locked at all is an error in words, no other name tried and no folder left behind
 //   RESTART  an edit made in the folder while nothing synced lands when it starts again (the manifest's base); an edit
 //            on both sides meanwhile is a conflict
+//   OLDER    a draft older than the folder's work started on it (a session opened again after a crash): the folder
+//            follows the draft, and what it held, a library file edited there too, is in .conflicts/, with a note; one
+//            started again on its own work keeps nothing aside and says nothing
 //   PROJECT  the draft replaced whole (a project opened): the folder follows (a file gone, a file new); a save in the
 //            folder the sync had not taken by then is a conflict, never overwritten
-//   CRLF     a save with CR LF lands as LF and is not written back
+//   CRLF     a save with CR LF lands as LF and is not written back; one that starts with a byte order mark lands
+//            without it; one in UTF-16 is not taken nor written over, with a note, and keeping it in a conflict is refused
 //   SWITCH   a project with its own host.fm and library file opened over the read-only copies: written there,
 //            writable, no conflict; the project before opened again: the copies written again quietly (nothing kept
 //            aside, no note)
+//   CASE     tabs named as host.fm and as an #included library file but for case (Host.fm): no copy written over them
+//            (a disk that tells no case apart holds one file of the two), with a note; such a tab added while the copy is
+//            there: the copy goes first, kept aside when it was changed; a file there named as a draft's new one but for
+//            case is not written over
 //   GONE     the folder deleted: made again with the draft's files, the draft untouched
+//   FULL     (POSIX: a file size limit, as a full disk) a write cut short leaves the file there whole, with a note, and
+//            is made again once there is room; a conflict whose draft's side cannot be kept aside is not settled; a copy
+//            the disk will not let be written again is kept aside once, whatever it holds
+//   UNREAD   (POSIX: no descriptor left) a folder that cannot be listed is no empty one: the draft untouched, a note
+//            until it can be, and a save then lands; it is looked at every kPollSeconds, an edit waiting or not, and one
+//            away with no place to make it again is said once
+//   LOCKED   a file the plugin deletes that the folder cannot let go of never comes back into the draft; it is noted, and
+//            removed once it can be
 //   WATCH    macOS, FSEvents: a save lands well before the look kept for a missed event (kWatchedSeconds); elsewhere
 //            no watcher: a save lands at the first look kPollSeconds after the last, once it has held still, never sooner
 //   PORT     the processor: off at first; on, a folder under the projects' Folders/ (the path shown from ~), the
@@ -81,6 +98,8 @@
 #include <vector>
 
 #if !defined(_WIN32)
+#include <csignal>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -230,6 +249,46 @@ namespace
         }
         return false;
     }
+    int asideCount(const fs::path& dir)
+    {
+        std::error_code ec;
+        int n = 0;
+        for (fs::directory_iterator it(dir / pg::FolderSync::kConflicts, ec), end; !ec && it != end; it.increment(ec))
+            ++n;
+        return n;
+    }
+    // Whether the folder lists a file spelled just so (there() asks the disk, which may tell no case apart).
+    bool listed(const fs::path& dir, const std::string& name)
+    {
+        std::error_code ec;
+        for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
+            if (it->path().filename().string() == name)
+                return true;
+        return false;
+    }
+    std::string capital(std::string name)
+    {
+        name[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(name[0])));
+        return name;
+    }
+#if !defined(_WIN32)
+    // One of the process's limits, at `most` while this lives.
+    struct Limit
+    {
+        int which;
+        rlimit was{};
+        Limit(int w, rlim_t most) : which(w)
+        {
+            getrlimit(which, &was);
+            rlimit now = was;
+            now.rlim_cur = most;
+            setrlimit(which, &now);
+        }
+        ~Limit() { setrlimit(which, &was); }
+        Limit(const Limit&) = delete;
+        Limit& operator=(const Limit&) = delete;
+    };
+#endif
     bool noted(const pg::FolderState& s, const std::string& part)
     {
         for (const std::string& n : s.notes)
@@ -547,6 +606,22 @@ PROBE(plugin, folder)
         P.eq("many.apart", readFile(root / "Synth 1 2" / "program.fm") == other.draft.files[0].text
                                && readFile(dir / "program.fm") == *fake.text("program.fm") ? 1 : 0, 1);
         second.stop();
+        // Its lock file cannot be opened (a folder is in its place): no other instance's doing, so no other name.
+        fs::create_directories(root / "Stuck" / pg::FolderSync::kLock);
+        pg::FolderSync stuck(other.plugin());
+        std::string words;
+        P.eq("many.lock_error", !stuck.start(root, "Stuck", t, words) && !stuck.on() && words.find("could not lock") != std::string::npos
+                                    && stuck.state("").error == words ? 1 : 0, 1);
+        P.eq("many.lock_error_no_more", there(root / "Stuck 2") ? 0 : 1, 1);
+#if !defined(_WIN32)
+        {
+            const int next = ::dup(0);                      // the lowest descriptor free: none may be opened
+            ::close(next);
+            const Limit none(RLIMIT_NOFILE, static_cast<rlim_t>(next));
+            (void)stuck.start(root, "Fresh", t, words);
+        }
+        P.eq("many.lock_error_leaves_none", stuck.on() || there(root / "Fresh") || there(root / "Fresh 2") ? 0 : 1, 1);
+#endif
     }
 
     // ---- RESTART -------------------------------------------------------------------------------------------------------
@@ -579,6 +654,50 @@ PROBE(plugin, folder)
         passFor(sync, t, 0.5);
     }
 
+    // ---- OLDER ---------------------------------------------------------------------------------------------------------
+    {
+        const std::string lib = pg::kLibrary[0].name, stock = pg::kLibrary[0].source;
+        const std::string saved10 = "#include \"" + lib + "\"\n" + program("float o = 10.0f;");
+        const std::string at12 = "#include \"" + lib + "\"\n" + program("float o = 12.0f;");
+        const std::string mine = "// written at 11:00\n", libAt12 = stock + "// edited at 12:00\n";
+        const fs::path d = root / "Crash";
+        const pg::Draft session{ { { "program.fm", saved10 }, { "lib.fm", kLib } }, 0 };
+        {
+            Fake first;
+            first.draft = session;
+            pg::FolderSync s(first.plugin());
+            (void)s.start(root, "Crash", t, why);
+            passFor(s, t, 0.6);
+            first.set(lib, stock);                          // LIBRARY adds it
+            passFor(s, t, 0.8);
+            writeFile(d / "program.fm", at12);
+            writeFile(d / lib, libAt12);
+            writeFile(d / "mine.fm", mine);
+            passFor(s, t, 0.8);
+            P.eq("older.before", *first.text("program.fm") == at12 && *first.text(lib) == libAt12 && first.index("mine.fm") > 0
+                                     && asideCount(d) == 0 ? 1 : 0, 1);
+        }
+        Fake again;                                         // the session as it was saved, before those edits
+        again.draft = session;
+        {
+            pg::FolderSync s(again.plugin());
+            (void)s.start(root, "Crash", t, why);
+            passFor(s, t, 0.8);
+            P.eq("older.follows_draft", again.draft == session && readFile(d / "program.fm") == saved10 && !there(d / "mine.fm")
+                                            && readFile(d / lib) == stock && readOnly(d / lib) ? 1 : 0, 1);
+            P.eq("older.work_kept", keptAside(d, at12) && keptAside(d, mine) && keptAside(d, libAt12) ? 1 : 0, 1);
+            P.eq("older.noted", noted(s.state(""), "mine.fm, program.fm: the folder's kept in .conflicts") ? 1 : 0, 1);
+            P.eq("older.kept_once", asideCount(d), 3);
+            again.set("program.fm", saved10 + "// typed\n");   // agreed on here since: an edit as any
+            passFor(s, t, 0.8);
+            P.eq("older.then_quiet", readFile(d / "program.fm") == saved10 + "// typed\n" && asideCount(d) == 3 ? 1 : 0, 1);
+        }
+        pg::FolderSync s(again.plugin());
+        (void)s.start(root, "Crash", t, why);
+        passFor(s, t, 0.8);
+        P.eq("older.reopened_quiet", asideCount(d) == 3 && s.state("").notes.empty() ? 1 : 0, 1);
+    }
+
     // ---- PROJECT -------------------------------------------------------------------------------------------------------
     {
         const std::string libName = pg::kLibrary[0].name;
@@ -601,6 +720,30 @@ PROBE(plugin, folder)
         passFor(sync, t, 1.0);
         P.eq("crlf.lf", *fake.text("b.fm") == "// one\n// two\n" ? 1 : 0, 1);
         P.eq("crlf.not_bounced", readFile(dir / "b.fm") == "// one\r\n// two\r\n" ? 1 : 0, 1);
+        // "UTF-8 with signature": the mark is no character of the program's.
+        const std::string marked = "\xEF\xBB\xBF// marked\n";
+        writeFile(dir / "b.fm", marked);
+        passFor(sync, t, 1.0);
+        P.eq("crlf.mark_left_out", *fake.text("b.fm") == "// marked\n" && readFile(dir / "b.fm") == marked ? 1 : 0, 1);
+        // UTF-16, as Notepad's "Unicode": no text the editor holds.
+        std::string wide = "\xFF\xFE";
+        for (const char c : std::string("// wide\n"))
+            wide += std::string(1, c) + '\0';
+        writeFile(dir / "b.fm", wide);
+        passFor(sync, t, 1.0);
+        P.eq("crlf.utf16_not_taken", *fake.text("b.fm") == "// marked\n" && noted(sync.state(""), "b.fm: not a text file") ? 1 : 0, 1);
+        fake.set("b.fm", "// typed\n");
+        passFor(sync, t, 1.0);
+        P.eq("crlf.utf16_not_written_over", readFile(dir / "b.fm") == wide ? 1 : 0, 1);
+        writeFile(dir / "b.fm", "// theirs\n");             // both changed: a conflict, whose folder's side is then UTF-16
+        passFor(sync, t, 1.0);
+        writeFile(dir / "b.fm", wide);
+        passFor(sync, t, 1.0);
+        P.eq("crlf.utf16_keep_folder_refused", !sync.resolve("b.fm", false, t, why) && why.find("not a text file") != std::string::npos
+                                                   && *fake.text("b.fm") == "// typed\n" ? 1 : 0, 1);
+        P.eq("crlf.utf16_keep_plugin", sync.resolve("b.fm", true, t, why) && readFile(dir / "b.fm") == "// typed\n" && keptAside(dir, wide)
+                                           ? 1 : 0, 1);
+        passFor(sync, t, 0.5);
     }
 
     // ---- SWITCH (a project with its own file of a copy's name) ---------------------------------------------------------
@@ -667,6 +810,194 @@ PROBE(plugin, folder)
         P.eq("gone.made_again", readFile(dir / "program.fm") == before.files[0].text && readFile(dir / "b.fm") == *fake.text("b.fm")
                                     ? 1 : 0, 1);
         P.eq("gone.draft_untouched", fake.draft == before ? 1 : 0, 1);
+    }
+
+    // ---- CASE ----------------------------------------------------------------------------------------------------------
+    {
+        const std::string lib = pg::kLibrary[0].name, stock = pg::kLibrary[0].source, ownLib = capital(lib);
+        const std::string including = "#include \"" + lib + "\"\n" + program("float c = 1.0f;");
+        const fs::path d = root / "Case";
+        Fake own;
+        own.draft.files = { { "program.fm", including }, { "lib.fm", kLib }, { ownLib, "// my own\n" }, { "Host.fm", "// my host\n" } };
+        pg::Draft held = own.draft;
+        pg::FolderSync s(own.plugin());
+        (void)s.start(root, "Case", t, why);
+        passFor(s, t, 2.0);
+        P.eq("case.draft_kept", own.draft == held ? 1 : 0, 1);
+        P.eq("case.files_kept", readFile(d / ownLib) == "// my own\n" && readFile(d / "Host.fm") == "// my host\n" ? 1 : 0, 1);
+        P.eq("case.no_copies", listed(d, lib) || listed(d, "host.fm") ? 0 : 1, 1);
+        P.eq("case.noted", noted(s.state(""), lib + ": the program has " + ownLib) && noted(s.state(""), "host.fm: the program has Host.fm")
+                               ? 1 : 0, 1);
+        // The tabs gone: the copies; then such a tab again, one copy as it was written and one changed there.
+        own.draft.files = { { "program.fm", including }, { "lib.fm", kLib } };
+        passFor(s, t, 1.6);
+        P.eq("case.copies_back", readFile(d / lib) == stock && listed(d, lib) && listed(d, "host.fm") && !listed(d, ownLib) ? 1 : 0, 1);
+        s.stop();                                           // ... changed while nothing synced, so it is no save restored
+        std::error_code ec;
+        fs::permissions(d / "host.fm", fs::perms::owner_write, fs::perm_options::add, ec);
+        writeFile(d / "host.fm", "// changed there\n");
+        own.draft = held;
+        (void)s.start(root, "Case", t, why);
+        passFor(s, t, 2.0);
+        P.eq("case.added_over_copies", own.draft == held && readFile(d / ownLib) == "// my own\n" && readFile(d / "Host.fm") == "// my host\n"
+                                           && !listed(d, lib) && !listed(d, "host.fm") ? 1 : 0, 1);
+        P.eq("case.changed_copy_kept", keptAside(d, "// changed there\n") ? 1 : 0, 1);
+        // A file there the plugin cannot take, its name a new tab's but for case: not written over.
+        const std::string large(pg::FolderSync::kMaxBytes + 1, '/');
+        writeFile(d / "big.fm", large);
+        passFor(s, t, 0.5);
+        own.set("Big.fm", "// big\n");
+        passFor(s, t, 1.0);
+        P.eq("case.twin_not_written_over", readFile(d / "big.fm") == large && noted(s.state(""), "Big.fm: the folder has big.fm") ? 1 : 0, 1);
+    }
+
+    // ---- FULL and UNREAD -----------------------------------------------------------------------------------------------
+#if !defined(_WIN32)
+    {
+        std::signal(SIGXFSZ, SIG_IGN);                      // a write past the limit fails, as on a full disk
+        const fs::path d = root / "Full";
+        const std::string first = program("float f = 1.0f;"), second = program("float f = 2.0f;");
+        Fake f;
+        f.draft.files = { { "program.fm", first }, { "lib.fm", kLib } };
+        pg::FolderSync s(f.plugin());
+        (void)s.start(root, "Full", t, why);
+        passFor(s, t, 0.8);
+        f.set("program.fm", second);
+        {
+            const Limit disk(RLIMIT_FSIZE, 32);
+            passFor(s, t, 1.0);
+        }
+        P.eq("full.file_whole", readFile(d / "program.fm") == first && !tempLeft(d) ? 1 : 0, 1);
+        P.eq("full.noted", noted(s.state(""), "program.fm: could not be written") && f.writes == 0 ? 1 : 0, 1);
+        passFor(s, t, 1.0);
+        P.eq("full.written_once_room", readFile(d / "program.fm") == second && !noted(s.state(""), "could not be written") ? 1 : 0, 1);
+        // A conflict settled for the folder's side while the draft's cannot be kept: refused, the draft as it was.
+        const std::string mine = program("float f = 3.0f;"), theirs = program("float f = 4.0f;");
+        f.set("program.fm", mine);
+        writeFile(d / "program.fm", theirs);
+        passFor(s, t, 1.0);
+        bool settled = true;
+        {
+            const Limit disk(RLIMIT_FSIZE, 32);
+            settled = s.resolve("program.fm", false, t, why);
+        }
+        P.eq("full.conflict_held", !settled && *f.text("program.fm") == mine && s.state("").conflicts.size() == 1u && asideCount(d) == 0
+                                       ? 1 : 0, 1);
+        P.eq("full.conflict_then", s.resolve("program.fm", false, t, why) && *f.text("program.fm") == theirs && keptAside(d, mine) ? 1 : 0, 1);
+        passFor(s, t, 0.5);
+
+        // A copy that is no text of the editor's (UTF-16) where the disk refuses the plugin's: kept aside once, however
+        // often the write is tried.
+        const std::string wide("\xFF\xFE/\0/\0", 6);
+        std::error_code ec;
+        fs::permissions(d / "host.fm", fs::perms::owner_write, fs::perm_options::add, ec);
+        writeFile(d / "host.fm", wide);
+        const int held = asideCount(d);
+        {
+            const Limit disk(RLIMIT_FSIZE, 32);
+            passFor(s, t, 1.5);
+        }
+        P.eq("full.copy_kept_once", asideCount(d) - held == 1 && keptAside(d, wide) && readFile(d / "host.fm") == wide
+                                        && noted(s.state(""), "host.fm: could not be written") ? 1 : 0, 1);
+        passFor(s, t, 1.0);
+        P.eq("full.copy_written_then", readFile(d / "host.fm") == pg::Patch::hostSource() && asideCount(d) - held == 1 ? 1 : 0, 1);
+
+        const pg::Draft before = f.draft;
+        {
+            const int next = ::dup(0);                      // the lowest descriptor free: none may be opened
+            ::close(next);
+            const Limit none(RLIMIT_NOFILE, static_cast<rlim_t>(next));
+            passFor(s, t, 1.0);
+        }
+        P.eq("unread.draft_untouched", f.draft == before ? 1 : 0, 1);
+        P.eq("unread.noted", noted(s.state(""), "the folder could not be read") ? 1 : 0, 1);
+        writeFile(d / "lib.fm", "// after\n");
+        passFor(s, t, 0.8);
+        P.eq("unread.then_lands", *f.text("lib.fm") == "// after\n" && f.draft.files.size() == 2u
+                                      && !noted(s.state(""), "could not be read") ? 1 : 0, 1);
+
+        // A folder that cannot be read is looked at every kPollSeconds, an edit that waits for it or not: the timer's own
+        // passes, none forced.
+        const auto timer = [&](double seconds) {
+            for (const double end = t + seconds; t < end; t += 0.05)
+                s.pass(t);
+        };
+        f.set("lib.fm", "// typed while it could not be read\n");
+        {
+            const int next = ::dup(0);
+            ::close(next);
+            const Limit none(RLIMIT_NOFILE, static_cast<rlim_t>(next));
+            timer(1.0);
+            s.pass(t, true);                                // the last look that failed, now
+        }
+        t += 0.05;
+        if (s.watching())
+            probe::skip(P, "unread.waits", "a watcher's word may bring a look sooner");
+        else
+        {
+            timer(pg::FolderSync::kPollSeconds - 0.1);
+            P.eq("unread.waits", readFile(d / "lib.fm") == "// after\n" ? 1 : 0, 1);
+        }
+        timer(1.0);
+        P.eq("unread.then_written", readFile(d / "lib.fm") == "// typed while it could not be read\n" ? 1 : 0, 1);
+        // Away with the folder it is in, and nowhere to make it again: said once, not at each look.
+        const fs::path home = root / "Home", away = root / "Home away";
+        Fake g;
+        g.draft = f.draft;
+        pg::FolderSync far(g.plugin());
+        (void)far.start(home, "Far", t, why);
+        passFor(far, t, 0.8);
+        fs::rename(home, away, ec);
+        writeFile(home, "");                                // no folder can be made in a file
+        g.set("lib.fm", "// typed while it was away\n");
+        const uint64_t from = far.revision();
+        for (const double end = t + 2.0; t < end; t += 0.05)
+            far.pass(t);
+        std::printf("a folder away for 2 s, an edit waiting: %llu revisions\n", static_cast<unsigned long long>(far.revision() - from));
+        P.eq("unread.away_said_once", noted(far.state(""), "the folder could not be read") && !noted(far.state(""), "made again")
+                                          && far.revision() - from <= 1u && g.writes == 0 ? 1 : 0, 1);
+        far.stop();
+        fs::remove(home, ec);
+    }
+#endif
+
+    // ---- LOCKED --------------------------------------------------------------------------------------------------------
+    {
+        const fs::path d = root / "Locked";
+        Fake f;
+        f.draft.files = { { "program.fm", program("float l = 1.0f;") }, { "lib.fm", kLib }, { "a-only.fm", "// A's\n" } };
+        pg::FolderSync s(f.plugin());
+        (void)s.start(root, "Locked", t, why);
+        passFor(s, t, 0.8);
+        bool held = true;
+        const auto projectB = [&] {
+            f.draft.files.pop_back();
+            passFor(s, t, 2.0);
+        };
+#if defined(_WIN32)
+        {
+            const std::ifstream open(d / "a-only.fm");      // open, as the C++ runtime opens it: not to be deleted
+            projectB();
+            held = there(d / "a-only.fm");
+        }
+#else
+        held = ::geteuid() != 0;                            // root removes what it likes
+        if (held)
+        {
+            fs::permissions(d, fs::perms::owner_write, fs::perm_options::remove);   // no entry of it may go
+            projectB();
+            fs::permissions(d, fs::perms::owner_write, fs::perm_options::add);
+        }
+#endif
+        if (!held)
+            probe::skip(P, "locked.never_back", "nothing here keeps a file from being removed (root)");
+        else
+        {
+            P.eq("locked.never_back", f.index("a-only.fm") < 0 && f.writes == 0 ? 1 : 0, 1);
+            P.eq("locked.noted", noted(s.state(""), "a-only.fm: could not be removed") ? 1 : 0, 1);
+            passFor(s, t, 1.0);
+            P.eq("locked.then_removed", !there(d / "a-only.fm") && f.index("a-only.fm") < 0 && s.state("").notes.empty() ? 1 : 0, 1);
+        }
     }
 
     // ---- WATCH ---------------------------------------------------------------------------------------------------------

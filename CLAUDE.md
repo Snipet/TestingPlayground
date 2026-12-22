@@ -517,7 +517,9 @@ place (its `products/<key>.cmake`, and its names in the docs).
   keep dials: `Learn::bind` follows the controls on every `apply`, a mapping with no dial of its name waits), a channel
   and a control, 7 or 14 bits; one control a dial and one dial a control (`tidy`). The audio thread only notes control
   changes (`Processor::midiControls`, in `hostBlock`, bypassed or not, only while `listening()`: atomics, no lock, no
-  allocation): learning's first control and the controls seen (for a 14-bit pair), and each mapped slot's newest value.
+  allocation): learning's first control and the controls seen (for a 14-bit pair), where each pair's MSB stands (its
+  LSB may come alone), and each mapped slot's newest value, with the binding it came under (`rebind`: a slot may mean
+  another dial after a bind, so `tick` drops a value of an older one).
   The message thread writes them (`pollMidi`, on a timer of its own at 60 Hz that poll() starts while there is
   anything to listen for and that stops itself when idle; the probes call it with their own clock) through the dial's
   port, as the editor's hand writes: a touch one gesture (begun by the first value that moves the dial, ended
@@ -1185,12 +1187,20 @@ place (its `products/<key>.cmake`, and its names in the docs).
   side it has not compared, the folder's changes are taken only once its listing held still 0.15 s (an editor's save
   in steps; a file's size, time and identity, its inode, so that a save renaming a new file in is seen within one tick
   of the file clock too, which on Linux before 6.13 moves by the kernel's tick), and a write of the plugin's goes only
-  right after a look that found the file as last seen. The texts are
-  compared as the editor holds them (`TextEditor::sanitise`). The program (the first file) is never deleted from the
+  right after a look that found the file as last seen. A base the manifest gave is an earlier instance's word
+  (`unmet_`, until both sides agree on the file here): this draft may be older than it (a session opened again after a
+  crash) or another program's, so the folder's file is kept in `.conflicts/`, with a note, before it is written over or
+  removed. A folder that cannot be listed is never an empty one (nothing is decided, and an edit that
+  waits asks for no look sooner than `kPollSeconds`), and what the disk refuses is a condition and tried again, its base
+  kept: a new write closes its stream before it asks whether it held. The texts are
+  compared as the editor holds them (`TextEditor::sanitise`, after a byte order mark; a file with a NUL is no text,
+  neither taken nor written over). The program (the first file) is never deleted from the
   folder's side; a name `validFileName` refuses, a 17th file, an editor's swap file stay there (a note); host.fm and a
   library file an `#include` names that the draft lacks are read-only copies, never taken (host.fm in the draft would
   shadow the plugin's); a copy as written is a base, so a draft file of its name (a project's own) is the plugin's
   change over it, and a draft file that becomes a copy is written over quietly when the folder's is as last agreed.
+  Two names equal but for case are one file on the Mac's and Windows' disks: no copy, and no write of a draft file, goes
+  over a file the listing spells otherwise (`twinOf`), and removals come before writes.
   One instance a folder (`.fmsync-lock`, flock); the folder is the instance's, so a project opened or a state loaded
   flows out as any edit (a save not yet taken is then a conflict). The audio thread never sees any of it; the editor
   reads it through `EditorPort::folder` and `folderRevision`. Probes never launch an app: `openFolder` goes to
@@ -1848,8 +1858,12 @@ place (its `products/<key>.cmake`, and its names in the docs).
   FolderSync's read-only copies (its manifest's `copy` lines, `.fmsync`; and a host.fm of `Patch::hostSource()`'s
   text), before kMaxFiles. An effect's own input (`readWav`: formats 1 and 3, plain or WAVE_FORMAT_EXTENSIBLE) longer
   than a render plays of it (`longestAt` and the tail) is refused, never cut; a request may come through a pipe; a
-  signal removes the `.part` it was writing. It has no samples (the plugin's session and projects keep them; no folder
-  does: FolderSync mirrors text files alone), so a program whose compile read a `#pragma sample` line
+  signal removes the `.part` it was writing; what is no file (`/dev/null`, a pipe) is written to as it is, never renamed
+  over; so is a descriptor by its name (`/dev/stdout`, `/dev/fd/N`: `placeOf` follows a link a step at a time and stops
+  there, and the write goes through a `dup` of it, one offset with stdout), whatever file it is redirected to; and a
+  link's file is replaced, there or not yet, never the link. It has no samples (the plugin's session
+  and projects keep them; no folder does: FolderSync mirrors text files alone), so a program whose compile read a
+  `#pragma sample` line
   (`Recipe::samples` not empty) is refused, exit 1, naming them, after `--list-fields` and before anything renders:
   never rendered silent where it reads one. A renderer that loads samples needs a folder that holds them first.
 - **set_checks** (`dsp/Goals.h`): checks are goals (a metric with min, max or a target and a tolerance) with a label
@@ -2268,8 +2282,9 @@ place (its `products/<key>.cmake`, and its names in the docs).
   else nothing comes in; a
   folder's hidden files, its other files and FolderSync's read-only copies (`.fmsync`'s copy lines, and a host.fm or a
   library file of this build's text) are left out and named; CR LF and what the editor does not hold become what
-  `TextEditor::sanitise` makes them, each said (CR LF read as LF; the characters made '?' counted); added, or replacing
-  the editor's file of that name, the program staying the first; never marked seen (Claude has not read them: the next
+  `TextEditor::sanitise` makes them, each said (CR LF read as LF; the characters made '?' counted; a byte order mark
+  left out); added, or replacing the editor's file of that name, the program staying the first; never marked seen
+  (Claude has not read them: the next
   state sends them), and the user's files only read. `to` writes the editor's files as they are, each through a
   temporary moved into place, to a new folder of the name given (a name, not a path) in `exportsFolder()`, the user's
   Music folder's `<Company>/<Name>/Programs` (the probe's sandbox's `programs/` under CTest), a number after a name

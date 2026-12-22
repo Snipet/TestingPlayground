@@ -7,12 +7,17 @@
 //           wheel's controls (16 to 24, 48 to 51) refused on channel 1 while the Standalone's wheel is on, and learned
 //           as any other elsewhere (another channel, no wheel on); describe(); tidy() keeps one control a dial and one
 //           dial a control (the later wins), a 14-bit pair only from 0 to 31, a channel 1 to 16, a wheel's control
+//   ALONE   MidiLearn alone: a 14-bit pair's LSB that comes with no MSB before it (a session just loaded, a dial back
+//           after a program without it, while the MSB moved unheard) moves nothing, and is taken with the MSB once one
+//           has come; a control sent on another thread while programs that hold its dial in another slot are bound in
+//           turn never moves another dial
 //   LEARN   learnMidi(cutoff), then CC 74 on channel 3: cutoff learns it (the port's view: its words, learning over), the
 //           control that taught it moving nothing; the journal says so
 //   MOVE    CC 74 moves cutoff (127: 1, 0: 0) through the dial's port: one host gesture for the touch, ended kTouchMs
 //           after its last control change; another channel's CC 74 moves nothing; an int dial learned lands on its
 //           values (64 of 127: the middle of three); the moves are the user's in the journal
-//   FINE    a 14-bit pair (CC 7, then CC 39) learned as one: (MSB << 7 | LSB) / 16383, an MSB alone resetting its LSB;
+//   FINE    a 14-bit pair (CC 7, then CC 39) learned as one: (MSB << 7 | LSB) / 16383, an MSB alone resetting its LSB,
+//           an LSB alone right after learning taken with the MSB that taught it;
 //           a control 0 to 31 with no LSB is learned as 7 bits after kPairMs
 //   AGAIN   learning a control another dial has takes it from that dial; a dial learns one control (its old one goes)
 //   WHEEL   in a host (no racing wheel) a dial learns CC 16 as any control; in the Standalone with its wheel on (made-up
@@ -55,11 +60,13 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <initializer_list>
 #include <optional>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -254,6 +261,68 @@ PROBE(plugin, midi)
                                                           { "w", 1, 16, false } } ? 1 : 0, 1);
     }
 
+    // ---- ALONE ---------------------------------------------------------------------------------------------------------
+    {
+        const auto program2 = [](const char* a, const char* b) {
+            pg::Controls c{};
+            for (const auto& [slot, name] : { std::pair{ 0, a }, std::pair{ 1, b } })
+            {
+                pg::Control& k = c[static_cast<std::size_t>(slot)];
+                k.used = true;
+                std::snprintf(k.name, sizeof k.name, "%s", name);
+            }
+            return c;
+        };
+        const pg::Controls ab = program2("cutoff", "volume"), ba = program2("volume", "cutoff"), none = program2("mix", "volume");
+        ml::Learn l;
+        ml::Learn::Tick t;
+        double ms = 0.0;
+        const auto send = [&](int cc, int value) {           // as the processor's audio thread does
+            if (l.listening())
+                l.controlChange(0, cc, value);
+        };
+        const auto moved = [&]() -> double {                 // cutoff's move since the last tick (-1: none)
+            l.tick(ms += 10.0, t);
+            return t.moves.size() == 1u && t.moves[0].slot == 0 ? static_cast<double>(t.moves[0].value) : -1.0;
+        };
+        l.bind(ab);
+        l.setMappings({ { "cutoff", 1, 7, true } });
+        send(39, 12);
+        P.eq("alone.lsb_waits_for_msb", moved() < 0.0 ? 1 : 0, 1);
+        send(7, 64);
+        send(39, 12);
+        P.near("alone.lsb_with_msb", moved(), (64.0 * 128.0 + 12.0) / 16383.0, 1e-6);
+        l.bind(none);
+        send(7, 100);                                        // nobody listens
+        l.bind(ab);
+        send(39, 5);
+        P.eq("alone.lsb_waits_again", moved() < 0.0 ? 1 : 0, 1);
+
+        l.setMappings({ { "cutoff", 1, 74, false } });
+        std::atomic<bool> stop{ false };
+        std::thread audio([&] {
+            for (int k = 0; !stop.load(); ++k)
+                send(74, k & 127);
+        });
+        int wrong = 0, right = 0;
+        for (int n = 0; n < 40000 || (right == 0 && n < 4000000); ++n)
+        {
+            l.bind((n & 1) != 0 ? ba : ab);
+            const int cutoff = n & 1;
+            for (int k = 0; k < 2; ++k)
+            {
+                l.tick(ms += 1.0, t);
+                for (const ml::Learn::Move& m : t.moves)
+                    ++(m.slot == cutoff ? right : wrong);
+            }
+        }
+        stop.store(true);
+        audio.join();
+        std::printf("alone: 40000 programs bound, %d moves of the dial learned, %d of another\n", right, wrong);
+        P.eq("alone.bound_moves_no_other", wrong, 0);
+        P.eq("alone.bound_moves_its_own", right > 0 ? 1 : 0, 1);
+    }
+
     if constexpr (!kInstrument)
     {
         // ---- EFFECT ----------------------------------------------------------------------------------------------------
@@ -357,6 +426,9 @@ PROBE(plugin, midi)
         block(p, { { 1, 7, 10 }, { 1, 39, 20 } });
         p.pollMidi(now += 10.0);
         P.eq("fine.learned", wordsOf(p, drive) == "CC 7 and 39 (14-bit) on channel 1" ? 1 : 0, 1);
+        block(p, { { 1, 39, 21 } });                    // its MSB as it was: 10, sent while it learned
+        p.pollMidi(now += 10.0);
+        P.near("fine.lsb_after_learning", static_cast<double>(valueOf(p, drive)), (10.0 * 128.0 + 21.0) / 16383.0, 1e-6);
         block(p, { { 1, 7, 64 }, { 1, 39, 64 } });
         p.pollMidi(now += 10.0);
         P.near("fine.value", static_cast<double>(valueOf(p, drive)), (64.0 * 128.0 + 64.0) / 16383.0, 1e-6);

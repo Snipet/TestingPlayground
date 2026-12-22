@@ -13,7 +13,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <fstream>
 #include <iterator>
@@ -68,14 +70,24 @@ namespace playground
             }
             return true;
         }
-        std::string editorText(std::string_view text)
+        // ... after a UTF-8 byte order mark, which some editors on Windows write first: no character of the program's.
+        std::string_view withoutMark(std::string_view text) noexcept
         {
+            return text.substr(0, 3) == "\xEF\xBB\xBF" ? text.substr(3) : text;
+        }
+        std::string editorText(std::string_view raw)
+        {
+            const std::string_view text = withoutMark(raw);
             return plain(text) ? std::string(text) : funkgui::TextEditor::sanitise(text);
         }
-        uint64_t editorHash(std::string_view text)
+        uint64_t editorHash(std::string_view raw)
         {
+            const std::string_view text = withoutMark(raw);
             return plain(text) ? FolderSync::hashOf(text) : FolderSync::hashOf(funkgui::TextEditor::sanitise(text));
         }
+        // A file that holds a NUL is no text the editor can take (UTF-16, say): its sanitise would read it to the first.
+        bool holdsNul(std::string_view raw) noexcept { return raw.find('\0') != std::string_view::npos; }
+        constexpr const char* kNotText = "not a text file (UTF-16?)";
 
         std::string hex(uint64_t h)
         {
@@ -177,25 +189,37 @@ namespace playground
 
     // ---- the folder and its lock ------------------------------------------------------------------------------------
 
-    bool FolderSync::lock(const fs::path& dir)
+    FolderSync::Lock FolderSync::lock(const fs::path& dir, std::string& why)
     {
         const fs::path p = dir / kLock;
+        const auto failed = [&why](int error) {
+            why = std::generic_category().message(error);
+            return Lock::failed;
+        };
 #if defined(_WIN32)
         int fd = -1;
-        if (_wsopen_s(&fd, p.c_str(), _O_RDWR | _O_CREAT | _O_BINARY, _SH_DENYRW, _S_IREAD | _S_IWRITE) != 0 || fd < 0)
-            return false;                                // another instance has it open
+        if (const int error = _wsopen_s(&fd, p.c_str(), _O_RDWR | _O_CREAT | _O_BINARY, _SH_DENYRW, _S_IREAD | _S_IWRITE);
+            error != 0 || fd < 0)
+        {
+            // EACCES says both "in use" and "not allowed": the system's own error tells them apart.
+            unsigned long cause = 0;
+            _get_doserrno(&cause);
+            constexpr unsigned long kSharingViolation = 32;     // ERROR_SHARING_VIOLATION: another instance has it open
+            return cause == kSharingViolation ? Lock::held : failed(error);
+        }
 #else
         const int fd = ::open(p.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
         if (fd < 0)
-            return false;
-        if (::flock(fd, LOCK_EX | LOCK_NB) != 0)         // another instance (this process's too) holds it
+            return failed(errno);
+        if (::flock(fd, LOCK_EX | LOCK_NB) != 0)
         {
+            const int error = errno;
             ::close(fd);
-            return false;
+            return error == EWOULDBLOCK ? Lock::held : failed(error);   // held: another instance's (this process's too)
         }
 #endif
         lockFd_ = fd;
-        return true;
+        return Lock::mine;
     }
 
     void FolderSync::unlock()
@@ -228,7 +252,7 @@ namespace playground
         {
             const std::string candidate = n == 1 ? tidy : tidy + " " + std::to_string(n);
             const fs::path dir = root / pathOf(candidate);
-            fs::create_directories(dir, ec);
+            const bool made = fs::create_directories(dir, ec);
             if (!fs::is_directory(dir, ec))
             {
                 why = "could not make the folder \"" + candidate + "\"";
@@ -236,12 +260,28 @@ namespace playground
                 bump();
                 return false;
             }
-            if (!lock(dir))
+            std::string reason;
+            const Lock got = lock(dir, reason);
+            if (got == Lock::held)
                 continue;                                // another instance syncs with it
+            if (got == Lock::failed)
+            {
+                // No other name would do better: said, and the folder this call made taken away again.
+                if (made)
+                {
+                    fs::remove(dir / kLock, ec);
+                    fs::remove(dir, ec);
+                }
+                why = "could not lock the folder \"" + candidate + "\": " + reason;
+                error_ = why;
+                bump();
+                return false;
+            }
             name_ = candidate;
             folder_ = dir;
             on_ = true;
             base_.clear();
+            unmet_.clear();
             copies_.clear();
             seen_.clear();
             listing_.clear();
@@ -279,9 +319,13 @@ namespace playground
         if (flush && plugin_.draft)
         {
             const Draft d = plugin_.draft();
-            listing_ = list(d);
-            listedAt_ = -1.0e9;
-            decide(0.0, d, true, true);
+            std::map<std::string, Stat> l;
+            if (list(d, l))
+            {
+                listing_ = std::move(l);
+                listedAt_ = -1.0e9;
+                decide(0.0, d, true, true);
+            }
         }
         saveManifest();
         if (watch_)
@@ -320,7 +364,10 @@ namespace playground
             if (std::sscanf(line.c_str() + 5, "%16llx", reinterpret_cast<unsigned long long*>(&h)) != 1 || name.empty())
                 continue;
             if (kind == "base")
+            {
                 base_[name] = h;
+                unmet_.insert(name);
+            }
             else if (kind == "copy")
                 copies_[name] = h;
         }
@@ -339,13 +386,32 @@ namespace playground
         {
             std::ofstream out(temp, std::ios::binary | std::ios::trunc);
             out << text;
+            out.close();                                 // a full disk is only told as the buffer goes
             if (!out)
+            {
+                std::error_code ec;
+                fs::remove(temp, ec);
                 return;
+            }
         }
         std::error_code ec;
         fs::rename(temp, folder_ / kManifest, ec);
         if (!ec)
             manifestDirty_ = false;
+    }
+
+    void FolderSync::setBase(const std::string& name, uint64_t hash)
+    {
+        base_[name] = hash;
+        unmet_.erase(name);
+        manifestDirty_ = true;
+    }
+
+    void FolderSync::dropBase(const std::string& name)
+    {
+        unmet_.erase(name);
+        if (base_.erase(name) > 0)
+            manifestDirty_ = true;
     }
 
     void FolderSync::writeExtras()
@@ -361,7 +427,7 @@ namespace playground
                 << "- A new file here (.fm, .gui, .cir, .sc, .sh) becomes one of the program's files; a file renamed or deleted here is\n"
                 << "  renamed or deleted there. The program, the first file, deleted here is written back: delete it in the plugin.\n"
                 << "- When a file changed on both sides, neither is written: the plugin asks which to keep, and the other is kept\n"
-                << "  in `.conflicts/`.\n"
+                << "  in `.conflicts/`; so is a file of an earlier session's work that the session opened here replaces.\n"
                 << "- `host.fm` is the plugin's own file, here read only so that `#include \"host.fm\"` resolves; so is a library\n"
                 << "  file an `#include` names that the program does not have (LIBRARY in the plugin adds it, to compile and to edit).\n"
                 << "- The plugin's editor holds printable ASCII and tabs: other characters become `?`.\n"
@@ -391,12 +457,11 @@ namespace playground
             || knownExtension(name);
     }
 
-    std::map<std::string, FolderSync::Stat> FolderSync::list(const Draft& d) const
+    bool FolderSync::list(const Draft& d, std::map<std::string, Stat>& out) const
     {
-        std::map<std::string, Stat> out;
+        out.clear();
         std::error_code ec;
-        for (fs::directory_iterator it(folder_, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end;
-             it.increment(ec))
+        for (fs::directory_iterator it(folder_, ec), end; !ec && it != end; it.increment(ec))
         {
             std::error_code e2;
             if (!it->is_regular_file(e2))
@@ -410,26 +475,55 @@ namespace playground
             s.id = fileId(it->path());
             out[name] = s;
         }
-        return out;
+        return !ec;
+    }
+
+    std::string FolderSync::twinOf(const std::string& name) const
+    {
+        if (listing_.count(name) > 0)
+            return {};                                   // the disk tells them apart, or there is but this one
+        const std::string l = lower(name);
+        for (const auto& [n, s] : listing_)
+            if (lower(n) == l)
+                return n;
+        return {};
     }
 
     bool FolderSync::look(double now, const Draft& d)
     {
         std::error_code ec;
-        if (!fs::is_directory(folder_, ec))
+        const fs::file_status st = fs::status(folder_, ec);
+        if (st.type() == fs::file_type::not_found || (fs::exists(st) && !fs::is_directory(st)))
         {
             // The folder went (deleted, moved): made again, with every file the plugin's.
             fs::create_directories(folder_, ec);
             unlock();
-            (void)lock(folder_);
+            std::string ignored;
+            (void)lock(folder_, ignored);
             base_.clear();
+            unmet_.clear();
             copies_.clear();
             seen_.clear();
             manifestDirty_ = true;
             writeExtras();
-            note("the folder was gone: made again", now);
+            if (fs::is_directory(folder_, ec))           // else away with the disk it is on: said below
+                note("the folder was gone: made again", now);
         }
-        std::map<std::string, Stat> l = list(d);
+        std::map<std::string, Stat> l;
+        if (!list(d, l))
+        {
+            // No descriptor left, a disk away for a moment: never an empty folder. Its files are what they were until
+            // it is read again, and has held still again.
+            std::vector<std::string> unread{ "the folder could not be read" };
+            if (conditions_ != unread)
+            {
+                conditions_ = std::move(unread);
+                bump();
+            }
+            lookedOnce_ = false;
+            nextLook_ = now + kPollSeconds;
+            return false;
+        }
         if (!lookedOnce_ || l != listing_)
         {
             listing_ = std::move(l);
@@ -451,7 +545,7 @@ namespace playground
     {
         bool large = false;
         std::string raw;
-        if (!readAll(folder_ / pathOf(name), raw, kMaxBytes, large))
+        if (!readAll(folder_ / pathOf(name), raw, kMaxBytes, large) || holdsNul(raw))
             return false;
         text = editorText(raw);
         return true;
@@ -472,6 +566,8 @@ namespace playground
             if (!s.large)
                 return nullptr;
         }
+        else if (holdsNul(raw))
+            s.binary = true;
         else
             s.hash = editorHash(raw);
         return &(seen_[name] = s);
@@ -484,6 +580,7 @@ namespace playground
         {
             std::ofstream out(temp, std::ios::binary | std::ios::trunc);
             out.write(text.data(), static_cast<std::streamsize>(text.size()));
+            out.close();                                 // a full disk is only told as the buffer goes
             if (!out)
             {
                 std::error_code ec;
@@ -509,7 +606,7 @@ namespace playground
         s.time = static_cast<int64_t>(fs::last_write_time(target, ec).time_since_epoch().count());
         s.id = fileId(target);
         listing_[name] = s;                              // its own write: nothing to read back
-        seen_[name] = Seen{ s, editorHash(text), false };
+        seen_[name] = Seen{ s, editorHash(text) };
         return true;
     }
 
@@ -519,9 +616,11 @@ namespace playground
         std::error_code ec;
         writable(target);
         fs::remove(target, ec);
+        if (ec)
+            return false;                                // there still: listed, and tried again
         listing_.erase(name);
         seen_.erase(name);
-        return !ec;
+        return true;
     }
 
     // The side not kept, in .conflicts/: "program.folder-20261106-140211.fm", a name not taken yet.
@@ -550,16 +649,31 @@ namespace playground
 
     bool FolderSync::keepAside(const std::string& name, const std::string& text, const char* side)
     {
-        std::ofstream out(asideFor(name, side), std::ios::binary);
+        const fs::path aside = asideFor(name, side);
+        std::ofstream out(aside, std::ios::binary);
         out.write(text.data(), static_cast<std::streamsize>(text.size()));
-        return static_cast<bool>(out);
+        out.close();
+        if (out)
+            return true;
+        std::error_code ec;
+        fs::remove(aside, ec);
+        return false;
     }
 
     // The folder's file as it is, whatever its size: copied whole.
     bool FolderSync::keepFolderFileAside(const std::string& name)
     {
+        const fs::path aside = asideFor(name, "folder");
         std::error_code ec;
-        return fs::copy_file(folder_ / pathOf(name), asideFor(name, "folder"), ec) && !ec;
+        if (fs::copy_file(folder_ / pathOf(name), aside, ec) && !ec)
+        {
+            if (const auto s = seen_.find(name); s != seen_.end())
+                s->second.kept = true;                   // until it changes: read again, it is another (seenOf)
+            return true;
+        }
+        if (ec != std::errc::file_exists)                // a part of it (a full disk) is no copy
+            fs::remove(aside, ec);
+        return false;
     }
 
     void FolderSync::note(const std::string& text, double now)
@@ -620,8 +734,9 @@ namespace playground
         const bool told = watch_ != nullptr && watch_->takeChanged();
         const bool rested = now - draftAt_ >= kRestSeconds
                          || (pendingSince_ >= 0.0 && now - pendingSince_ >= kMaxWaitSeconds);
-        // A write of the plugin's that is due looks at the folder first: a save not yet taken is never written over.
-        const bool due = (key != decidedKey_ || pendingSince_ >= 0.0) && rested;
+        // A write of the plugin's that is due looks at the folder first: a save not yet taken is never written over. A
+        // folder that could not be read is not asked at every pass for it (a disk away may take its time to say so).
+        const bool due = (key != decidedKey_ || pendingSince_ >= 0.0) && rested && (lookedOnce_ || now >= nextLook_);
         if (!(force || told || due || now >= nextLook_))
             return;
         if (!look(now, d))
@@ -645,6 +760,20 @@ namespace playground
         }
 
         std::vector<std::string> conditions;
+        // None whose name is a draft file's but for case (a tab named Host.fm, an own Svf.fm with "svf.fm" included):
+        // on the Mac's and Windows' disks the two are one file, and it is the program's.
+        for (auto p = provided.begin(); p != provided.end();)
+        {
+            const std::string l = lower(p->first);
+            const auto own = std::find_if(d.files.begin(), d.files.end(), [&](const SourceFile& f) { return lower(f.name) == l; });
+            if (own == d.files.end())
+            {
+                ++p;
+                continue;
+            }
+            conditions.push_back(p->first + ": the program has " + own->name + " (same name but for case)");
+            p = provided.erase(p);
+        }
         // A draft file whose name differs from an earlier one's by case alone: the Mac's disks tell them apart no more
         // than its project names (ProjectStore.h), so only the first is the folder's.
         std::set<std::string> skipped;
@@ -684,8 +813,8 @@ namespace playground
             {
                 // A read-only copy's (syncCopies), no longer a file of the draft. A provided one keeps its base until
                 // syncCopies has looked: the folder's file as both last agreed on is the plugin's to write over.
-                if (provided.count(n) == 0 && base_.erase(n) > 0)
-                    manifestDirty_ = true;
+                if (provided.count(n) == 0)
+                    dropBase(n);
                 continue;
             }
             if (skipped.count(n) > 0)
@@ -696,9 +825,9 @@ namespace playground
             const Seen* s = fh ? seenOf(n) : nullptr;
             if (fh && s == nullptr)
                 continue;                                // unreadable just now: next time
-            if (s != nullptr && s->large)
+            if (s != nullptr && !s->taken())
             {
-                conditions.push_back(n + ": over 1 MB, not taken");
+                conditions.push_back(n + ": " + (s->large ? "over 1 MB" : kNotText) + ", not taken");
                 continue;
             }
             const uint64_t fx = s != nullptr ? s->hash : 0;
@@ -712,23 +841,17 @@ namespace playground
             if (dh && !bh && fh)
                 if (const auto c = copies_.find(n); c != copies_.end() && c->second == fx)
                 {
-                    base_[n] = fx;
-                    manifestDirty_ = true;
+                    setBase(n, fx);
                     bh = true;
                     bx = fx;
                 }
             if (same(dh, dx, fh, fx))
             {
+                unmet_.erase(n);
                 if (dh && (!bh || bx != dx))
-                {
-                    base_[n] = dx;
-                    manifestDirty_ = true;
-                }
+                    setBase(n, dx);
                 else if (!dh && bh)
-                {
-                    base_.erase(n);
-                    manifestDirty_ = true;
-                }
+                    dropBase(n);
                 if (conflicts_.erase(n) > 0)
                     bump();
                 if (dh && copies_.erase(n) > 0)          // a read-only copy the program now has (LIBRARY): its own
@@ -823,7 +946,8 @@ namespace playground
                 {
                     writes.push_back(gone.name);         // the program stays: written back
                     paired[g] = true;
-                    note(gone.name + ": the program, written back", now);
+                    if (twinOf(gone.name).empty())       // else not written (below)
+                        note(gone.name + ": the program, written back", now);
                     continue;
                 }
                 next.files.erase(next.files.begin() + at);
@@ -857,9 +981,9 @@ namespace playground
                     if (a.name.empty())
                         continue;
                     if (a.present && findFile(next.files, a.name) != nullptr)
-                        base_[a.name] = a.hash;
+                        setBase(a.name, a.hash);
                     else if (!a.present && findFile(next.files, a.name) == nullptr)
-                        base_.erase(a.name);
+                        dropBase(a.name);
                 }
                 manifestDirty_ = true;
                 landed_ = joined(landed);
@@ -870,30 +994,57 @@ namespace playground
             }
         }
 
-        // The plugin's changes: deletions first (a name that differs by case alone would take the new file with it).
+        // The plugin's changes: deletions first, the copies' too (a name that differs by case alone would take the new
+        // file with it). A file whose base is only the manifest's is an earlier instance's work, which this draft may be
+        // older than (a session opened again after a crash) or know nothing of: the folder's is kept aside before it goes.
+        std::vector<std::string> kept;
+        const auto keep = [&](const std::string& n) {
+            if (unmet_.count(n) == 0 || listing_.count(n) == 0)
+                return true;
+            if (!keepFolderFileAside(n))
+            {
+                conditions.push_back(n + ": could not be kept in " + kConflicts + ", not written");
+                return false;
+            }
+            unmet_.erase(n);
+            kept.push_back(n);
+            return true;
+        };
+        dropCopies(provided, d, conditions, kept);
         for (const std::string& n : removes)
         {
-            removeFile(n);
-            base_.erase(n);
-            manifestDirty_ = true;
+            if (!keep(n))
+                continue;
+            if (removeFile(n))
+                dropBase(n);
+            else
+                conditions.push_back(n + ": could not be removed");   // its base kept: tried again at the next look
         }
         for (const std::string& n : writes)
             if (const SourceFile* f = findFile(d.files, n))
             {
+                if (const std::string twin = twinOf(n); !twin.empty())
+                {
+                    conditions.push_back(n + ": the folder has " + twin + " (same name but for case), not written");
+                    continue;
+                }
+                if (!keep(n))
+                    continue;
                 if (copies_.erase(n) > 0)
                     manifestDirty_ = true;               // a read-only copy the program now has: its own, writable
                 if (writeFile(n, f->text, false))
-                {
-                    base_[n] = editorHash(f->text);
-                    manifestDirty_ = true;
-                }
+                    setBase(n, editorHash(f->text));
+                else
+                    conditions.push_back(n + ": could not be written");
             }
+        if (!kept.empty())
+            note((kept.size() <= 3 ? joined(kept) : std::to_string(kept.size()) + " files") + ": the folder's kept in " + kConflicts, now);
         if (waiting && pendingSince_ < 0.0)
             pendingSince_ = now;
         else if (!waiting)
             pendingSince_ = -1.0;
 
-        syncCopies(provided, d, now, conditions);
+        syncCopies(provided, now, conditions);
         std::sort(conditions.begin(), conditions.end());
         if (conditions != conditions_)
         {
@@ -903,21 +1054,67 @@ namespace playground
         return true;
     }
 
-    void FolderSync::syncCopies(const std::map<std::string, std::string>& provided, const Draft& d, double now,
+    // Copies no #include reads any more: removed, unless changed (then the folder's own file, taken as one, or, when its
+    // name is a draft file's but for case, which the disk may hold no two of, kept aside and removed).
+    void FolderSync::dropCopies(const std::map<std::string, std::string>& provided, const Draft& d,
+                                std::vector<std::string>& conditions, std::vector<std::string>& kept)
+    {
+        for (auto c = copies_.begin(); c != copies_.end();)
+        {
+            const std::string& n = c->first;
+            if (provided.count(n) > 0)
+            {
+                ++c;
+                continue;
+            }
+            if (findFile(d.files, n) == nullptr && listing_.count(n) > 0)
+            {
+                const Seen* s = seenOf(n);
+                if (s == nullptr)
+                {
+                    ++c;                                 // unreadable just now: next time
+                    continue;
+                }
+                bool goes = s->taken() && s->hash == c->second;
+                if (!goes && std::any_of(d.files.begin(), d.files.end(), [&](const SourceFile& f) { return lower(f.name) == lower(n); }))
+                {
+                    if (!s->kept)
+                    {
+                        if (!keepFolderFileAside(n))
+                        {
+                            conditions.push_back(n + ": could not be kept in " + kConflicts + ", not removed");
+                            ++c;
+                            continue;
+                        }
+                        kept.push_back(n);
+                    }
+                    goes = true;
+                }
+                if (goes && !removeFile(n))
+                {
+                    conditions.push_back(n + ": could not be removed");
+                    ++c;                                 // still a copy: never taken as the program's
+                    continue;
+                }
+            }
+            c = copies_.erase(c);
+            manifestDirty_ = true;
+        }
+    }
+
+    void FolderSync::syncCopies(const std::map<std::string, std::string>& provided, double now,
                                 std::vector<std::string>& conditions)
     {
-        const auto forgetBase = [this](const std::string& n) {
-            if (base_.erase(n) > 0)
-                manifestDirty_ = true;
-        };
         for (const auto& [n, text] : provided)
         {
             const uint64_t h = editorHash(text);
             const bool listed = listing_.count(n) > 0;
+            if (!listed && !twinOf(n).empty())
+                continue;                                // the user's file, its name this one's but for case
             const Seen* s = listed ? seenOf(n) : nullptr;
             if (listed && s == nullptr)
                 continue;                                // unreadable just now: next time
-            if (s != nullptr && !s->large && s->hash == h)
+            if (s != nullptr && s->taken() && s->hash == h)
             {
                 if (const auto c = copies_.find(n); c == copies_.end() || c->second != h)
                 {
@@ -927,14 +1124,15 @@ namespace playground
                     copies_[n] = h;
                     manifestDirty_ = true;
                 }
-                forgetBase(n);
+                dropBase(n);
                 continue;
             }
-            // A file of the draft's until now (decide() kept its base for this), the folder's as both last agreed on:
-            // the plugin's to write over, quietly, as a file the plugin deletes is removed.
+            // A file of the draft's until now (decide() kept its base for this), the folder's as both last agreed on
+            // here (not a base of the manifest's alone): the plugin's to write over, quietly, as a file the plugin
+            // deletes is removed.
             const auto b = base_.find(n);
-            const bool agreed = b != base_.end() && s != nullptr && !s->large && s->hash == b->second;
-            if (s != nullptr && !agreed)
+            const bool agreed = b != base_.end() && unmet_.count(n) == 0 && s != nullptr && s->taken() && s->hash == b->second;
+            if (s != nullptr && !agreed && !s->kept)
             {
                 // A copy changed in the folder (made writable and saved), a file of the plugin's name the user put
                 // there, or a save of a draft file's not taken before it became a copy: kept aside whole, and the copy
@@ -949,23 +1147,11 @@ namespace playground
             if (writeFile(n, text, true))
             {
                 copies_[n] = h;
-                forgetBase(n);
+                dropBase(n);
                 manifestDirty_ = true;
             }
-        }
-        // Copies no #include reads any more: removed, unless changed (then the folder's own file, taken as one).
-        for (auto c = copies_.begin(); c != copies_.end();)
-        {
-            if (provided.count(c->first) > 0)
-            {
-                ++c;
-                continue;
-            }
-            if (findFile(d.files, c->first) == nullptr)
-                if (const Seen* s = listing_.count(c->first) > 0 ? seenOf(c->first) : nullptr; s != nullptr && s->hash == c->second)
-                    removeFile(c->first);
-            c = copies_.erase(c);
-            manifestDirty_ = true;
+            else
+                conditions.push_back(n + ": could not be written");
         }
     }
 
@@ -1001,20 +1187,25 @@ namespace playground
                     why = "could not write " + file;
                     return false;
                 }
-                base_[file] = editorHash(df->text);
+                setBase(file, editorHash(df->text));
             }
             else
             {
-                removeFile(file);
-                base_.erase(file);
+                if (!removeFile(file))
+                {
+                    why = "could not remove " + file;
+                    return false;
+                }
+                dropBase(file);
             }
             note(file + ": kept the plugin's", now);
         }
         else
         {
-            if (there && !fh)
+            if (there && (!fh || holdsNul(raw)))
             {
-                why = file + (large ? " in the folder is over 1 MB: too large to take" : " in the folder could not be read");
+                why = file + " in the folder "
+                    + (fh ? std::string("is ") + kNotText : large ? "is over 1 MB: too large to take" : "could not be read");
                 return false;
             }
             Draft next = d;
@@ -1042,17 +1233,20 @@ namespace playground
                 next.files.erase(at);
                 next.active = std::clamp(next.active, 0, static_cast<int>(next.files.size()) - 1);
             }
+            if (df != nullptr && !keepAside(file, df->text, "plugin"))
+            {
+                why = "could not keep the plugin's " + file + " in " + kConflicts;
+                return false;
+            }
             if (!plugin_.setDraftIf(d, next))
             {
                 why = "the files changed meanwhile: try again";
                 return false;
             }
-            if (df != nullptr)
-                keepAside(file, df->text, "plugin");
             if (fh)
-                base_[file] = editorHash(raw);
+                setBase(file, editorHash(raw));
             else
-                base_.erase(file);
+                dropBase(file);
             landed_ = file;
             ++landedCount_;
             if (runOnSave_ && plugin_.run)

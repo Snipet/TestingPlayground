@@ -4,6 +4,7 @@
 #include "dsp/Events.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
 
 namespace playground::midilearn
@@ -96,6 +97,7 @@ namespace playground::midilearn
     Learn::Learn()
     {
         lastMs_.fill(0.0);
+        msb_.fill(kUnknown);
     }
 
     // ---- the audio thread --------------------------------------------------------------------------------------------
@@ -105,6 +107,13 @@ namespace playground::midilearn
             return;
         value = std::clamp(value, 0, 127);
         const int i = index(channel, cc);
+        // Where each pair's MSB stands, routed or not: the LSB of a pair learned, bound or loaded since may come alone
+        // (MIDI lets a controller leave out an MSB that did not change). Those seen before a while nobody listened may
+        // have moved in it.
+        if (deaf_.load(std::memory_order_relaxed) && deaf_.exchange(false, std::memory_order_acquire))
+            msb_.fill(kUnknown);
+        if (cc < kPairs)
+            msb_[static_cast<std::size_t>(channel * kPairs + cc)] = static_cast<uint8_t>(value);
         if (armed_.load(std::memory_order_acquire))
         {
             const uint32_t packed = kPacked | static_cast<uint32_t>(channel) << 8 | static_cast<uint32_t>(cc);
@@ -117,6 +126,7 @@ namespace playground::midilearn
                 (void)first_.compare_exchange_strong(none, packed, std::memory_order_acq_rel);
             }
         }
+        const uint32_t binding = binding_.load(std::memory_order_acquire);   // before the route (rebind())
         const uint16_t route = routes_[static_cast<std::size_t>(i)].load(std::memory_order_acquire);
         if (route == 0)
             return;
@@ -127,23 +137,18 @@ namespace playground::midilearn
             v = static_cast<float>(value) / 127.0f;
         else
         {
-            const int pair = channel * kPairs + (kind == kMsb ? cc : cc - kLsb);
-            if (pair < 0 || pair >= kChannels * kPairs)
+            const int msbCc = kind == kMsb ? cc : cc - kLsb;
+            if (msbCc < 0 || msbCc >= kPairs)
                 return;
-            auto& msb = msb_[static_cast<std::size_t>(pair)];
-            auto& lsb = lsb_[static_cast<std::size_t>(pair)];
-            if (kind == kMsb)
-            {
-                msb = static_cast<uint8_t>(value);
-                lsb = 0;                                 // an MSB resets its LSB, as MIDI says
-            }
-            else
-                lsb = static_cast<uint8_t>(value);
+            const int msb = msb_[static_cast<std::size_t>(channel * kPairs + msbCc)];
+            if (msb == kUnknown)
+                return;                                  // an LSB whose MSB has not come yet: no value to give
+            const int lsb = kind == kMsb ? 0 : value;    // an MSB resets its LSB, as MIDI says
             v = static_cast<float>(msb << 7 | lsb) / 16383.0f;
         }
         if (slot < 0 || slot >= kMaxControls)
             return;
-        values_[static_cast<std::size_t>(slot)].store(v, std::memory_order_relaxed);
+        values_[static_cast<std::size_t>(slot)].store(uint64_t{ binding } << 32 | std::bit_cast<uint32_t>(v), std::memory_order_relaxed);
         fresh_.fetch_or(slotBit(slot), std::memory_order_release);
     }
 
@@ -158,6 +163,8 @@ namespace playground::midilearn
         bool any = armed_.load(std::memory_order_relaxed);
         for (std::size_t i = 0; !any && i < routes_.size(); ++i)
             any = routes_[i].load(std::memory_order_relaxed) != 0;
+        if (any && !listening_.load(std::memory_order_relaxed))
+            deaf_.store(true, std::memory_order_relaxed);      // the audio thread heard nothing until now
         listening_.store(any, std::memory_order_release);
     }
 
@@ -185,6 +192,16 @@ namespace playground::midilearn
         updateListening();
     }
 
+    // The routes as the names and mappings are now. A slot may mean another dial, so a value that came through a route of
+    // before is no move of this one's: each value carries the binding the audio thread read before its route, and tick()
+    // drops one of an older binding, whether it was waiting or came while the routes moved.
+    void Learn::rebind()
+    {
+        endAll_ |= touching_;
+        rebuild();
+        binding_.store(binding_.load(std::memory_order_relaxed) + 1, std::memory_order_release);
+    }
+
     void Learn::bind(const Controls& controls)
     {
         const std::lock_guard<std::mutex> lock(mutex_);
@@ -206,9 +223,7 @@ namespace playground::midilearn
             else
                 learning_ = static_cast<int>(at - names_.begin());
         }
-        endAll_ |= touching_;                            // a slot may mean another dial now
-        fresh_.store(0, std::memory_order_release);      // ... and a value waiting is the old one's
-        rebuild();
+        rebind();
         changed();
     }
 
@@ -220,9 +235,7 @@ namespace playground::midilearn
         learning_ = -1;
         learningDial_.clear();
         note_.clear();
-        endAll_ |= touching_;
-        fresh_.store(0, std::memory_order_release);
-        rebuild();
+        rebind();
         changed();
     }
 
@@ -366,7 +379,17 @@ namespace playground::midilearn
             }
         }
         // The touches: those that ended (their last control change kTouchMs ago, or a bind's), then the moves.
-        const uint64_t fresh = fresh_.exchange(0, std::memory_order_acq_rel);
+        uint64_t fresh = fresh_.exchange(0, std::memory_order_acq_rel);
+        std::array<float, kMaxControls> values{};
+        const uint32_t binding = binding_.load(std::memory_order_relaxed);
+        for (int c = 0; c < kMaxControls; ++c)
+            if ((fresh & slotBit(c)) != 0)
+            {
+                const uint64_t x = values_[static_cast<std::size_t>(c)].load(std::memory_order_relaxed);
+                values[static_cast<std::size_t>(c)] = std::bit_cast<float>(static_cast<uint32_t>(x));
+                if (static_cast<uint32_t>(x >> 32) != binding)
+                    fresh &= ~slotBit(c);                // another dial's, maybe (rebind())
+            }
         uint64_t ended = touching_ & endAll_;
         endAll_ = 0;
         for (int c = 0; c < kMaxControls; ++c)
@@ -377,7 +400,7 @@ namespace playground::midilearn
         for (int c = 0; c < kMaxControls; ++c)
             if ((fresh & slotBit(c)) != 0 && !names_[static_cast<std::size_t>(c)].empty())
             {
-                out.moves.push_back({ c, values_[static_cast<std::size_t>(c)].load(std::memory_order_relaxed) });
+                out.moves.push_back({ c, values[static_cast<std::size_t>(c)] });
                 lastMs_[static_cast<std::size_t>(c)] = nowMs;
                 touching_ |= slotBit(c);
             }

@@ -25,7 +25,9 @@
 // out from there, as the plugin plays it; an init's stop renders nothing). The report goes to stdout (or --report's
 // file), every other line to stderr: among them a note for what the request names and the program lacks (a dial, a
 // field; the report says the dials too, the metrics list both), which a script that keeps no report would miss. A file
-// is written whole or not at all, Ctrl-C included.
+// is written whole or not at all, Ctrl-C included (through a link, the file it names, there or not: the link stays one);
+// what is no file (/dev/null, a pipe) is written to as it is, and so is a descriptor by its name (/dev/stdout,
+// /dev/fd/3), from where it stands in the file it is redirected to.
 //
 // juce_core (juce::var, JSON) and the DSP library: no processor, no editor, no FunkGui (cmake/LintLayers.cmake).
 #include "plugin/ChatScenario.h"
@@ -48,6 +50,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -79,6 +82,8 @@ namespace
     constexpr const char* kKnown[] = { "notes", "velocity", "hold_seconds", "tail_seconds", "bpm", "modwheel", "pitchbend",
                                        "dials", "dials_from", "window", "base_hz", "spectrum", "profile", "scenario",
                                        "try_edits", "fields", "voice", "export" };
+
+    constexpr const char* kNoStdout = "cannot write to stdout (is the disk full?)";
 
     std::string self() { return std::string(pg::product::kName) + "Render"; }
 
@@ -138,7 +143,8 @@ namespace
     // ---- the program's files ---------------------------------------------------------------------------------------
     bool programFile(const fs::path& p)
     {
-        const std::string name = p.filename().string();
+        const std::u8string utf8 = p.filename().u8string();   // string() throws for a name Windows' code page lacks
+        const std::string name(utf8.begin(), utf8.end());
         std::string lower;
         for (const char c : name)
             lower += static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
@@ -187,6 +193,8 @@ namespace
             return false;
         }
         out.clear();
+        if (text.compare(0, 3, "\xEF\xBB\xBF") == 0)      // a byte order mark is no character of it
+            text.erase(0, 3);
         for (const char c : text)                        // the editor's line ends (TextEditor::sanitise): LF alone
             if (c != '\r')
                 out += c;
@@ -209,14 +217,16 @@ namespace
     bool readProgram(const std::vector<std::string>& args, pg::Sources& files, std::string& why)
     {
         std::vector<fs::path> paths;
-        if (args.size() == 1 && fs::is_directory(fs::path(args[0])))
+        std::error_code ec;
+        if (args.size() == 1 && fs::is_directory(fs::path(args[0]), ec))
         {
             const fs::path dir(args[0]);
             const std::vector<std::string> copies = syncCopies(dir);
-            std::error_code ec;
-            for (const fs::directory_entry& e : fs::directory_iterator(dir, ec))
+            for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
             {
-                if (!e.is_regular_file() || !programFile(e.path()))
+                const fs::directory_entry& e = *it;
+                std::error_code odd;                     // an entry that cannot be looked at (a link to itself): no file
+                if (!e.is_regular_file(odd) || !programFile(e.path()))
                     continue;
                 const std::string name = e.path().filename().string();
                 const pg::LibraryFile* lib = pg::findLibraryFile(name);
@@ -257,9 +267,9 @@ namespace
             for (const std::string& a : args)
             {
                 const fs::path p(a);
-                if (!fs::is_regular_file(p))
+                if (!fs::is_regular_file(p, ec))
                 {
-                    why = "there is no file " + a + (args.size() > 1 && fs::is_directory(p) ? " (a folder is named alone)" : "");
+                    why = "there is no file " + a + (args.size() > 1 && fs::is_directory(p, ec) ? " (a folder is named alone)" : "");
                     return false;
                 }
                 if (!pg::validFileName(p.filename().string()))
@@ -351,7 +361,7 @@ namespace
         gPartSet = 1;
     }
 
-    void onSignal(int sig)
+    void dropPart() noexcept
     {
         if (gPartSet != 0)
         {
@@ -361,6 +371,11 @@ namespace
             ::unlink(gPart);
 #endif
         }
+    }
+
+    void onSignal(int sig)
+    {
+        dropPart();
         std::signal(sig, SIG_DFL);
         std::raise(sig);
     }
@@ -376,11 +391,100 @@ namespace
                 std::signal(sig, SIG_IGN);
     }
 
+    // Where a write to `target` goes: the file a link names, there or not yet, so that the link stays one; or something
+    // that takes what is written to it as it comes, never replaced: no file (/dev/null, a pipe, a terminal), or a
+    // descriptor by its name (/dev/stdout, /dev/fd/3), whatever it is open on: a file it is redirected to is written on
+    // from where the descriptor is, as stdout itself would (>>, a shell's loop, the report beside the metrics).
+    struct Place
+    {
+        fs::path path;
+        bool direct = false;
+        int descriptor = -1;                             // this process's own, by its number
+        bool append = false;                             // another process's (/proc/1/fd/1), which only its path reaches
+    };
+#if !defined(_WIN32)
+    // `p` is a descriptor's name: an entry of /dev/fd, or on Linux of a process's /proc/<pid>/fd (where /dev/fd leads).
+    bool descriptorOf(const fs::path& p, Place& at)
+    {
+        const std::string number = p.filename().string();
+        if (number.empty() || number.size() > 9 || number.find_first_not_of("0123456789") != std::string::npos)
+            return false;
+        std::error_code ec, none;
+        const fs::path in = fs::canonical(p.has_parent_path() ? p.parent_path() : fs::path("."), ec);
+        if (ec)
+            return false;
+        const bool own = in == "/dev/fd" || in == fs::canonical("/proc/self/fd", none);
+        if (!own && !(in.filename() == "fd" && in.string().rfind("/proc/", 0) == 0))
+            return false;
+        at = { p, true, own ? std::stoi(number) : -1, !own };
+        return true;
+    }
+#endif
+    Place placeOf(const fs::path& target)
+    {
+        std::error_code ec;
+        Place at{ target };
+        for (int links = 0;; ++links)
+        {
+#if !defined(_WIN32)
+            if (descriptorOf(at.path, at))
+                return at;
+#endif
+            if (!fs::is_symlink(fs::symlink_status(at.path, ec)))
+                break;
+            const fs::path named = fs::read_symlink(at.path, ec);
+            if (ec || links == 40)                       // links in a circle: opened as named, which says it cannot be
+                return { target, true };
+            at.path = at.path.parent_path() / named;     // `named` itself when it is a whole path
+        }
+        const fs::file_status st = fs::status(at.path, ec);
+        at.direct = fs::is_character_file(st) || fs::is_block_file(st) || fs::is_fifo(st) || fs::is_socket(st);
+        return at;
+    }
+
     // A file written whole through a temporary beside it, then renamed over it (a failed or interrupted write leaves
-    // none).
+    // none); what is never replaced (placeOf) is written to directly.
     bool writeFile(const fs::path& target, const std::function<bool(const ms::Sink&)>& body, std::string& why)
     {
-        fs::path temp = target;
+        const std::string cannot = "cannot write " + target.string(), cut = "writing " + target.string() + " failed (is the disk full?)";
+        const auto writeTo = [&](const fs::path& p, std::ios::openmode how) {    // "" or what went wrong
+            std::ofstream out(p, std::ios::binary | how);
+            if (!out)
+                return cannot;
+            const ms::Sink sink = [&out](const void* data, std::size_t bytes) {
+                out.write(static_cast<const char*>(data), static_cast<std::streamsize>(bytes));
+                return static_cast<bool>(out);
+            };
+            const bool written = body(sink);
+            out.close();
+            return written && out ? std::string() : cut;
+        };
+        const Place place = placeOf(target);
+#if !defined(_WIN32)
+        if (place.descriptor >= 0)
+        {
+            std::fflush(stdout);                         // what it holds yet comes first
+            const int fd = ::dup(place.descriptor);      // one offset for both: neither writes over the other
+            std::FILE* out = fd >= 0 ? ::fdopen(fd, "wb") : nullptr;
+            if (out == nullptr)
+            {
+                if (fd >= 0)
+                    ::close(fd);
+                why = cannot;
+                return false;
+            }
+            const bool written = body([out](const void* data, std::size_t bytes) { return std::fwrite(data, 1, bytes, out) == bytes; });
+            const bool closed = std::fclose(out) == 0;
+            why = written && closed ? std::string() : cut;
+            return why.empty();
+        }
+#endif
+        if (place.direct)
+        {
+            why = writeTo(place.path, place.append ? std::ios::app : std::ios::trunc);
+            return why.empty();
+        }
+        fs::path temp = place.path;
         temp += ".part";
         partWritten(&temp);
         const auto failed = [&](const std::string& words) {
@@ -390,22 +494,10 @@ namespace
             why = words;
             return false;
         };
-        {
-            std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-            if (!out)
-                return failed("cannot write " + target.string());
-            const ms::Sink sink = [&out](const void* data, std::size_t bytes) {
-                out.write(static_cast<const char*>(data), static_cast<std::streamsize>(bytes));
-                return static_cast<bool>(out);
-            };
-            if (!body(sink) || !out.flush())
-            {
-                out.close();
-                return failed("writing " + target.string() + " failed (is the disk full?)");
-            }
-        }
+        if (const std::string words = writeTo(temp, std::ios::trunc); !words.empty())
+            return failed(words);
         std::error_code ec;
-        fs::rename(temp, target, ec);
+        fs::rename(temp, place.path, ec);
         if (ec)
             return failed("cannot move " + target.string() + " into place");
         partWritten(nullptr);
@@ -416,9 +508,10 @@ namespace
     {
         if (path == "-")
         {
-            std::fwrite(text.data(), 1, text.size(), stdout);
-            std::fflush(stdout);
-            return true;
+            if (std::fwrite(text.data(), 1, text.size(), stdout) == text.size() && std::fflush(stdout) == 0)
+                return true;
+            why = kNoStdout;
+            return false;
         }
         return writeFile(fs::path(path), [&](const ms::Sink& sink) { return sink(text.data(), text.size()); }, why);
     }
@@ -731,6 +824,9 @@ namespace
         // An effect's own input (a WAV): the render at its rate.
         if (!o.input.empty())
         {
+            std::error_code ec;
+            if (fs::is_directory(fs::path(o.input), ec))
+                return fail(kInputError, o.input + " is a folder, not a file");
             std::ifstream in(fs::path(o.input), std::ios::binary);
             const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
             ms::Wav wav;
@@ -799,6 +895,8 @@ namespace
                 return fail(kNotCompiled, r.error);
             for (const std::string& line : r.lines)
                 std::printf("%s\n", line.c_str());
+            if (std::fflush(stdout) != 0 || std::ferror(stdout) != 0)
+                return fail(kInputError, kNoStdout);
             return kOk;
         }
 
@@ -927,5 +1025,20 @@ namespace
 
 int main(int argc, char** argv)
 {
-    return run(argc, argv);
+    // What the standard library says by throwing (a disk's error, no memory left) is an error of the input or the output
+    // all the same: in words, with no part of a file left.
+    std::string why = "it failed";
+    try
+    {
+        return run(argc, argv);
+    }
+    catch (const std::exception& e)
+    {
+        why = e.what();
+    }
+    catch (...)
+    {
+    }
+    dropPart();
+    return fail(kInputError, why);
 }

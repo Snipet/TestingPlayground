@@ -720,6 +720,15 @@ PROBE(plugin, live)
         P.eq("since.own_edit_in_the_diff", !wrote.isError && has(own, "Nothing changed since your last look.\n")
                                                && has(own, "edits made through MCP since are in it too") && has(own, "\n+// Desktop's own\n") ? 1 : 0, 1);
 
+        // The newline at a file's end alone: said, where there is no line to show.
+        d = q.editorPort().draft();
+        const pg::Draft whole = d;
+        d.files[0].text.pop_back();
+        q.editorPort().setDraft(d);
+        const std::string noNewline = textOf(a.mcpCall("get_status", object({ { "since", juce::String(tokenOf(own)) } })));
+        P.eq("since.newline_alone", has(noNewline, "program.fm (+0 -0):\n(only the newline at the end of the text was removed)\n") ? 1 : 0, 1);
+        q.editorPort().setDraft(whole);
+
         // A move just before a preset that leaves that dial alone is a move still: the preset's own dials are seen.
         P.eq("since.preset_cutoff_only", pg::projectstore::savePreset("Live probe", "Cutoff only", { { "cutoff", 5000.0f } }, saved.number, &why) ? 1 : 0, 1);
         const std::string beforePreset = tokenOf(own);

@@ -38,7 +38,8 @@ namespace playground::textdiff
     struct Unified
     {
         std::string text;                             // the hunks ("@@ -12,5 +12,6 @@" and their lines), "" when the
-                                                      // texts are the same
+                                                      // texts are the same; one line that says so when only the newline
+                                                      // at their end differs (which counts as no line)
         int added = 0, removed = 0;                   // lines, over the whole diff (also what was cut)
         int lines = 0;                                // lines of `text`
         bool cut = false;                             // it went past maxLines: the rest is left out

@@ -1965,18 +1965,15 @@ namespace playground
                 state.removeChild(mcp, nullptr);
         }
         // The folder, for poll() to start on the message thread (a state without one leaves it as it is: a preset or a
-        // session from before folders knows nothing of it, and the folder follows the files it brings).
+        // session from before folders knows nothing of it, and the folder follows the files it brings), asked for once
+        // the session's draft is in, below: a host may call here on another thread, and a poll() meanwhile would sync
+        // the folder with the draft of before.
+        FolderKept folderKept;
         if (const juce::ValueTree folder = state.getChildWithName(kFolderTag); folder.isValid())
         {
-            FolderKept k;
-            k.on = true;
-            k.name = FolderSync::tidyFolderName(folder.getProperty(kName).toString().substring(0, 200).toStdString());
-            k.run = static_cast<int>(folder.getProperty(kRunOnSave, 0)) != 0;
-            if (!k.name.empty())
-            {
-                const std::lock_guard<std::mutex> lock(folderMutex_);
-                folderWanted_ = k;
-            }
+            folderKept.name = FolderSync::tidyFolderName(folder.getProperty(kName).toString().substring(0, 200).toStdString());
+            folderKept.run = static_cast<int>(folder.getProperty(kRunOnSave, 0)) != 0;
+            folderKept.on = !folderKept.name.empty();
             state.removeChild(folder, nullptr);
         }
         // MIDI learn's mappings (a state from before them, or saved with none, has none), bound when its program applies.
@@ -2108,6 +2105,11 @@ namespace playground
         // session's own files, and runs.
         (void)compiler_.withdraw();
         followRename();
+        if (folderKept.on)
+        {
+            const std::lock_guard<std::mutex> lock(folderMutex_);
+            folderWanted_ = folderKept;
+        }
         restoreProjectBase();
         // An A/B (ProcessorAb.cpp) ends: the session's program plays untrimmed from its first block, and poll() ends it
         // once that is out.

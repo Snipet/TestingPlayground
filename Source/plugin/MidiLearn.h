@@ -20,7 +20,8 @@
 //               any other, a controller's knob on CC 16 as well: the Engine reads them into the Host block's wheel
 //               fields from any channel whether a dial learned them or not.
 //   moving      a control's value (7 bits: v / 127; 14 bits: (MSB << 7 | LSB) / 16383, an MSB setting its LSB to 0
-//               as MIDI says) is the dial's normalised value. The audio thread only notes the newest value of each
+//               as MIDI says, an LSB alone taken with the MSB as it last came, and passed over until one has) is the
+//               dial's normalised value. The audio thread only notes the newest value of each
 //               slot (controlChange: atomics, no lock, no allocation); the message thread takes them (tick) and
 //               writes them through the ports, a touch a gesture: it begins with a value that moves the dial and ends
 //               kTouchMs after the last control change.
@@ -97,7 +98,7 @@ namespace playground::midilearn
         // A control change: `channel` 0 to 15, `cc` and `value` 0 to 127.
         void controlChange(int channel, int cc, int value) noexcept;
         // Whether a control change can matter (a dial learning, or a mapping bound): else the audio thread skips them.
-        bool listening() const noexcept { return listening_.load(std::memory_order_relaxed); }
+        bool listening() const noexcept { return listening_.load(std::memory_order_acquire); }
 
         // ---- any thread -----------------------------------------------------------------------------------------------
         // The Standalone's racing wheel is on (its controls on channel 1 are not learned meanwhile), and a dial learns.
@@ -142,6 +143,7 @@ namespace playground::midilearn
         static constexpr uint16_t kSeven = 0, kMsb = 1, kLsbKind = 2;
         static int index(int channel, int cc) noexcept { return channel * kControls + cc; }
         void rebuild();                                  // routes_ from mappings_ and names_ (mutex held)
+        void rebind();                                   // ... for other dials: waiting values dropped, touches ended
         void changed();                                  // a new revision (mutex held)
         void updateListening();                          // (mutex held)
 
@@ -159,14 +161,17 @@ namespace playground::midilearn
 
         // The audio thread's side: the routes, learning's capture, each slot's newest value.
         std::array<std::atomic<uint16_t>, kChannels * kControls> routes_{};
-        std::array<uint8_t, kChannels * kPairs> msb_{}, lsb_{};       // the audio thread's own
+        static constexpr uint8_t kUnknown = 0xff;
+        std::array<uint8_t, kChannels * kPairs> msb_{};  // the audio thread's own: each pair's MSB as it last came
         std::atomic<bool> listening_{ false };
+        std::atomic<bool> deaf_{ false };                // it began to listen: msb_ is of before
+        std::atomic<uint32_t> binding_{ 0 };             // moves once the routes are a new program's, or new mappings'
         std::atomic<bool> armed_{ false };
         std::atomic<bool> wheel_{ false };
         std::atomic<uint32_t> first_{ 0 };              // learning's first control: 1 << 16 | channel << 8 | cc
         std::atomic<uint32_t> refusedCc_{ 0 };           // the last control it refused, packed the same way
         std::array<std::atomic<uint64_t>, kChannels * kControls / 64> seen_{};   // the controls seen while learning
-        std::array<std::atomic<float>, kMaxControls> values_{};
+        std::array<std::atomic<uint64_t>, kMaxControls> values_{};   // binding_ as it came << 32 | the float's bits
         std::atomic<uint64_t> fresh_{ 0 };               // the slots whose value moved since the last tick
     };
 }

@@ -117,7 +117,7 @@ namespace playground::scenario
             }
         const double age = std::chrono::duration<double>(std::chrono::steady_clock::now() - t.madeAt).count() + t.endedAgo;
         std::string about = "the user's recording, " + number("%.2f s", static_cast<double>(replay.length) / t.rate);
-        if (!replay.fromStart || replay.last < t.blocks.size())
+        if (!replay.fromStart || replay.length < t.samples())
             about += number(" of its %.2f s", t.seconds()) + number(" (from %.2f s", static_cast<double>(replay.from) / t.rate)
                    + number(" to %.2f s)", static_cast<double>(replay.from + replay.length) / t.rate);
         about += number(" at %.0f Hz", t.rate);
