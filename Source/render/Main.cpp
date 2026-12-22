@@ -34,8 +34,10 @@
 #include "dsp/Export.h"
 #include "dsp/Measure.h"
 #include "dsp/Sources.h"
+#include "fminus/Failure.h"
 #include "fminus/LibraryIncludes.h"
 #include "fminus/Patch.h"
+#include "fminus/Utf8Path.h"
 
 #include "Product.h"
 
@@ -138,7 +140,9 @@ namespace
     // ---- the program's files ---------------------------------------------------------------------------------------
     bool programFile(const fs::path& p)
     {
-        const std::string name = p.filename().string();
+        // As UTF-8 (Utf8Path.h): any name can be said so, and one outside ASCII is no program file's. A name this passes
+        // is ASCII, so its string() is the same everywhere.
+        const std::string name = pg::files::utf8Of(p.filename());
         std::string lower;
         for (const char c : name)
             lower += static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
@@ -351,7 +355,7 @@ namespace
         gPartSet = 1;
     }
 
-    void onSignal(int sig)
+    void removePart()
     {
         if (gPartSet != 0)
         {
@@ -361,6 +365,11 @@ namespace
             ::unlink(gPart);
 #endif
         }
+    }
+
+    void onSignal(int sig)
+    {
+        removePart();
         std::signal(sig, SIG_DFL);
         std::raise(sig);
     }
@@ -927,5 +936,13 @@ namespace
 
 int main(int argc, char** argv)
 {
-    return run(argc, argv);
+    try
+    {
+        return run(argc, argv);
+    }
+    catch (...)
+    {
+        removePart();                                // no half a file left, as after a signal
+        return fail(kInputError, "it failed: " + pg::failure::caught());
+    }
 }

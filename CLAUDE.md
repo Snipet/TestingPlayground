@@ -868,15 +868,21 @@ place (its `products/<key>.cmake`, and its names in the docs).
   (a .gui file's) are compiled by a `shaderc.exe` built from bgfx.cmake (unless the deps cache holds a stamped one),
   HLSL through the system's `d3dcompiler_47.dll` (`windows`, `s_5_0`: ShaderTools' defaults there); CMakeLists.txt
   copies it into the VST3's `Contents/Resources` and beside the Standalone's `.exe`, where Processor.cpp's
-  `shaderTools` and the sandbox's helper look. Shaders.cpp starts it with its two handles alone (its log and NUL:
-  `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, as the MCP server starts its helper): the C runtime's files are inheritable,
-  and one a shaderc inherited (another thread's cache entry on its way, a host's file) could be neither renamed nor
-  deleted until it exited (`gui.shaders`' `cache.held_none_stuck`). bgfx.cmake comes from the deps cache, else GitHub,
-  as on macOS. With
+  `shaderTools` and the sandbox's helper look. Shaders.cpp starts it in the build's temporary folder, given its files'
+  names alone (shaderc reads its arguments in the ANSI code page, which may have no form for the folder's path), with
+  its two handles alone (its log and NUL: `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, as the MCP server starts its helper): the
+  C runtime's files are inheritable, and one a shaderc inherited (another thread's cache entry on its way, a host's
+  file) could be neither renamed nor deleted until it exited (`gui.shaders`' `cache.held_none_stuck`). bgfx.cmake comes
+  from the deps cache, else GitHub, as on macOS. With
   `FP_WITH_GPU` off neither bgfx nor shaderc is fetched or built (FunkGui::core and the harness only), the editor runs
   in `editor/nogpu/SoftEditorHost` (EditorHost's input, zoom, resizing, menus and chooser rules: change them together;
   it draws through SoftRaster only when the frame's primitives change), Picture.cpp's pictures take SoftRaster's path
   (`FUNKGUI_HAS_BGFX` unset), a shader draws as its placeholder, and `gui.shaders` is left out.
+- **Paths are UTF-8 text, never the ANSI code page's** (`fminus/Utf8Path.h`, plain C++ in the lowest layer for every
+  side): a `std::filesystem::path` is made from text by `files::pathOf` and given back by `files::utf8Of`, a path an
+  environment variable holds read by `files::envUtf8` (the probes' sandbox switches aside), never `path(std::string)`,
+  `path::string()`, `std::getenv` or a Win32 `...A` function: under an account named outside ASCII those name another
+  folder, or throw. The probes set such a variable with `Tools/probes/common/EnvPath.h`.
 - **Platform code is named for its platform**: `Source/plugin/standalone/*Win.cpp` (Windows' title bar, a JUCE menu bar
   in the window: `NativeWindow.h`'s `menuBarModel()`) and `*None.cpp` (no racing wheel) beside the macOS `.mm` and IOKit
   sources, chosen by CMakeLists.txt's filter; elsewhere `#if defined(_WIN32)` beside the POSIX code (SelfTester's thread

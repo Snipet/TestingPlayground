@@ -12,6 +12,10 @@
 //   DAYS      the day arithmetic both ways; 400 days kept by day, older days folded into their month; the ranges
 //   FILE      two ledgers on one file add up (and a flush with nothing pending writes nothing); what does not parse is
 //             kept beside as usage.json.bad and a new ledger begins; the file 0600 (POSIX)
+//   FOLDER    the process's ledger under a folder named in Greek and CJK: usage.json in that very folder (as juce::File
+//             finds it), its counts read back
+//   GOES      an agent that goes while the ledger throws (planted, fminus/Failure.h): the exception stays inside, the
+//             counts are kept and the next flush writes them
 //   TURN      a turn over the scripted API adds each request once, under the model that served it: the cache writes
 //             by lifetime (the split, and a total without one as five minutes'); the footer keeps its words and adds
 //             the turn's cost
@@ -31,6 +35,7 @@
 
 #include "FakeClaude.h"
 
+#include "fminus/Failure.h"
 #include "plugin/ChatAgent.h"
 #include "plugin/ChatStore.h"
 #include "plugin/ClaudeApi.h"
@@ -563,6 +568,28 @@ PROBE(plugin, usage)
             }
         P.ge("privacy.rows", rows, 6);
         P.eq("privacy.names_and_numbers", only ? 1 : 0, 1);
+    }
+
+    // ---- FOLDER and GOES -------------------------------------------------------------------------------------------------
+    {
+        const juce::File named = juce::File(juce::String(probe::outPath("usage-folders")))
+                                     .getChildFile(juce::String::fromUTF8("\xCE\xA0\xCF\x81-\xE6\x97\xA5\xE6\x9C\xAC"));
+        named.deleteRecursively();
+        pg::chatstore::setDirectoryForTests(named);
+        const juce::File file = named.getChildFile("usage.json");
+        usage::add({ usage::today(), "anthropic", "claude-opus-5-5", false }, million());
+        P.eq("folder.flush", usage::flush() ? 1 : 0, 1);
+        P.eq("folder.outside_ascii", file.existsAsFile() && counted("anthropic", "claude-opus-5-5").requests == 1 ? 1 : 0, 1);
+
+        {
+            pg::Processor going;
+            (void) going.chatAgent();
+            usage::add({ usage::today(), "anthropic", "claude-opus-5-5", false }, million());
+            pg::failure::plant("usage", pg::failure::Kind::runtime);
+        }
+        P.eq("goes.thrown", pg::failure::fired(), 1);
+        pg::failure::unplant();
+        P.eq("goes.counts_kept", counted("anthropic", "claude-opus-5-5").requests, 2);
     }
 
     pg::chatstore::setDirectoryForTests(juce::File());

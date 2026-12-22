@@ -31,8 +31,9 @@
 //             shader's colours (its gradient's ends, from in_cutoff); away from the shaders' cells the two images agree
 //             within FunkGui's bounds (gpu/GpuPicture.h); the headless GPU context the picture started is held, kept
 //             by picturesIdle within kPictureHoldSeconds and let go after; view_panel's picture (picturePanel) drawn
-//             by the GPU, its text saying so; with the GPU forced off (picture::forceSoftRasterForTests), a picture
-//             still, its text saying each shader shows as a striped placeholder, and why. On Linux, where FunkGui draws
+//             by the GPU, its text saying so; its PNG made with no temporary folder there; with the GPU forced off
+//             (picture::forceSoftRasterForTests), a picture still, its text saying each shader shows as a striped
+//             placeholder, and why. On Linux, where FunkGui draws
 //             no GPU picture (common/Pictures.h), the pictures are SoftRaster's, their text saying why, and no GPU
 //             context is held; the rows on the GPU's pixels are skipped, saying so (probe::skip), and so are TEXT's
 //   DRAW      a panel whose one shader is still asks for no frame while nothing changes, and for one when the parameter
@@ -45,8 +46,9 @@
 //             down 0; on the GPU its picture lit by hover and by the press (skipped where there are no GPU pictures)
 //   CACHE     the process's cache and the disk's (Shaders.h, "The cache"; the disk's folder under CTest the sandbox's,
 //             shaderCacheFolder): a second instance runs no shaderc (its builds from memory, the same panel); a restart
-//             (the memory let go) runs none either, reading both from the disk; a changed shaderc (a copy, its time
-//             moved on) builds again where the same one read the disk; a corrupt entry (a byte flipped, cut in half,
+//             (the memory let go) runs none either, reading both from the disk; a changed shaderc (a copy in a folder
+//             named outside ASCII, its time moved on) builds again where the same one read the disk; a build in a
+//             temporary folder named so too; a corrupt entry (a byte flipped, cut in half,
 //             empty, garbage, another shader's entry under its name) is ignored, built again right and written again
 //             whole; four threads asking one cache for one new build run shaderc once, four caches (as four processes)
 //             building one at once leave one whole entry, no temporary file; a running shaderc holds none of the
@@ -90,6 +92,7 @@
 //   TIME      printed, never checked: a RUN's compile (a small program, and one of 100 ms or more) alone and with four
 //             new shaders, the same four again, on a second instance and after a restart; and four shaders built and
 //             checked one after another (as RUN built them before) and at once
+#include "EnvPath.h"
 #include "Pictures.h"
 #include "Probe.h"
 
@@ -103,6 +106,7 @@
 #include "fminus/GuiSpec.h"
 #include "fminus/ShaderLib.h"
 #include "fminus/Shaders.h"
+#include "fminus/Utf8Path.h"
 #include "plugin/ChatAgent.h"
 #include "plugin/EditorPort.h"
 #include "plugin/Processor.h"
@@ -223,13 +227,22 @@ namespace
     pg::ShaderTools tools()
     {
         pg::ShaderTools t;
-        const char* env = std::getenv((std::string(pg::product::kEnvPrefix) + "SHADERC").c_str());
-        t.shaderc = env != nullptr ? env : "";
+        t.shaderc = pg::files::envUtf8(std::string(pg::product::kEnvPrefix) + "SHADERC");
         t.prelude = funkgui::shaders::fragmentPrelude();
         t.varyingDef = funkgui::shaders::varyingDef();
         t.bgfxShaderSh = funkgui::shaders::bgfxShaderSh();
         return t;
     }
+
+    // The temporary folder (std::filesystem::temp_directory_path's: TMPDIR, on Windows TMP, then TEMP) at `dir` for a row.
+    struct TempFolder
+    {
+        explicit TempFolder(const std::filesystem::path& dir)
+            : tmpdir("TMPDIR", pg::files::utf8Of(dir)), tmp("TMP", pg::files::utf8Of(dir)), temp("TEMP", pg::files::utf8Of(dir))
+        {
+        }
+        probe::EnvPath tmpdir, tmp, temp;
+    };
 
     // An image's pixels in a rect of logical px (at `dpi`), inset by `inset` logical px; the whole image's otherwise.
     struct Px
@@ -828,6 +841,13 @@ PROBE(gui, shaders)
             P.eq("picture.panel_soft_said", !onGpu.png.empty() && !onGpu.gpu && has(onGpu.about, "Drawn without the GPU (" + noGpu + "): each shader shows as a striped placeholder")
                                                 && !funkgui::gpuPictureContextHeld() ? 1 : 0, 1);
         P.eq("picture.panel_png", writeBytes(probe::outPath("gui.shaders.picture.png"), onGpu.png) ? 1 : 0, 1);
+        {
+            // The PNG is made in memory: with no temporary folder to write in, the same bytes.
+            const std::string before = pg::picture::png(soft, 2, 1, 40, 30);
+            const TempFolder none(probe::outDir() / "no-such-folder");
+            const std::string png = pg::picture::png(soft, 2, 1, 40, 30);
+            P.eq("picture.png_no_temp_folder", png.rfind("\x89PNG", 0) == 0 && png == before ? 1 : 0, 1);
+        }
         pg::picture::forceSoftRasterForTests(true);
         const pg::PanelPicture onSoft = pg::picturePanel(processor.ports(), port, 0, 0, false, "");
         pg::picture::forceSoftRasterForTests(false);
@@ -1042,15 +1062,16 @@ PROBE(gui, shaders)
 
         // A changed shaderc (here a copy, its time moved on) builds again; the entry of the one before is not read.
         {
-            const std::filesystem::path bin = root / "bin";
+            // In a folder named in Greek and CJK (ShaderTools::shaderc is UTF-8: an install under such an account's name).
+            const std::filesystem::path bin = root / pg::files::pathOf("bin-\xCE\xA0\xCF\x81-\xE6\x97\xA5\xE6\x9C\xAC");
             std::filesystem::create_directories(bin, ec);
-            const std::filesystem::path copy = bin / std::filesystem::path(plain.shaderc).filename();
-            std::filesystem::copy_file(plain.shaderc, copy, std::filesystem::copy_options::overwrite_existing, ec);
+            const std::filesystem::path given = pg::files::pathOf(plain.shaderc), copy = bin / given.filename();
+            std::filesystem::copy_file(given, copy, std::filesystem::copy_options::overwrite_existing, ec);
             std::filesystem::permissions(copy, std::filesystem::perms::owner_all | std::filesystem::perms::group_read
                                                    | std::filesystem::perms::group_exec | std::filesystem::perms::others_read
                                                    | std::filesystem::perms::others_exec, ec);
             pg::ShaderTools x = fresh(root / "changed");
-            x.shaderc = copy.string();
+            x.shaderc = pg::files::utf8Of(copy);
             const std::string body = saltedStill(1);
             pg::ShaderCache a, b, c;
             const pg::ShaderBuild one = a.build("still.sc", body, { "cutoff" }, x);
@@ -1063,6 +1084,17 @@ PROBE(gui, shaders)
             P.eq("cache.changed_same_binary", one.binary == three.binary ? 1 : 0, 1);
             P.eq("cache.changed_two_entries", folder(root / "changed").entries, 2);
             std::filesystem::remove_all(bin, ec);
+        }
+
+        // The build's own temporary folder under a name outside ASCII, which shaderc's arguments may not be able to say.
+        {
+            const std::filesystem::path temp = root / pg::files::pathOf("temp-\xCE\xA0\xCF\x81-\xE6\x97\xA5\xE6\x9C\xAC");
+            std::filesystem::create_directories(temp, ec);
+            const TempFolder at(temp);
+            const pg::ShaderBuild b = pg::ShaderCache().build("still.sc", saltedStill(5), { "cutoff" }, fresh({}));
+            if (!b.ok())
+                std::printf("%s", b.error.c_str());
+            P.eq("cache.temp_outside_ascii", b.ok() && std::filesystem::is_empty(temp, ec) ? 1 : 0, 1);
         }
 
         // A corrupt entry is ignored (built again, the right binary) and written again whole; so is another key's entry

@@ -20,6 +20,7 @@
 #include <juce_core/juce_core.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -522,11 +523,14 @@ namespace playground::factorystore
                 {
 #if defined(_WIN32)
                     int fd = -1;
-                    if (_wsopen_s(&fd, p.c_str(), _O_RDWR | _O_CREAT | _O_BINARY, _SH_DENYRW, _S_IREAD | _S_IWRITE) == 0 && fd >= 0)
+                    const errno_t e = _wsopen_s(&fd, p.c_str(), _O_RDWR | _O_CREAT | _O_BINARY, _SH_DENYRW, _S_IREAD | _S_IWRITE);
+                    if (e == 0 && fd >= 0)
                     {
                         fd_ = fd;
                         return;
                     }
+                    if (e != EACCES)
+                        return;                      // only a lock another holds (EACCES) is waited for
 #else
                     const int fd = ::open(p.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
                     if (fd >= 0)
@@ -538,6 +542,9 @@ namespace playground::factorystore
                         }
                         ::close(fd);
                     }
+                    else if (errno != EINTR)
+                        return;                      // only a lock another holds is waited for, not a folder that
+                                                     // is not there or that nothing may be written in
 #endif
                     std::this_thread::sleep_for(std::chrono::milliseconds(3));
                 }

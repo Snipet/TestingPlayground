@@ -10,6 +10,7 @@
 
 #include "fminus/Patch.h"
 #include "fminus/Shaders.h"
+#include "fminus/Utf8Path.h"
 #include "plugin/ChatStore.h"
 #include "plugin/FactoryStore.h"
 #include "plugin/Launch.h"
@@ -201,8 +202,7 @@ namespace playground
             DebugSection s{ "Shaders", {} };
             std::string shaderc = bundledShaderc(wrapperType == wrapperType_Standalone);
             if (shaderc.empty())
-                if (const char* env = std::getenv((std::string(product::kEnvPrefix) + "SHADERC").c_str()); env != nullptr)
-                    shaderc = env;
+                shaderc = files::envUtf8(std::string(product::kEnvPrefix) + "SHADERC");
             s.rows.push_back({ "shaderc", shaderc.empty() ? std::string("none") : shaderc });
             s.rows.push_back({ "Runs this process", count(shadercRuns()) });
             const std::filesystem::path cache = shaderCacheFolder();

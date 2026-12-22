@@ -69,7 +69,8 @@ namespace playground
     // What building a shader needs, from the plugin: FunkGui's texts (ShaderLibrary.h) and shaderc, the pinned bgfx's.
     struct ShaderTools
     {
-        std::string shaderc;                  // the executable's path ("" for none: shaders are left out, with a note)
+        std::string shaderc;                  // the executable's path, UTF-8 ("" for none: shaders are left out, with a
+                                              // note)
 #if defined(_WIN32)
         std::string platform = "windows";     // shaderc's --platform and -p for the renderer (ShaderLibrary's target():
         std::string profile = "s_5_0";        // Direct3D 11 on Windows, Metal on macOS, Vulkan's SPIR-V on Linux)

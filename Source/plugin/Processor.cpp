@@ -15,6 +15,7 @@
 #include "fminus/CirDoc.h"
 #include "fminus/Failure.h"
 #include "fminus/Circuits.h"
+#include "fminus/Utf8Path.h"
 #include "fsdsp/core/Sanitize.h"
 
 #include <funkgui/gpu/ShaderLibrary.h>
@@ -154,11 +155,10 @@ namespace playground
         ShaderTools shaderTools(bool standalone)
         {
             ShaderTools t;
-            const char* env = std::getenv((std::string(product::kEnvPrefix) + "SHADERC").c_str());
             if (std::string bundled = bundledShaderc(standalone); !bundled.empty())
                 t.shaderc = std::move(bundled);
-            else if (env != nullptr && *env != '\0')
-                t.shaderc = env;
+            else
+                t.shaderc = files::envUtf8(std::string(product::kEnvPrefix) + "SHADERC");
             t.prelude = funkgui::shaders::fragmentPrelude();
             t.varyingDef = funkgui::shaders::varyingDef();
             t.bgfxShaderSh = funkgui::shaders::bgfxShaderSh();

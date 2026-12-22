@@ -1309,10 +1309,20 @@ namespace playground
         usageCv_.notify_all();
         if (jobThread_.joinable())
             jobThread_.join();
-        keep();                                    // the chat stays on this Mac (the plugin closed unsaved)
-        runUsageReset();                           // a reset the user confirmed runs, though the job thread never
+        // Nothing may leave a destructor (std::terminate would take the host down), and one that fails skips no other.
+        const auto last = [](const auto& work) {
+            try
+            {
+                work();
+            }
+            catch (...)
+            {
+            }
+        };
+        last([this] { keep(); });                  // the chat stays on this Mac (the plugin closed unsaved)
+        last([this] { runUsageReset(); });         // a reset the user confirmed runs, though the job thread never
                                                    // reached it (a queued job is dropped above): nothing if none waits
-        usage::flush();                            // what the ledger has not written yet
+        last([] { usage::flush(); });              // what the ledger has not written yet
     }
 
     void ChatAgent::setTransport(std::unique_ptr<claude::Transport> transport)

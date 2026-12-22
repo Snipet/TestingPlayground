@@ -11,7 +11,7 @@
 //            changes and the working folder; stdout cut at its limit (its first bytes) and stderr (its last), the child
 //            drained to its end; a timeout and a cancel each kill it and what it started; a descriptor the process left
 //            inheritable never reaches the child; an argument holding $(...) reaches it as it is; a program not found
-//            said
+//            said; (every platform) a program in a PATH folder named in Greek and CJK found, its path UTF-8
 //   COMMIT   commits in order, each with its message, its date and its trailer; a message's body kept; nothing to
 //            commit refused when empty commits are not asked for; no identity: the words that say how to set it
 //   PUSH     the first push makes the remote's branch; what is new goes and nothing else (the remote's count);
@@ -60,6 +60,7 @@
 //            link run no git (a git that leaves a marker); a pull opens the new version when the project is open and
 //            unedited, and leaves it in the list when it is edited; a chosen git that is no git: the job says so; an
 //            exception planted in the job (fminus/Failure.h): failed in its words, and the next press runs
+#include "EnvPath.h"
 #include "Probe.h"
 
 #include "fminus/Failure.h"
@@ -1099,6 +1100,21 @@ PROBE(plugin, git)
                              "run.timeout_group", "run.cancel", "run.no_handle", "run.no_shell", "run.not_found" })
         probe::skip(P, row, "the rows run /bin/sh as their child (POSIX)");
 #endif
+    {
+        // PATH read as UTF-8, as every path here is (Windows' ANSI code page has no form for this folder's name).
+        const fs::path dir = root / pg::files::pathOf("path-\xCE\xA0\xCF\x81-\xE6\x97\xA5\xE6\x9C\xAC");
+#if defined(_WIN32)
+        const fs::path tool = dir / "fp-probe-tool.exe";
+#else
+        const fs::path tool = dir / "fp-probe-tool";
+#endif
+        writeFile(tool, "not run\n");
+        fs::permissions(tool, fs::perms::owner_all, fs::perm_options::add, ec);
+        const probe::EnvPath path("PATH", pg::files::utf8Of(dir));
+        const std::string at = pg::run::resolve("fp-probe-tool");
+        std::printf("run: on PATH \"%s\"\n", at.c_str());
+        P.eq("run.path_outside_ascii", !at.empty() && fs::equivalent(pg::files::pathOf(at), tool, ec) ? 1 : 0, 1);
+    }
 
     // ---- git --------------------------------------------------------------------------------------------------------------
     const pg::git::Found found = pg::git::find();
