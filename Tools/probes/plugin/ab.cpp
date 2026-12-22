@@ -37,6 +37,15 @@
 //   SESSION  a session saved while B (each side its own dials) plays keeps what played before it began and those dials;
 //            a session loaded (setStateInformation) ends the A/B, saying so, its program playing untrimmed and its
 //            files the draft, and Close then does nothing; loaded again while B is on its way: B never plays over it
+//   SHARED   the same dials for both, by name, on a processor and a project of their own whose versions' parameters sit
+//            in other slots: Current's drive, cutoff, res and air at 7, 80, 30 and 0.9, version 1 cutoff and res alone,
+//            version 2 with cutoff's range 0 to 50. B (version 1) plays cutoff 80 and res 30, not its defaults; res
+//            moved on B, and cutoff while A compiles, are where they were put on A, drive and air as they were; a
+//            session saved while B plays opens on Current with all four; version 2 plays cutoff 50, its most, and
+//            Current has its 60 back; a side that stops (its drive past 8) gives the other its dials by name; Close
+//            leaves all four on Current. Version 1 kept, each side its own dials, saved at once (before its compile
+//            has landed): the version has version 1's dials alone (cutoff 11, res 22), and a session saved then opens
+//            on what played before with its dials; begun again before Keep's compile lands: the same dials
 //   STOP     B the editor's files, a program that indexes outside its array once its level passes 0.89, A version 1
 //            (12.04 dB louder): B playing when it began, the dial turned past it: B stops, the program before it (no
 //            side's) plays again, and the A/B ends, saying why; begun again, A played, then B, the dial turned: A's
@@ -105,6 +114,35 @@ namespace
         if (circuit)
             out.push_back({ "clipper.cir", probe::kAutoClipper });
         return out;
+    }
+
+    // SHARED's program: `params` (each a dial of its name) over a quiet constant; `stops`, one that writes outside an
+    // array of 4 once drive passes 8.
+    pg::Sources named(const std::string& tag, const std::string& params, bool stops = false)
+    {
+        const std::string body = params + (stops ? "    float slots[4];\n" : "");
+        const std::string loop = std::string("        for (int i = 0; i < n; ++i)\n        {\n            const float y = 0.1f;\n")
+                                 + (stops ? "            slots[(int)(drive[i] * 0.5f)] = y;\n" : "");
+        const std::string head = "// " + tag + ": named dials\n";
+        return { { pg::kProgramName, kInstrument
+            ? head + "module Voice\n{\n" + body
+                  + "    bool held;\n    void start(float note, float v) { held = true; }\n    void stop() { held = false; }\n"
+                    "    bool process(float* restrict left, float* restrict right, int n)\n    {\n" + loop
+                  + "            left[i] += y;\n            right[i] += y;\n        }\n        return held;\n    }\n};\n"
+            : head + "module Effect\n{\n" + body
+                  + "    void process(float* restrict left, float* restrict right, int n)\n    {\n" + loop
+                  + "            left[i] = y;\n            right[i] = y;\n        }\n    }\n};\n" } };
+    }
+    std::string param(const std::string& name, const std::string& range, const std::string& def)
+    {
+        return "    param float " + name + " [[fminus::range(" + range + ")]] [[fminus::default(" + def + ")]];\n";
+    }
+    int slotOf(const pg::Processor& p, const std::string& name)
+    {
+        for (int c = 0; c < pg::kMaxControls; ++c)
+            if (const pg::Control k = p.control(c); k.used && name == k.name)
+                return c;
+        return -1;
     }
 
     float dial(pg::Processor& p, int slot) { return pg::plainOf(p.control(slot), p.getParameters()[slot]->getValue()); }
@@ -209,6 +247,31 @@ namespace
     };
 
     bool contains(const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; }
+
+    // A dial by its name (-1 when the program that plays has none), and every one named at its value.
+    double dialNamed(pg::Processor& p, const std::string& name)
+    {
+        const int c = slotOf(p, name);
+        return c < 0 ? -1.0 : static_cast<double>(dial(p, c));
+    }
+    void setNamed(pg::Processor& p, const std::string& name, float plain)
+    {
+        if (const int c = slotOf(p, name); c >= 0)
+            setDial(p, c, plain);
+    }
+    bool dialsAre(pg::Processor& p, const std::vector<std::pair<std::string, double>>& wanted)
+    {
+        bool all = true;
+        std::string said;
+        for (const auto& [name, v] : wanted)
+        {
+            const double now = dialNamed(p, name);
+            all = all && std::fabs(now - v) <= 1.0e-3;
+            said += " " + name + "=" + std::to_string(now) + " (" + std::to_string(v) + ")";
+        }
+        std::printf("dials:%s\n", said.c_str());
+        return all;
+    }
 
     std::string statusText(pg::Processor& p)
     {
@@ -628,6 +691,140 @@ PROBE(plugin, ab)
         processor.poll();
         port.endAb();
         processor.settle();
+    }
+
+    // ---- SHARED --------------------------------------------------------------------------------------------------------
+    {
+        pg::Processor p;
+        p.compiler().setFreezing(false);
+        p.compiler().setSelfTesting(false);
+        pg::EditorPort& ep = p.editorPort();
+        p.prepareToPlay(kRate, kBlock);
+        Host h{ p };
+        const std::string drive = param("drive", "0, 10", "1"), cutoff = param("cutoff", "0, 100", "50"),
+                          narrow = param("cutoff", "0, 50", "25"), res = param("res", "0, 100", "10"), air = param("air", "0, 1", "0.5");
+        const pg::Sources one = named("one", cutoff + res), two = named("two", res + narrow), now = named("now", drive + cutoff + res + air),
+                          stopper = named("stopper", drive + cutoff + res, true);
+        const std::string name = "AB Named";
+        const auto play = [&](const pg::Sources& files) {
+            pg::Draft d;
+            d.files = files;
+            ep.setDraft(d);
+            ep.run(files);
+            p.settle();
+        };
+        const auto side = [&](int k) {
+            ep.playAb(k);
+            p.settle();
+            return ep.ab().playing == k;
+        };
+        play(one);
+        setNamed(p, "cutoff", 11.0f);
+        setNamed(p, "res", 22.0f);
+        bool ok = ep.saveVersion(name, saved, why) && saved.number == 1;
+        play(two);
+        ok = ok && ep.saveVersion(name, saved, why) && saved.number == 2;
+        play(now);
+        setNamed(p, "drive", 7.0f);
+        setNamed(p, "cutoff", 80.0f);
+        setNamed(p, "res", 30.0f);
+        setNamed(p, "air", 0.9f);
+        p.poll();
+        P.eq("shared.begun", ok && ep.startAb(name, 0, 1, why) && ep.ab().playing == 0 ? 1 : 0, 1);
+        P.eq("shared.b_by_name", side(1) && ep.running() == one && dialsAre(p, { { "cutoff", 80 }, { "res", 30 } }) ? 1 : 0, 1);
+        {
+            juce::MemoryBlock saving;
+            p.getStateInformation(saving);
+            pg::Processor reopened;
+            reopened.setStateInformation(saving.getData(), static_cast<int>(saving.getSize()));
+            reopened.poll();
+            P.eq("shared.session", reopened.editorPort().running() == now
+                                       && dialsAre(reopened, { { "drive", 7 }, { "cutoff", 80 }, { "res", 30 }, { "air", 0.9 } }) ? 1 : 0, 1);
+        }
+        setNamed(p, "res", 45.0f);                       // moved on B
+        ep.playAb(0);
+        setNamed(p, "cutoff", 60.0f);                    // ... and while A compiles
+        p.settle();
+        P.eq("shared.back_on_a", ep.ab().playing == 0
+                                     && dialsAre(p, { { "drive", 7 }, { "cutoff", 60 }, { "res", 45 }, { "air", 0.9 } }) ? 1 : 0, 1);
+        P.eq("shared.narrow_side", ep.setAbSides(0, 2, why) && side(1) && ep.running() == two
+                                       && dialsAre(p, { { "cutoff", 50 }, { "res", 45 } }) ? 1 : 0, 1);
+        ep.endAb();
+        p.settle();
+        P.eq("shared.closed", ep.running() == now && dialsAre(p, { { "drive", 7 }, { "cutoff", 60 }, { "res", 45 }, { "air", 0.9 } }) ? 1 : 0, 1);
+
+        // Current stops as it plays: version 1 plays again, its dials (in other slots) as they were put.
+        play(stopper);
+        setNamed(p, "drive", 2.0f);
+        setNamed(p, "cutoff", 60.0f);
+        setNamed(p, "res", 45.0f);
+        p.poll();
+        ok = ep.startAb(name, 1, 0, why) && side(0) && side(1) && ep.running() == stopper;
+        (void)h.play(8);
+        setNamed(p, "drive", 9.0f);
+        (void)h.play(4);
+        for (int k = 0; k < 1000 && p.compiler().status().restored.empty(); ++k)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        p.poll();
+        P.eq("shared.stopped_back", ok && ep.ab().on && ep.ab().playing == 0 && ep.running() == one
+                                        && dialsAre(p, { { "cutoff", 60 }, { "res", 45 } }) ? 1 : 0, 1);
+        ep.endAb();
+        p.settle();
+
+        // Kept (each side its own dials) and saved before its compile has landed.
+        play(now);
+        setNamed(p, "drive", 7.0f);
+        setNamed(p, "cutoff", 80.0f);
+        setNamed(p, "res", 30.0f);
+        setNamed(p, "air", 0.9f);
+        p.poll();
+        ok = ep.startAb(name, 0, 1, why);
+        ep.setAbOwnDials(true);
+        ok = ok && ep.keepAb(1, why);
+        juce::MemoryBlock window;
+        p.getStateInformation(window);
+        ok = ok && ep.startSave(name, why);
+        p.settle();
+        p.settle();
+        const std::optional<pg::projectstore::Project> kept = pg::projectstore::load(name);
+        bool dialsSaved = kept && kept->latest().number == 3 && kept->latest().files == one && kept->latest().dials.size() == 2;
+        for (const pg::projectstore::Dial& d : kept ? kept->latest().dials : std::vector<pg::projectstore::Dial>())
+            dialsSaved = dialsSaved && std::fabs(d.value - (d.name == "cutoff" ? 11.0f : 22.0f)) < 1.0e-3f;
+        P.eq("shared.kept_saved_at_once", ok && dialsSaved ? 1 : 0, 1);
+        P.eq("shared.kept_plays", ep.running() == one && dialsAre(p, { { "cutoff", 11 }, { "res", 22 } }) && !ep.project().dialsEdited ? 1 : 0, 1);
+        {
+            pg::Processor reopened;
+            reopened.setStateInformation(window.getData(), static_cast<int>(window.getSize()));
+            reopened.poll();
+            P.eq("shared.kept_window_session", reopened.editorPort().running() == now && reopened.editorPort().draft().files == one
+                                                   && dialsAre(reopened, { { "drive", 7 }, { "cutoff", 80 }, { "res", 30 }, { "air", 0.9 } }) ? 1 : 0, 1);
+        }
+
+        // Another A/B begun before Keep's compile has landed: Current is what was kept, at the dials it will have.
+        play(now);
+        setNamed(p, "drive", 7.0f);
+        setNamed(p, "cutoff", 80.0f);
+        setNamed(p, "res", 30.0f);
+        p.poll();
+        ok = ep.startAb(name, 0, 1, why);
+        ep.setAbOwnDials(true);
+        ok = ok && ep.keepAb(1, why) && ep.startAb(name, 0, 2, why);
+        p.settle();
+        P.eq("shared.begun_at_keep", ok && ep.ab().playing == 0 && ep.running() == one && dialsAre(p, { { "cutoff", 11 }, { "res", 22 } }) ? 1 : 0, 1);
+        ok = side(1);
+        juce::MemoryBlock during;
+        p.getStateInformation(during);
+        {
+            pg::Processor reopened;
+            reopened.setStateInformation(during.getData(), static_cast<int>(during.getSize()));
+            reopened.poll();
+            P.eq("shared.begun_at_keep_session", ok && reopened.editorPort().running() == one
+                                                     && dialsAre(reopened, { { "cutoff", 11 }, { "res", 22 } }) ? 1 : 0, 1);
+        }
+        ep.endAb();
+        p.settle();
+        P.eq("shared.begun_at_keep_closed", ep.running() == one && dialsAre(p, { { "cutoff", 11 }, { "res", 22 } }) ? 1 : 0, 1);
+        p.releaseResources();
     }
 
     processor.releaseResources();

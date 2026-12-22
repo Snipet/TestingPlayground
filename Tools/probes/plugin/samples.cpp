@@ -23,6 +23,10 @@
 //             saving it as it is adds none, opening it makes them the plugin's, the edited mark follows them; compare's
 //             sides each with their own (a version's, what plays, previous_run after a run that changed only a
 //             sample); a .fmpack and a .zip carry them out and back
+//   KEEP      an A/B's side kept is its version with its samples and MIDI mappings, as when it is opened: version 1 (its
+//             kick, a mapping of its dial) against the editor's (a snare, the kick removed), kept without having played,
+//             and after it played (on the snare's set: no kick); each time the kick is the plugin's and the program that
+//             plays reads it, the mapping is there, the project reads unedited, and a save adds no version
 //   TARGET    compare's wav: (a target sound): a WAV on this Mac by its path, against the program that plays it,
 //             identical bits; one of the program's samples by its name the same; a 44.1 kHz file resampled to the
 //             render's 48 kHz, its spectra's centroids side by side; with a picture, a 12 s file cut to 10 s, saying so;
@@ -709,6 +713,45 @@ PROBE(plugin, samples)
                 (void)ps::remove(name);
         }
         (void)ps::remove("Drum Kit");
+    }
+
+    // ---- KEEP --------------------------------------------------------------------------------------------------------
+    {
+        pg::Processor p;
+        p.setRateAndBufferSizeDetails(48000.0, kBlock);
+        p.prepareToPlay(48000.0, kBlock);
+        pg::EditorPort& port = p.editorPort();
+        std::string why;
+        const std::string snare = writeFile(dir, "snare.wav", floatWav(hit(1200), 48000)).getFullPathName().toStdString();
+        const pg::Sources one = withLibrary(player("kick.wav")), two = withLibrary(player("snare.wav"));
+        const ps::VersionMidi midi{ { { "level", 2, 74, false } } };
+        const pg::Assets kicks = pg::assets::with(nullptr, pg::assetfiles::make(nullptr, "kick.wav", floatWav(kick, 48000), why));
+        P.eq("keep.setup", ps::saveVersion("Kept Kit", one, 0, {}, {}, midi, kicks.get(), &why) && port.addAssets({ snare }, why) == 1 ? 1 : 0, 1);
+        const auto kept = [&](const std::string& row) {
+            const bool ok = port.keepAb(1, why);
+            p.settle();
+            const std::vector<pg::AssetEntry> now = port.assets();
+            const std::vector<pg::midilearn::Mapping> maps = port.midi().mappings;
+            pg::SavedVersion saved;
+            P.eq(row + "_samples", ok && now.size() == 1 && now[0].name == "kick.wav" && now[0].used ? 1 : 0, 1);
+            P.eq(row + "_midi", maps == midi.mappings ? 1 : 0, 1);
+            P.eq(row + "_unedited", port.project().name == "Kept Kit" && port.project().version == 1 && !port.project().edited
+                                        && port.saveVersion("Kept Kit", saved, why) && saved.unchanged ? 1 : 0, 1);
+        };
+        run(p, two);
+        P.eq("keep.begun", port.startAb("Kept Kit", 0, 1, why) ? 1 : 0, 1);
+        kept("keep.not_played");
+        // Again from the snare's program, version 1 played first: a side plays with the samples as they are (no kick).
+        (void)port.removeAsset("kick.wav", why);
+        (void)port.addAssets({ snare }, why);
+        (void)port.forgetAllMidi();
+        run(p, two);
+        bool played = port.startAb("Kept Kit", 0, 1, why);
+        port.playAb(1);
+        p.settle();
+        played = played && port.ab().playing == 1 && port.running() == one && port.assets().size() == 1 && !port.assets()[0].used;
+        P.eq("keep.played_without", played ? 1 : 0, 1);
+        kept("keep.played");
     }
 
     // ---- TARGET ------------------------------------------------------------------------------------------------------

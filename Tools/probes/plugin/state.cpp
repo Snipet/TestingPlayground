@@ -33,7 +33,10 @@
 //           A carry writes once: its status applied again (the self-test giving up: a new revision, the same program)
 //           leaves a value the host moved back to the one the carry was made from (an undo) as it is
 //   BROKEN  a session whose program does not compile (here: a syntax error) leaves the program that played playing,
-//           its errors in the status, and the draft the session's
+//           its errors in the status, and the draft the session's; saved again there (and after that program's dials
+//           moved, and an A/B listened to and closed), the session is still the one loaded, its program and its
+//           values (the host's and the panel's own), so where it compiles it plays as it was saved; once another
+//           program runs, a session keeps that one
 //   EMPTY   a session saved without a program (an older version's) plays the first example
 //   NAN     a dial saved as NaN loads as 0.5
 //   CIRCUITS a program with a netlist whose configuration is the self-test's (AutoClipper.h), refined (the tests off,
@@ -689,6 +692,89 @@ PROBE(plugin, state)
             P.eq("broken.previous_plays", b.editorPort().running() == pg::singleFile(pg::kExamples[1].source) ? 1 : 0, 1);
             P.eq("broken.draft", b.editorPort().draft().files == pg::singleFile("draft of a broken one") ? 1 : 0, 1);
         }
+    }
+
+    // BROKEN, saved again: panelDials(40), its first dial at 70 and its 40th at 12, loaded where its program does not
+    // compile (a word no FMinus knows before its module, as a newer build's might be), saved there, and opened where it
+    // does (the word taken out).
+    {
+        const auto words = [](juce::MemoryBlock& state, const juce::String& from, const juce::String& to) {
+            std::unique_ptr<juce::XmlElement> xml = juce::AudioProcessor::getXmlFromBinary(state.getData(), static_cast<int>(state.getSize()));
+            juce::XmlElement* program = xml != nullptr ? xml->getChildByName("PROGRAM") : nullptr;
+            int n = 0;
+            for (const char* tag : { "RUN", "DRAFT" })
+                if (juce::XmlElement* files = program != nullptr ? program->getChildByName(tag) : nullptr)
+                    if (juce::XmlElement* file = files->getChildByName("FILE"))
+                    {
+                        const juce::String text = file->getStringAttribute("text");
+                        n += text.contains(from) ? 1 : 0;
+                        file->setAttribute("text", text.replace(from, to));
+                    }
+            state.reset();
+            if (xml != nullptr)
+                juce::AudioProcessor::copyXmlToBinary(*xml, state);
+            return n;
+        };
+        const juce::String known = kInstrument ? "module Voice" : "module Effect", unknown = "future " + known;
+        const auto load = [](pg::Processor& p, const juce::MemoryBlock& state) {
+            p.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+            p.poll();
+        };
+        const auto opensAsSaved = [&](juce::MemoryBlock state) {
+            const int texts = words(state, unknown, known);
+            HostRig c;
+            load(c.p, state);
+            const double first = static_cast<double>(c.value(0));
+            const double last = static_cast<double>(pg::plainOf(c.p.control(39), c.p.ports()[39]->value01()));
+            std::printf("broken, saved again: %d texts the session's, d1 %.3f, d40 %.3f\n", texts, first, last);
+            return texts == 2 && c.p.editorPort().running() == panelDials(40) && std::fabs(first - 70.0) < 1e-3 && std::fabs(last - 12.0) < 1e-3;
+        };
+        const juce::File dir = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                                   .getChildFile(juce::String(pg::product::kEnvPrefix) + "state-broken-" + juce::String(juce::Time::currentTimeMillis()));
+        dir.deleteRecursively();
+        pg::projectstore::setDirectoryForTests(dir);
+        juce::MemoryBlock session, again;
+        {
+            HostRig a;
+            (void)a.run(panelDials(40));
+            a.p.poll();
+            a.set(0, 70.0f);
+            a.p.ports()[39]->setValue01(0.12f);
+            a.p.getStateInformation(session);
+        }
+        P.eq("broken.unknown_word", words(session, known, unknown), 2);
+        HostRig b;
+        load(b.p, session);
+        P.eq("broken.again_not_ok", b.p.editorPort().status().ok ? 0 : 1, 1);
+        b.p.getStateInformation(again);
+        P.eq("broken.saved_again", opensAsSaved(again) ? 1 : 0, 1);
+        // The program that plays instead has a dial moved, and an A/B is listened to and closed: nothing kept.
+        b.p.ports()[0]->setValue01(0.25f);
+        std::string why;
+        pg::EditorPort& port = b.p.editorPort();
+        const bool stored = pg::projectstore::saveVersion("Broken AB", twoFiles(), 0, {}, {}, {}, nullptr, &why).has_value();
+        bool heard = stored && port.startAb("Broken AB", 0, 1, why);
+        port.playAb(1);
+        b.p.settle();
+        heard = heard && port.ab().playing == 1 && port.running() == twoFiles();
+        juce::MemoryBlock during;
+        b.p.getStateInformation(during);
+        port.endAb();
+        b.p.settle();
+        juce::MemoryBlock closed;
+        b.p.getStateInformation(closed);
+        P.eq("broken.ab_heard", heard ? 1 : 0, 1);
+        P.eq("broken.saved_in_ab", opensAsSaved(during) ? 1 : 0, 1);
+        P.eq("broken.saved_after_ab", opensAsSaved(closed) ? 1 : 0, 1);
+        // Another program runs: a session keeps that one.
+        runAndSettle(b.p, twoFiles());
+        juce::MemoryBlock ran;
+        b.p.getStateInformation(ran);
+        pg::Processor d;
+        load(d, ran);
+        P.eq("broken.then_a_run", d.editorPort().running() == twoFiles() ? 1 : 0, 1);
+        pg::projectstore::setDirectoryForTests({});
+        dir.deleteRecursively();
     }
 
     // OLD

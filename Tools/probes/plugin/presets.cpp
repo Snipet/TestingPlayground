@@ -25,7 +25,14 @@
 //            project (its file copied to a folder of its own, as in a host just started): that preset is its current
 //            program (applied) as soon as the load returns, before any poll, so a host that sets the program it saved
 //            changes nothing; a dial moved then: edited (the dot, dialsEdited), and the next preset's notice says the
-//            changes were not saved; a session of a version with a dial moved off it: dialsEdited
+//            changes were not saved; a session of a version with a dial moved off it: dialsEdited; a program chosen
+//            before a state is loaded, the host's on a thread of its own and MIDI's, is behind it (the session's dial
+//            stands), one chosen after it is applied; a state loaded right after a version was opened (no poll between):
+//            a preset applied then turns its dial at once, and a dial moved after is edited
+//   RENAMED  a project renamed in the Finder since the session named it: its preset the host's program as the load
+//            returns, and a dial moved off it edited
+//   KEPT     a preset applied whose value does not come back exactly through its parameter's normalised float: still
+//            the one applied once the project is saved with new files, and not once a dial moved off it is saved
 //   MIDI     (the synth) a program change on channel 1 applies the preset of that number (0 the first) at the next
 //            poll; one on channel 2 changes nothing, and nor does a number past them. The effect takes no MIDI
 //   FACTORY  a factory project open cycles its presets the same way; their category stays (setPresetCategory refused)
@@ -338,6 +345,55 @@ PROBE(plugin, presets)
             setDial(b, 0, 0.4f);
             P.eq("session.version_back", b.editorPort().project().dialsEdited ? 0 : 1, 1);
         }
+        {
+            pg::Processor b;
+            pg::EditorPort& pb = b.editorPort();
+            b.setRateAndBufferSizeDetails(kFs, kBlock);
+            b.prepareToPlay(kFs, kBlock);
+            const auto load = [&] { b.setStateInformation(versionState.getData(), static_cast<int>(versionState.getSize())); };
+            const auto elsewhere = [&](int program) { std::thread([&] { b.setCurrentProgram(program); }).join(); };
+            load();
+            b.settle();
+            elsewhere(0);                                 // Bright, asked for before the state
+            if constexpr (kInstrument)
+                midiBlock(b, juce::MidiMessage::programChange(1, 0));
+            load();
+            b.settle();
+            P.near("session.program_before_it", static_cast<double>(dial(b, 0)), 0.66, 1e-4);
+            elsewhere(0);
+            b.settle();
+            P.near("session.program_after_it", static_cast<double>(dial(b, 0)), 0.8, 1e-4);
+            if constexpr (kInstrument)
+            {
+                load();
+                midiBlock(b, juce::MidiMessage::programChange(1, 1));
+                b.settle();
+                P.near("session.midi_after_it", static_cast<double>(dial(b, 0)), 0.2, 1e-4);
+            }
+            // A version opened, and the state loaded before a poll has seen it land.
+            const bool opened = pb.openProject("Glass Bloom", 1, why);
+            b.compiler().wait();
+            load();
+            const bool applied = pb.applyPreset("Glass Bloom", "Bright", why);
+            P.near("session.over_an_open", opened && applied ? static_cast<double>(dial(b, 0)) : -1.0, 0.8, 1e-4);
+            b.settle();
+            const bool still = std::fabs(dial(b, 0) - 0.8f) < 1e-4f && !pb.project().dialsEdited;
+            setDial(b, 0, 0.33f);
+            P.eq("session.over_an_open_edited", still && pb.project().dialsEdited && pb.presetCycle().edited ? 1 : 0, 1);
+        }
+
+        // RENAMED: `state` (Dark applied) loaded where the project's file has another name.
+        {
+            const bool moved = cold.getChildFile("Glass Bloom.fmproject").moveFileTo(cold.getChildFile("Glass Renamed.fmproject"));
+            pg::Processor b;
+            b.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+            const pg::PresetCycle at = b.editorPort().presetCycle();
+            P.eq("renamed.at_once", moved && at.project == "Glass Renamed" && nameAt(at) == "Dark" && at.applied && b.getCurrentProgram() == 1 ? 1 : 0, 1);
+            b.settle();
+            const bool before = b.editorPort().project().dialsEdited;
+            setDial(b, 0, 0.6f);
+            P.eq("renamed.edited", !before && b.editorPort().project().dialsEdited && b.editorPort().presetCycle().edited ? 1 : 0, 1);
+        }
         ps::setDirectoryForTests(dir);
         cold.deleteRecursively();
     }
@@ -449,6 +505,32 @@ PROBE(plugin, presets)
             why.clear();
             P.eq("factory.category_refused", !pf.setPresetCategory(it->name, fc.presets[0].name, "Mine", why) && !why.empty() ? 1 : 0, 1);
         }
+    }
+
+    // KEPT
+    {
+        pg::Processor k;
+        pg::EditorPort& pk = k.editorPort();
+        pk.setDraft({ files, 0 });
+        pk.run(files);
+        k.settle();
+        // A tone whose value read back through its normalised float is another number.
+        const pg::Control tone = k.control(1);
+        float value = 1234.5f;
+        while (pg::plainOf(tone, pg::normOf(tone, value)) == value && value < 9000.0f)
+            value += 0.37f;
+        const bool made = pk.saveVersion("Kept Preset", saved, why)
+                       && ps::savePreset("Kept Preset", "Odd", { { "level", 0.5f }, { "tone", value } }, 1, &why)
+                       && pk.applyPreset("Kept Preset", "Odd", why);
+        k.settle();
+        std::printf("kept: tone %.6f plays %.6f\n", static_cast<double>(value), static_cast<double>(dial(k, 1)));
+        P.eq("kept.setup", made && dial(k, 1) != value && pk.project().preset == "Odd" && !pk.project().dialsEdited ? 1 : 0, 1);
+        pg::Draft edited = pk.draft();
+        edited.files[0].text += "// edited\n";
+        pk.setDraft(edited);
+        P.eq("kept.saved", pk.saveVersion("Kept Preset", saved, why) && saved.number == 2 && pk.project().preset == "Odd" ? 1 : 0, 1);
+        setDial(k, 1, value + 100.0f);
+        P.eq("kept.not_once_moved", pk.saveVersion("Kept Preset", saved, why) && saved.number == 3 && pk.project().preset.empty() ? 1 : 0, 1);
     }
 
     // RAMP: Bright (0.8) to Dark (0.2) while it plays.

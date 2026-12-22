@@ -636,6 +636,8 @@ namespace playground
         std::atomic<int> hostProgramAsked_{ -1 };
         std::atomic<uint32_t> midiProgram_{ 0 };                 // (count << 8) | program, written by the audio thread
         uint32_t midiProgramSeen_ = 0;
+        std::atomic<uint32_t> midiProgramLoaded_{ 0 };           // midiProgram_ as the newest state load began: a program
+                                                                 // MIDI chose before the state is not applied over it
         void refreshPresets(bool force);
         bool choosePreset(int index, const char* who);           // a program by number (the host's, MIDI's)
         int currentPreset(const std::vector<projectstore::PresetSummary>& list, bool& applied) const;   // any thread
@@ -643,6 +645,9 @@ namespace playground
         // has, and whether every one of those is where it is (within a ten-thousandth of its range).
         std::pair<int, bool> dialsAgainst(const Controls& cs, const std::array<std::vector<std::string>, kMaxControls>& options,
                                           const std::vector<projectstore::Dial>& dials) const;
+        // Whether one of `dials` (a save's) is off what the version or the preset applied set it to (baseDials_), within
+        // the same tolerance. programMutex_ held.
+        bool offBase(const std::vector<projectstore::Dial>& dials) const;
         // The project calls as the editor's (the user's) and Claude's projects tool make them: `who` the journal's (none:
         // Claude Desktop's, which it knows), `lead` a version's note's words ("Claude: brighter").
         bool applyPresetAs(const std::string& project, const std::string& preset, std::optional<Journal::Who> who,
@@ -750,6 +755,9 @@ namespace playground
             AbState st;
             std::array<std::vector<projectstore::Dial>, 2> dials, saved;   // as they play; a version's as saved
             std::array<std::vector<projectstore::Answer>, 2> answers;
+            std::array<Assets, 2> samples;                       // a version's samples and MIDI mappings, which Keep
+            std::array<std::vector<std::string>, 2> refused;     // brings in with its files (each side plays with the
+            std::array<std::vector<midilearn::Mapping>, 2> midi; // set as it is), and what its samples lack
             std::array<int, 2> active{};                         // each side's tab shown
             Sources currentFiles;                                // Current: the draft when it began, its tab, its dials
             int currentActive = 0;
@@ -758,6 +766,8 @@ namespace playground
             std::array<uint64_t, 2> request{}, program{};
             Sources beforeFiles;
             uint64_t beforeProgram = 0;
+            bool beforeWaits = false;                            // the last A/B's Close or Keep, still compiling as this
+                                                                 // one began (abKept_ takes it once it lands)
             std::vector<projectstore::Dial> beforeDials;
             std::vector<uint64_t> requests;
             uint64_t seenRequest = 0;
@@ -771,27 +781,53 @@ namespace playground
         AbRun ab_;
         uint64_t abJobs_ = 0;
         // Close's or Keep's compile on its way (0: none), its files and dials: until it lands the trims stay (that program
-        // untrimmed, the side that plays as it was) and a session saved keeps those files (abKept_).
+        // untrimmed, the side that plays as it was) and a session saved keeps what Close puts back (abKept_).
         uint64_t abEnding_ = 0;
         Sources abEndingFiles_;
         std::vector<projectstore::Dial> abEndingDials_;
-        // A side's dials (its own), for when its compile lands (poll), as a version's are; ends with the next request past it.
+        // A side's dials (its own, or both sides': abKept_'s `shared` as it is when it lands), for when its compile lands
+        // (poll), as a version's are; ends with the next request past it.
         std::vector<projectstore::Dial> abDials_;
         uint64_t abDialsRequest_ = 0;
         ab::Matcher abMatcher_;                                  // the loudness (AbMatch.h), on a thread of its own
         mutable std::mutex abLineMutex_;
         std::string abLine_;                                     // the A/B in words, for Claude (chatAb: any thread)
         // What a session saved while the A/B is on (or while its Close or Keep compiles) keeps as the program and dials
-        // that play (getStateInformation, any thread; under programMutex_): what played before it began, and the dials
-        // then (normalised) while each side has its own; the files Keep or Close compiles until they land.
+        // that play (getStateInformation, any thread; under programMutex_): what played before it began, its controls
+        // and its dials then (normalised). With each side its own dials those are the ones Close puts back; with the
+        // same dials for both, `shared` is: every dial of either side by name (a side's parameters may be other ones, or
+        // in other slots), each where it was last put. `played` is the dials of the program that plays as it took them:
+        // one that is elsewhere now was moved since (abShared), so a side's narrower range or its lack of a dial never
+        // changes what the other gets. `taking`: a program is being taken (poll), whose dials are not set yet.
         struct AbKept
         {
             bool on = false;
             Sources run;
-            bool dials = false;
+            Controls controls{};
+            std::array<std::vector<std::string>, kMaxControls> options;
             std::array<float, kMaxControls> norms{};
+            bool dials = false;                                  // each side its own
+            std::vector<projectstore::Dial> shared, played;
+            bool taking = false;
         };
         AbKept abKept_;
+        std::vector<projectstore::Dial> abShared() const;        // the same dials for both, as they are now
+                                                                 // (programMutex_ held; while abKept_.on and not .dials)
+        void abShare(std::vector<projectstore::Dial> dials);     // ... and as the program that plays now took them
+        std::vector<projectstore::Dial> abMeasured() const;      // the dials a measure takes for both sides
+        // A state whose program did not compile here (another build's, say) leaves the program before it playing, but a
+        // session saved then keeps the state's own program and its values, which mean nothing in the program that plays,
+        // until another program runs (programMutex_; `request` the load's, or the A/B's Close since).
+        struct Unloaded
+        {
+            bool on = false;
+            uint64_t request = 0;
+            Sources run;
+            std::array<float, kMaxControls> norms{};
+        };
+        Unloaded unloaded_;
+        std::array<float, kMaxControls> stateNorms() const;      // each slot's value as a session saved now keeps it
+                                                                 // (programMutex_ held)
         // A session loaded (setStateInformation, any thread): its compile's request, for poll() to end the A/B with (the
         // message thread's); `abLoading_` meanwhile lets the program it plays be untrimmed at once (trimOutput), and
         // `abQueued_` is the newest request the A/B made, which a session loaded takes back when it still waits.
@@ -801,7 +837,9 @@ namespace playground
         void abLanded(const CompileStatus& s);                   // poll(): a compile landed
         void abStopped(const CompileStatus& s, int side);        // abLanded: that side's program stopped as it played
         void abMatched();                                        // poll(): the loudness measured, when it is
-        void abSessionLoaded();                                  // poll() and each A/B call: a session loaded ends it
+        void abSessionLoaded();                                  // poll(), each A/B call, a save, a preset applied: a
+                                                                 // session loaded ends it, and drops the dials of a
+                                                                 // version or a fresh start asked for before it
         void abFollowDials();                                    // poll(): dials moved and at rest measured again
         AbRun::Measured abMeasureDials() const;                  // each side's dials as a measure now would take them
         void abMeasure();                                        // the loudness asked for again (both sides' as they play)
@@ -809,19 +847,31 @@ namespace playground
         // It ends: nothing more measured; the trims away, or, while `ending` (Close's or Keep's compile) is on its way,
         // kept until it lands (abLanded).
         void abStop(uint64_t ending = 0);
-        void abPlay(int side, bool journal);
+        void abPlay(int side, bool journal, bool again = false); // `again`: compiled anew though it plays
         bool abSide(const projectstore::Project* p, int version, int k, std::string& why);   // side k read
         void setDialsToDefaults(const Controls& cs);
         std::vector<projectstore::Dial> dialsNow() const;        // the program's dials, by name, in its own units
+        std::vector<projectstore::Dial> dialsHeld() const;       // ... with programMutex_ held
+        // The dials poll() sets once the compile on its way lands (a version's, a preset's, an A/B side's; empty for a
+        // fresh start's defaults); none while no such compile is.
+        std::optional<std::vector<projectstore::Dial>> dialsWaiting() const;
+        // The dials of `files`, the editor's, as a save keeps them: those as they are now, or, while the compile that
+        // sets them is on its way, the ones it will have.
+        std::vector<projectstore::Dial> dialsDue(const Sources& files) const;
+        // `over`'s dials, then `dials` over them, by name.
+        static std::vector<projectstore::Dial> overlay(std::vector<projectstore::Dial> over,
+                                                       const std::vector<projectstore::Dial>& dials);
         void setDialsByName(const Controls& cs, const std::array<std::vector<std::string>, kMaxControls>& options,
                             const std::vector<projectstore::Dial>& dials);
         // `how`: the chat's change of owner (open: the project's own chats show; the plugin's own chat's open, carry:
         // the conversation goes on with the project it asked for, as a save's does).
         bool openVersion(const projectstore::Project& p, const projectstore::Version& v, std::string& why,
                          ChatAgent::OwnerChange how = ChatAgent::OwnerChange::open);
-        // A state load's: the project's file read whole (the store's cache then has its presets), and the dials its
-        // version and the preset applied set kept as baseDials_ (what dialsEdited and the presets' `edited` compare).
+        // A state load's: the project's file read whole (the store's cache then has its presets), its version's files
+        // and samples kept as projectFiles_ and projectAssets_ (what `edited` and `changed` compare), and the dials it
+        // and the preset applied set as baseDials_ (what dialsEdited and the presets' `edited` compare).
         void restoreProjectBase();
+        void followRename();                                     // before it: the project's name as its file has it now
         bool saveCopy(const std::string& from, const std::string& as, const Sources& files, int active,
                       const std::vector<projectstore::Dial>& dials, const std::vector<projectstore::Answer>& answers,
                       const std::vector<midilearn::Mapping>& midi, const Assets& samples, const std::string& lead,

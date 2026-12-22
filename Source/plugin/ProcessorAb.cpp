@@ -2,22 +2,25 @@
 //
 // A side plays as a run of its files (Compiler::request): the Engine takes it as any program (the effect crossfades over
 // 20 ms, the synth's old voices fade and the held keys start again on it), and the editor's draft stays as it is, so
-// what plays and what the editor shows differ until a side is kept. With each side its own dials, they land by name
-// when its compile does (a version's are, poll()'s abDialsRequest_), and the side left keeps the dials as the user left
-// them there. The loudness is measured offline (AbMatch.h), again once the dials have moved and come to rest, and the
-// louder side turned down on the audio thread by the program that plays (trimOutput: keyed by Patch::program, so the
-// trim changes the block the program does; a program it does not know, a side's refine or its old program while its
-// next compiles, keeps the gain that plays, so nothing is turned up on the way).
+// what plays and what the editor shows differ until a side is kept. Its dials land by name when its compile does
+// (poll()'s abDialsRequest_), as a version's do: the same ones for both sides (Processor.h's AbKept, `shared`: whatever
+// the sides' parameters and their slots are, a dial one lacks keeps its value for the other), or, with each side its
+// own, that side's (the side left keeps the dials as the user left them there). The loudness is measured offline
+// (AbMatch.h), again once the dials have moved and come to rest, and the louder side turned down on the audio thread by
+// the program that plays (trimOutput: keyed by Patch::program, so the trim changes the block the program does; a
+// program it does not know, a side's refine or its old program while its next compiles, keeps the gain that plays, so
+// nothing is turned up on the way).
 //
 // A program that lands from anything else (Claude's run, the folder's run on save, a version or an example opened)
 // ends it, and so does a session loaded (setStateInformation, abSessionLoaded): that program plays on, nothing
 // restored (AbState::ended says so). A side that stops as it plays (Compiler.h, "A program that stops") says so in
 // AbState::why: in its first blocks the side that played plays on; later, the program the compiler plays again is the
 // other side's, which then plays at its own trim, or another's, which ends it. Keeping a side makes its files the
-// draft (an open editor merges them as one undo step) and, a version's, the project open; endAb puts back what played
-// before (and its dials, when each side had its own). Until Keep's or Close's compile lands, the side that plays keeps
-// its trim and that program plays untrimmed; a session saved meanwhile, or while it is on, keeps what Close would put
-// back (abKept_). Message thread, but chatAb (any thread).
+// draft (an open editor merges them as one undo step) and, a version's, the project open, with its samples and its MIDI
+// learn's mappings (compiled again when its lines read other files with them); endAb puts back what played before (and
+// its dials, when each side had its own). Until Keep's or Close's compile lands, the side that plays keeps its trim and
+// that program plays untrimmed; a session saved meanwhile, or while it is on, keeps what Close would put back
+// (abKept_). Message thread, but chatAb (any thread).
 #include "plugin/Processor.h"
 
 #include "fminus/CirDoc.h"
@@ -89,6 +92,9 @@ namespace playground
             side.files = ab_.currentFiles;
             ab_.dials[i] = ab_.saved[i] = ab_.currentDials;
             ab_.answers[i].clear();
+            ab_.samples[i] = nullptr;
+            ab_.refused[i].clear();
+            ab_.midi[i].clear();
             ab_.active[i] = ab_.currentActive;
         }
         else
@@ -111,6 +117,9 @@ namespace playground
             }
             ab_.dials[i] = ab_.saved[i] = v->dials;
             ab_.answers[i] = v->circuits;
+            ab_.refused[i].clear();
+            ab_.samples[i] = assetsOfVersion(*p, *v, assetsNow(), ab_.refused[i]);
+            ab_.midi[i] = v->midi;
             ab_.active[i] = std::clamp(v->active, 0, static_cast<int>(side.files.size()) - 1);
         }
         ab_.st.sides[i] = std::move(side);
@@ -149,8 +158,11 @@ namespace playground
         uint64_t nowRequest = compiler_.status().request;
         for (int c = 0; c < kMaxControls; ++c)
             norms[static_cast<std::size_t>(c)] = raw_[static_cast<std::size_t>(c)]->load();
-        run.currentDials = dialsNow();
-        run.beforeDials = run.currentDials;
+        // The dials of both sides, by name: the editor's files' (dialsDue), and what a compile on its way brings besides.
+        run.currentDials = dialsDue(run.currentFiles);
+        run.beforeDials = dialsNow();
+        std::vector<projectstore::Dial> shared = overlay(dialsWaiting().value_or(std::vector<projectstore::Dial>{}), run.currentDials);
+        const bool ending = !again && abEnding_ != 0;
         if (again)
         {
             run.currentFiles = old.currentFiles;
@@ -159,17 +171,18 @@ namespace playground
             run.beforeFiles = old.beforeFiles;
             run.beforeProgram = old.beforeProgram;
             run.beforeDials = old.beforeDials;
+            run.beforeWaits = old.beforeWaits;
             run.requests = old.requests;
             run.seenRequest = old.seenRequest;
         }
-        else if (abEnding_ != 0)
+        else if (ending)
         {
             // The last one's Close or Keep still compiles: what plays once it lands is what played before this one, and
             // that compile is this one's own.
             run.beforeFiles = nowFiles = abEndingFiles_;
             run.beforeProgram = nowProgram = nowRequest = abEnding_;
-            if (!abEndingDials_.empty())
-                run.beforeDials = abEndingDials_;
+            run.beforeDials = abEndingDials_;
+            run.beforeWaits = true;
             run.requests.push_back(abEnding_);
         }
         run.latest = p ? p->latest().number : 0;
@@ -191,12 +204,23 @@ namespace playground
             abEnding_ = 0;
             abEndingFiles_.clear();
             abEndingDials_.clear();
-            const std::lock_guard<std::mutex> lock(programMutex_);
-            abKept_ = {};
-            abKept_.on = true;
-            abKept_.run = ab_.beforeFiles;
-            abKept_.norms = norms;
         }
+        {
+            const std::lock_guard<std::mutex> lock(programMutex_);
+            if (!again && !ending)                               // (else what Close puts back is as it was: abLanded
+            {                                                    // takes the last one's once that has compiled)
+                abKept_ = {};
+                abKept_.on = true;
+                abKept_.run = ab_.beforeFiles;
+                abKept_.controls = controls_;
+                abKept_.options = panel_.options;
+                abKept_.norms = norms;
+            }
+            else if (again)
+                shared = abKept_.dials ? overlay(abKept_.shared, dialsHeld()) : abShared();
+            abKept_.dials = false;                               // a new one begins with the same dials for both
+        }
+        abShare(std::move(shared));
         const auto words = [this](int k) {
             const AbSide& s = ab_.st.sides[static_cast<std::size_t>(k)];
             return s.version > 0 ? "version " + std::to_string(s.version) : std::string("the editor's files");
@@ -281,15 +305,15 @@ namespace playground
         abPlay(side, true);
     }
 
-    void Processor::abPlay(int side, bool journal)
+    void Processor::abPlay(int side, bool journal, bool again)
     {
         if (!ab_.st.on || side < 0 || side > 1)
             return;
-        if (ab_.st.pending == side || (ab_.st.playing == side && ab_.st.pending < 0))
+        if (!again && (ab_.st.pending == side || (ab_.st.playing == side && ab_.st.pending < 0)))
             return;
         const auto i = static_cast<std::size_t>(side);
-        // The side left keeps the dials as the user left them there.
-        if (ab_.st.ownDials && ab_.st.playing >= 0 && ab_.st.playing != side && ab_.st.pending < 0)
+        // The side left keeps the dials as the user left them there (and one compiled again plays them as they are).
+        if (ab_.st.ownDials && ab_.st.playing >= 0 && ab_.st.pending < 0)
             ab_.dials[static_cast<std::size_t>(ab_.st.playing)] = dialsNow();
         for (const projectstore::Answer& a : ab_.answers[i])         // a version's netlists' answers, before it compiles
             circuits::restore(a.key, a.text);
@@ -300,16 +324,11 @@ namespace playground
         ab_.request[i] = ab_.program[i] = id;
         ab_.st.pending = side;
         ab_.pendingRequest = id;
-        if (ab_.st.ownDials)
         {
-            abDials_ = ab_.dials[i];
-            abDialsRequest_ = id;
+            const std::lock_guard<std::mutex> lock(programMutex_);
+            abDials_ = ab_.st.ownDials ? ab_.dials[i] : abShared();
         }
-        else
-        {
-            abDials_.clear();
-            abDialsRequest_ = 0;
-        }
+        abDialsRequest_ = id;
         ab_.st.why.clear();
         ++ab_.st.revision;
         abPublish();
@@ -326,6 +345,14 @@ namespace playground
         if (!ab_.st.on || own == ab_.st.ownDials)
             return;
         const int playing = ab_.st.playing, pending = ab_.st.pending;
+        {
+            // Both sides' as they are, kept for when they are the same again: the ones that play then over them.
+            // Close puts back the dials of before only while each side has its own: so does a session saved.
+            const std::lock_guard<std::mutex> lock(programMutex_);
+            abKept_.shared = own ? abShared() : overlay(abKept_.shared, dialsHeld());
+            abKept_.played = dialsHeld();
+            abKept_.dials = own;
+        }
         if (own)
         {
             if (pending >= 0)
@@ -349,18 +376,14 @@ namespace playground
         {
             if (playing >= 0 && pending < 0)
                 ab_.dials[static_cast<std::size_t>(playing)] = dialsNow();
-            if (pending >= 0 && abDialsRequest_ == ab_.pendingRequest)
+            if (pending >= 0)
             {
-                abDials_.clear();
-                abDialsRequest_ = 0;
+                const std::lock_guard<std::mutex> lock(programMutex_);
+                abDials_ = abKept_.shared;
+                abDialsRequest_ = ab_.pendingRequest;
             }
         }
         ab_.st.ownDials = own;
-        {
-            // Close puts back the dials of before only while each side has its own: so does a session saved.
-            const std::lock_guard<std::mutex> lock(programMutex_);
-            abKept_.dials = own;
-        }
         ++ab_.st.revision;
         abMeasure();
         abPublish();
@@ -403,7 +426,33 @@ namespace playground
             return false;
         }
         d.active = std::clamp(ab_.active[i], 0, static_cast<int>(d.files.size()) - 1);
-        abPlay(side, false);                                     // nothing when it plays already
+        // A version's samples and MIDI learn's mappings come with it, as when it is opened (openVersion). It compiled
+        // with the samples as they were: again, when its lines read other files now (or its compile is on its way).
+        bool again = false;
+        std::vector<midilearn::Mapping> left = learn_.mappings();
+        if (kept.version > 0)
+        {
+            const Assets samples = ab_.samples[i];
+            const bool same = assets::same(assetsNow().get(), samples.get());
+            if (!same)
+                replaceAssets(samples, Journal::Who::user, "");
+            if (!ab_.refused[i].empty())
+                journal_.note(Journal::Who::user, "left out of the version's samples: " + ab_.refused[i].front()
+                                                      + (ab_.refused[i].size() > 1 ? " (and " + std::to_string(ab_.refused[i].size() - 1) + " more)" : ""));
+            if (!ab_.midi[i].empty())
+                learn_.setMappings(ab_.midi[i]);                 // (one with none leaves those there are)
+            if (ab_.st.pending == side)
+                again = !same;
+            else if (ab_.st.playing == side && ab_.st.pending < 0)
+            {
+                const std::lock_guard<std::mutex> lock(programMutex_);
+                again = std::any_of(runningSamples_.begin(), runningSamples_.end(), [&](const auto& read) {
+                    const auto now = samples != nullptr ? samples->find(read.first) : nullptr;
+                    return (now != nullptr ? now->hash() : std::string()) != read.second;
+                });
+            }
+        }
+        abPlay(side, false, again);                              // nothing when it plays already
         const uint64_t ending = ab_.st.pending == side ? ab_.pendingRequest : 0;   // its compile on its way
         {
             const std::lock_guard<std::mutex> lock(programMutex_);
@@ -420,20 +469,21 @@ namespace playground
                 ++projectOpens_;                                 // a save in flight lands, the version kept stays open
                 projectPreset_.clear();
                 projectFiles_ = d.files;
+                projectAssets_ = ab_.samples[i];
                 baseDials_ = ab_.saved[i];
+                if (ab_.midi[i].empty())
+                    midiOpened_ = std::move(left);               // what it leaves: no change of its own (saveVersion)
+                else
+                    midiOpened_.reset();
             }
-            if (ending != 0)
-            {
-                abKept_.run = kept.files;                        // a session saved before it lands keeps it
-                abKept_.dials = false;
-            }
+            unloaded_ = {};                                      // the user's now: no state's program waits behind it
         }
         if (kept.version > 0)
             syncChatOwner(ChatAgent::OwnerChange::open);         // a version of another project: its chats
         if (ending != 0)
         {
             abEndingFiles_ = kept.files;
-            abEndingDials_ = ab_.st.ownDials ? ab_.dials[i] : std::vector<projectstore::Dial>{};
+            abEndingDials_ = abDials_;
         }
         const std::string what = kept.version > 0 ? "version " + std::to_string(kept.version) + " of \"" + ab_.st.project + "\""
                                                   : std::string("the editor's files as they were");
@@ -456,19 +506,13 @@ namespace playground
         if (!same && !ab_.beforeFiles.empty())
         {
             ending = compiler_.request(ab_.beforeFiles, false);
+            {
+                const std::lock_guard<std::mutex> lock(programMutex_);
+                abDials_ = ab_.st.ownDials ? ab_.beforeDials : abShared();
+            }
+            abDialsRequest_ = ending;
             abEndingFiles_ = ab_.beforeFiles;
-            abEndingDials_.clear();
-            if (ab_.st.ownDials)
-            {
-                abDials_ = ab_.beforeDials;
-                abDialsRequest_ = ending;
-                abEndingDials_ = ab_.beforeDials;
-            }
-            else
-            {
-                abDials_.clear();
-                abDialsRequest_ = 0;
-            }
+            abEndingDials_ = abDials_;
         }
         else if (ab_.st.ownDials)
         {
@@ -481,8 +525,42 @@ namespace playground
             }
             setDialsByName(cs, options, ab_.beforeDials);
         }
+        {
+            // A state's program that did not compile is still what a session keeps: nothing was kept over it.
+            const uint64_t newest = ending != 0 ? ending : compiler_.status().request;
+            const std::lock_guard<std::mutex> lock(programMutex_);
+            unloaded_.request = std::max(unloaded_.request, newest);
+        }
         journal_.note(Journal::Who::user, "ended the A/B listening: what played before plays again");
         abStop(ending);
+    }
+
+    // ---- the same dials for both ----------------------------------------------------------------------------------------
+    std::vector<projectstore::Dial> Processor::abShared() const
+    {
+        if (abKept_.taking)
+            return abKept_.shared;
+        std::vector<projectstore::Dial> moved;
+        for (projectstore::Dial& d : dialsHeld())
+            if (std::find(abKept_.played.begin(), abKept_.played.end(), d) == abKept_.played.end())
+                moved.push_back(std::move(d));
+        return overlay(abKept_.shared, moved);
+    }
+
+    void Processor::abShare(std::vector<projectstore::Dial> dials)
+    {
+        const std::lock_guard<std::mutex> lock(programMutex_);
+        if (!abKept_.on)
+            return;
+        abKept_.played = dialsHeld();
+        abKept_.shared = overlay(abKept_.played, dials);         // one neither side had until now: as it plays
+        abKept_.taking = false;
+    }
+
+    std::vector<projectstore::Dial> Processor::abMeasured() const
+    {
+        const std::lock_guard<std::mutex> lock(programMutex_);
+        return abKept_.on && !abKept_.dials ? abShared() : dialsHeld();
     }
 
     // ---- poll()'s ----------------------------------------------------------------------------------------------------
@@ -504,6 +582,17 @@ namespace playground
         }
         if (!ab_.st.on)
             return;
+        if (ab_.beforeWaits && s.ok && s.request == ab_.beforeProgram)
+        {
+            // What played before it began has compiled only now: a session saved keeps it from here.
+            ab_.beforeWaits = false;
+            const std::lock_guard<std::mutex> lock(programMutex_);
+            abKept_.run = ab_.beforeFiles;
+            abKept_.controls = controls_;
+            abKept_.options = panel_.options;
+            for (std::size_t c = 0; c < abKept_.norms.size(); ++c)
+                abKept_.norms[c] = raw_[c]->load();
+        }
         // A side that stopped as it played, after its first blocks (Compiler.h, "A program that stops"): told by the
         // program that stopped, as its status keeps the request before it.
         if (s.stopped && s.stoppedProgram != 0 && (!s.restored.empty() || s.program == s.stoppedProgram))
@@ -616,17 +705,18 @@ namespace playground
         if (back >= 0)
         {
             ab_.program[static_cast<std::size_t>(back)] = s.program;
-            if (ab_.st.ownDials)
+            Controls cs;
+            std::array<std::vector<std::string>, kMaxControls> options;
+            std::vector<projectstore::Dial> dials;
             {
-                Controls cs;
-                std::array<std::vector<std::string>, kMaxControls> options;
-                {
-                    const std::lock_guard<std::mutex> lock(programMutex_);
-                    cs = controls_;
-                    options = panel_.options;
-                }
-                setDialsByName(cs, options, ab_.dials[static_cast<std::size_t>(back)]);
+                const std::lock_guard<std::mutex> lock(programMutex_);
+                cs = controls_;
+                options = panel_.options;
+                dials = ab_.st.ownDials ? ab_.dials[static_cast<std::size_t>(back)] : abKept_.shared;
             }
+            setDialsByName(cs, options, dials);
+            if (!ab_.st.ownDials)
+                abShare(std::move(dials));
         }
         ab_.st.why = words;
         ++ab_.st.revision;
@@ -635,10 +725,18 @@ namespace playground
 
     void Processor::abSessionLoaded()
     {
-        if (abStateLoaded_.exchange(0) == 0)
+        const uint64_t loaded = abStateLoaded_.exchange(0);
+        if (loaded == 0)
             return;
         abDials_.clear();                                        // a side's dials on their way: the session's stand
         abDialsRequest_ = 0;
+        if (dialsRequest_ <= loaded)                             // a version's, a preset's, a fresh start's as well, but
+        {                                                        // for one asked for since
+            projectDials_.clear();
+            dialsRequest_ = 0;
+        }
+        if (defaultsRequest_ <= loaded)
+            defaultsRequest_ = 0;
         if (ab_.st.on || abEnding_ != 0)
         {
             const bool was = ab_.st.on;
@@ -709,7 +807,7 @@ namespace playground
     Processor::AbRun::Measured Processor::abMeasureDials() const
     {
         AbRun::Measured out;
-        const std::map<std::string, float> now = byName(dialsNow());
+        const std::map<std::string, float> now = byName(abMeasured());
         for (std::size_t k = 0; k < 2; ++k)
         {
             out[k] = now;                                        // the side's own over the plugin's (AbMatch.h)
@@ -725,7 +823,7 @@ namespace playground
         ab::Job job;
         job.id = ++abJobs_;
         ab_.job = job.id;
-        const std::vector<projectstore::Dial> now = dialsNow();
+        const std::vector<projectstore::Dial> now = abMeasured();
         job.current = byName(now);
         for (std::size_t k = 0; k < 2; ++k)
         {
