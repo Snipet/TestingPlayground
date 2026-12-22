@@ -21,7 +21,9 @@ namespace playground::random
     {
         constexpr bool kInstrument = product::kIsInstrument;
 
-        // splitmix64: the same seed, the same draws, on every machine.
+        // splitmix64: the same seed, the same draws, on every machine. C++ leaves the order of a +'s operands and of a
+        // call's arguments to the compiler (clang's is another on Windows), so no expression below draws twice but where
+        // C++ gives the order (?:, && and ||).
         class Rng
         {
         public:
@@ -319,8 +321,9 @@ namespace playground::random
                 w.field("Adsr fenv;");
                 w.start.push_back("fenv.gate(true);");
                 w.stop.push_back("fenv.gate(false);");
-                w.call.push_back("fenv.set(" + num(ch.fa) + ", " + num(nice(g.logRange(ch.fd0, ch.fd1))) + ", "
-                                 + num(nice(g.range(ch.fs0, ch.fs1))) + ", " + num(ch.fr) + ", rate);"
+                const double decay = nice(g.logRange(ch.fd0, ch.fd1));
+                const double sustain = nice(g.range(ch.fs0, ch.fs1));
+                w.call.push_back("fenv.set(" + num(ch.fa) + ", " + num(decay) + ", " + num(sustain) + ", " + num(ch.fr) + ", rate);"
                                  + (source == 2 ? "   // the FM index's envelope" : "   // the filter's envelope"));
                 w.loop.push_back("const float f = fenv.tick();");
             }
@@ -628,8 +631,9 @@ namespace playground::random
                 what.push_back(s);
             if (hasDrive)
                 what.push_back("a drive");
-            p.title = std::string(g.pick(kAdjectives)) + " "
-                    + kVoiceNouns[static_cast<std::size_t>(&ch - kCharacters)][static_cast<std::size_t>(g.below(6))];
+            const char* const adjective = g.pick(kAdjectives);
+            const char* const noun = kVoiceNouns[static_cast<std::size_t>(&ch - kCharacters)][static_cast<std::size_t>(g.below(6))];
+            p.title = std::string(adjective) + " " + noun;
             const std::string kind = ch.name;
             std::string t = header(p, listed(what) + "; " + (kind == "keys" || kind == "brass" ? kind : "a " + kind), w);
             t += w.shared;
@@ -776,7 +780,9 @@ namespace playground::random
                     w.real("sens", 0, 6, nice(g.range(1.5, 4)), "octaves the input's level opens it");
                     w.field("Follower follow;");
                     w.field("float envlight;");
-                    w.call.push_back("follow.set(" + num(nice(g.logRange(2, 15))) + ", " + num(nice(g.logRange(60, 300))) + ", rate);");
+                    const double attack = nice(g.logRange(2, 15));
+                    const double release = nice(g.logRange(60, 300));
+                    w.call.push_back("follow.set(" + num(attack) + ", " + num(release) + ", rate);");
                     w.loop.push_back("const float e = follow.peak(0.5f * (l + r));");
                     w.loop.push_back("envlight = e;");
                     octaves = "sens[i] * fminf(e, 1)";
@@ -921,7 +927,9 @@ namespace playground::random
                     w.field("Reverb verb;");
                     w.init.push_back("verb.allocate(rate);");
                     w.end.push_back("verb.release();");
-                    w.call.push_back("verb.set(size[0], " + num(nice(g.range(0.2, 0.7))) + ", " + num(nice(g.range(0.6, 1))) + ");");
+                    const double damping = nice(g.range(0.2, 0.7));
+                    const double width = nice(g.range(0.6, 1));
+                    w.call.push_back("verb.set(size[0], " + num(damping) + ", " + num(width) + ");");
                     w.loop.push_back("verb.tick(l, r);");
                     w.loop.push_back("l += space[i] * verb.left;");
                     w.loop.push_back("r += space[i] * verb.right;");
@@ -959,7 +967,9 @@ namespace playground::random
             colour(g, w, sections);
 
             sortLibrary(w.library);
-            p.title = std::string(g.pick(kAdjectives)) + " " + (time ? g.pick(kSpaceNouns) : g.pick(kTextureNouns));
+            const char* const adjective = g.pick(kAdjectives);
+            const char* const noun = time ? g.pick(kSpaceNouns) : g.pick(kTextureNouns);
+            p.title = std::string(adjective) + " " + noun;
             std::string t = header(p, listed(said), w);
             t += "module Effect\n{\n" + paramLines(panelOrder(w.params, w.panel));
             t += block(w.fields, "    ");

@@ -1832,7 +1832,7 @@ namespace playground
             const std::string module = shared ? kSharedModule : kModule;
             for (const lang::Symbol& s : service.symbols())
                 if (s.kind == lang::Kind::method && s.body && s.name == method && s.container == module && s.file >= 0
-                    && s.file < static_cast<int>(service.files().size()))
+                    && s.file < static_cast<int>(service.files().size()) && service.fileConditionals(s.file).read)
                 {
                     at = service.files()[static_cast<std::size_t>(s.file)].name + ":" + std::to_string(s.at.line + 1) + ":"
                        + std::to_string(s.at.col + 1);

@@ -48,17 +48,18 @@
 //                      constants and the other files' enumeration constants by name; one before it plus 1 when it has
 //                      no `=`), its signature `SQUARE = 4`. Another module's enumerations and their constants are the
 //                      file's from their place on, in the order the compile reads the files (a C struct's, FMinus's):
-//                      a place before it neither folds, hovers, goes to nor is offered one
-//     complete()       what may be typed at a place: after `.` or `->` the members of what is before it (a module's
-//                      fields, params and methods, a vector's lanes); after `[[` the attributes; in `#include "` the
-//                      files; after `#pragma ` its words; else the locals and arguments in scope, the module's own
-//                      members (in a method), the functions and modules of the files the program reads, the
-//                      library's modules (which add their #include), the constants (a block's, the module's, the top
-//                      level's of the files the program reads), the builtins with their signatures, the keywords and
-//                      type words and a few snippets (a for loop, the contract's methods); after `enum` the
-//                      enumerations' tags. Ranked as an
-//                      editor does: what starts with the typed prefix (its case first), then what holds its letters in
-//                      order; nearer scopes first
+//                      a place before it neither folds, hovers, goes to nor is offered one. Where two files hold a
+//                      module of one name, a place means the one its file or the program reads, not that of a tab no
+//                      #include reaches
+//     complete()       what may be typed at a place (nothing in a comment or a string literal): after `.` or `->` the
+//                      members of what is before it (a module's fields, params and methods, a vector's lanes); after
+//                      `[[` the attributes; in `#include "` the files; after `#pragma ` its words; else the locals and
+//                      arguments in scope, the module's own members (in a method), the functions and modules of the
+//                      files the program reads, the library's modules (which add their #include), the constants (a
+//                      block's, the module's, the top level's of the files the program reads), the builtins with their
+//                      signatures, the keywords and type words and a few snippets (a for loop, the contract's methods);
+//                      after `enum` the enumerations' tags. Ranked as an editor does: what starts with the typed prefix
+//                      (its case first), then what holds its letters in order; nearer scopes first
 //     signature()      in a call's parentheses: the function's, the method's or the builtin's signature, its
 //                      parameters' places in it and the one the caret is in (a vector literal's lanes too)
 //     hover()          what a word is: its declaration as code (in lines the editor's card holds: kHoverWidth) and
@@ -75,8 +76,9 @@
 //                      names (the pot's when no other dial has it, else <field>_<pot>). The plugin's compile (Patch)
 //                      and the GUI sandbox both take them from here, so a panel drawn for a circuit program has its dials
 //   sharedHooks()      the methods of an instrument's module Shared that the Engine calls as it plays (Patch.h's
-//                      "Shared on its own": tick, noteOn, noteOff), each declared as the plugin calls it or otherwise;
-//                      legatoHook(), a mono program's Voice::legato (Patch.h's "Mono"), the same way
+//                      "Shared on its own": tick, noteOn, noteOff), in the files the program reads, each declared as the
+//                      plugin calls it or otherwise; legatoHook(), a mono program's Voice::legato (Patch.h's "Mono"), the
+//                      same way
 //   format()           the house style of the examples and the library (LangFormat.cpp): Allman braces, four spaces
 //                      a level, a single statement under its if/for/while/else a level deeper, continuation lines
 //                      under their open parenthesis (else a level deeper), C's spacing (binary operators and commas
@@ -92,7 +94,7 @@
 //                      checks its own work: the formatted text's tokens are the original's, in order and with the same
 //                      spelling, and every directive and comment is the same text, or it returns the text unchanged
 //                      with why. Idempotent: formatting its output again changes nothing. A group a conditional skips
-//                      is kept as it is (only its trailing blanks go), and its brackets count for nothing.
+//                      is kept as it is (only its lines' trailing blanks go), and its brackets count for nothing.
 //
 // Every query is pure and fast (a program's files are small: the index is rebuilt in well under a millisecond) and
 // runs on the calling thread; nothing here allocates on, or is meant for, the audio thread.
@@ -136,7 +138,7 @@ namespace playground::lang
         Tok kind = Tok::unknown;
         int line = 0, col = 0, len = 0;          // a line's bytes [col, col + len)
         std::string_view text{};                 // into the text lexed
-        bool open = false;                       // a comment: a block comment not closed on this line
+        bool open = false;                       // a block comment, or a string literal, not closed on this line
     };
 
     // One line's tokens appended to `out` (no line break in `line`). `inComment`: whether the line starts inside a

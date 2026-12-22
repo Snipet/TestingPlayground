@@ -631,7 +631,7 @@ namespace playground::lang
     void directiveLines(std::string_view text, std::vector<std::pair<int, std::string_view>>& out)
     {
         // As lexLine reads them: a line that starts with # (after blanks) outside a block comment is one directive;
-        // a block comment opened on a line of code runs on to its */.
+        // a block comment opened on a line of code runs on to its */, and a string literal opens none.
         bool inComment = false;
         int ln = 0;
         for (const std::string_view l : splitLines(text))
@@ -661,6 +661,15 @@ namespace playground::lang
             }
             while (i < l.size())
             {
+                if (l[i] == '"')
+                {
+                    // To its closing quote (a backslash escapes the next character), or to the line's end.
+                    ++i;
+                    while (i < l.size() && l[i] != '"')
+                        i += l[i] == '\\' ? 2 : 1;
+                    ++i;
+                    continue;
+                }
                 if (l[i] == '/' && i + 1 < l.size() && l[i + 1] == '/')
                     break;
                 if (l[i] == '/' && i + 1 < l.size() && l[i + 1] == '*')
