@@ -33,7 +33,7 @@
 //   TREE     a version's tree read back the same (files, the tab, dials with labels, presets, MIDI, answers, samples,
 //            info); README.md and .gitattributes written once; one item a line in project.json; a second write removes
 //            what the first listed and the second has not, never a file it did not write nor one the list leaves out;
-//            a path that is a link refused, nothing written
+//            a path that is a link refused, nothing written; a project.json nested 200,000 deep refused
 //   LINKS    the links file round-trips; a project renamed on disk keeps its link (by its id)
 //   CONNECT  a commit a version, in order, with its note, its date and its trailer; the link; linked twice refused; a
 //            remote that is not empty refused and the folder it made gone; a folder there already left as it was (a
@@ -53,6 +53,9 @@
 //            mine's saves and its commit, pressing it again finishes, keeping yours, and Take theirs's, its words naming
 //            yours; a merge the user left under way in the folder: refused, left as it is; a git older than 2.38 (a
 //            stand-in): the pull diverged, saying so, and Keep mine and Take theirs settle it
+//   HELD     a colleague's commit with a comment outside ASCII and CR LF in lib.fm: pulled as the editor holds it, the
+//            words saying so; a version that changes program.fm alone notes that file alone and pushes, lib.fm at the
+//            remote the colleague's bytes; one that changes lib.fm writes it
 //   UTF8     a store folder (and its remote) named in Greek and CJK, outside ASCII and Windows-1252: Connect, Push,
 //            the links file written and read back, Add from Git on a second store, Pull; each working folder and file
 //            where a UTF-8 path says (project and sample names are ASCII: validFileName, tidyName)
@@ -231,6 +234,10 @@ namespace
 #else
             probe::skip(P, "tree.link_refused", "a symbolic link needs a privilege on Windows");
 #endif
+            const auto nested = [](const std::string& path, std::string*) -> std::optional<std::string> {
+                return path == pt::kManifest ? "{\"format\": \"funk-playground-git\", \"files\": " + std::string(200000, '[') : std::string("// x\n");
+            };
+            P.eq("tree.nested_refused", !pt::read(nested, &why) && why.find("damaged") != std::string::npos ? 1 : 0, 1);
         }
 
         // ---- LINKS -------------------------------------------------------------------------------------------------------
@@ -592,6 +599,44 @@ namespace
             for (const char* r : { "merge.old_git_diverged", "merge.old_git_keep_mine", "merge.old_git_take_theirs" })
                 probe::skip(P, r, "the old git's stand-in is a shell script (POSIX)");
 #endif
+        }
+
+        // ---- HELD: text the editor does not hold, in a commit made elsewhere ---------------------------------------------
+        {
+            use(storeA);
+            const fs::path heldRemote = bareRemote("held.git");
+            const pg::Sources first{ { "program.fm", "// held\n" }, { "lib.fm", "// lib\n" } };
+            ps::saveVersion("Held", first, 0, dials);
+            gp::connect(env, "Held", fileUrl(heldRemote), "main");
+            const fs::path colleague = root / "held-colleague";
+            pg::git::clone(context(root), fileUrl(heldRemote), colleague.string(), "main");
+            const std::string theirs = "// Gr\xC3\xB6\xC3\x9F" "e, by a colleague\n// lib 2\n";
+            writeFile(colleague / "lib.fm", theirs);
+            writeFile(colleague / "program.fm", "// held\r\n// line 2\r\n");
+            pg::git::commitAll(context(colleague), "By a colleague", 0, {});
+            pg::git::push(context(colleague), "origin", "main");
+            const auto atRemote = [&](const std::string& path) {
+                std::string bytes;
+                pg::git::show(context(heldRemote), "main", path, bytes);
+                return bytes;
+            };
+            const gp::Outcome pulled = gp::pull(env, "Held");
+            std::printf("held: \"%s\"\n", pulled.words.c_str());
+            std::optional<ps::Project> p = ps::load("Held");
+            P.eq("held.pulled", pulled.ok && p && p->latest().number == 2 && p->latest().files[1].text == "// Gr??e, by a colleague\n// lib 2\n"
+                                    && p->latest().files[0].text.find('\r') == std::string::npos ? 1 : 0, 1);
+            P.eq("held.said", pulled.words.find("lib.fm: 2 characters") != std::string::npos ? 1 : 0, 1);
+            pg::Sources mine = p ? p->latest().files : first;
+            mine[0].text += "// mine\n";
+            ps::saveVersion("Held", mine, 0, dials);
+            const bool pushed = gp::push(env, "Held").ok;
+            p = ps::load("Held");
+            std::printf("held: noted \"%s\"\n", p ? p->latest().note.c_str() : "");
+            P.eq("held.not_edited_stays", pushed && p && p->latest().note.find("lib.fm") == std::string::npos && atRemote("lib.fm") == theirs
+                                              && atRemote("program.fm").find("// mine") != std::string::npos ? 1 : 0, 1);
+            mine[1].text += "// lib 3\n";
+            ps::saveVersion("Held", mine, 0, dials);
+            P.eq("held.edited_goes", gp::push(env, "Held").ok && atRemote("lib.fm") == mine[1].text ? 1 : 0, 1);
         }
 
         // ---- UTF8: a store folder named outside ASCII and outside Windows-1252 (Greek and CJK: as a Documents folder

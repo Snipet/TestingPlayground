@@ -1,8 +1,10 @@
 // Source/plugin/ProjectTree.cpp: see ProjectTree.h.
 #include "plugin/ProjectTree.h"
 
+#include "plugin/ChatAgent.h"
 #include "plugin/EditorPort.h"
 #include "plugin/FileReplace.h"
+#include "plugin/Json.h"
 
 #include "Product.h"
 
@@ -313,9 +315,18 @@ namespace playground::projecttree
                 fail(why, std::string(once) + " in " + folder + " is a link: nothing was written");
                 return false;
             }
-        for (const File& f : files)
-            if (!writeBytes(root / files::pathOf(f.path), f.bytes, why))
+        for (std::size_t i = 0; i < files.size(); ++i)
+        {
+            const fs::path at = root / files::pathOf(files[i].path);
+            // A program file (after project.json) whose text there is this one but for what the editor does not hold (a
+            // comment outside ASCII, CR LF: read() took it as the editor holds it) stays: nothing here changed it.
+            if (i >= 1 && i <= v.files.size())
+                if (std::optional<std::string> there = readBytes(at, kMaxTextBytes, nullptr);
+                    there && !asEditorHolds(*there).empty() && *there == files[i].bytes)
+                    continue;
+            if (!writeBytes(at, files[i].bytes, why))
                 return false;
+        }
         if (!fs::exists(fs::symlink_status(root / kReadme, ec)) && !writeBytes(root / kReadme, readme(p), why))
             return false;
         if (!fs::exists(fs::symlink_status(root / kAttributes, ec))
@@ -363,7 +374,7 @@ namespace playground::projecttree
             fail(why, "its project.json is too large");
             return std::nullopt;
         }
-        const juce::var root = juce::JSON::parse(str(*json));
+        const juce::var root = json::parse(str(*json));
         if (!root.isObject() || root["format"].toString() != kFormat)
         {
             fail(why, "its project.json is no project of " + std::string(product::kName) + "'s (or it is damaged)");
@@ -407,6 +418,7 @@ namespace playground::projecttree
             fail(why, "it has no program");
             return std::nullopt;
         }
+        t.held = asEditorHolds(t.version.files);
         t.version.active = std::clamp(static_cast<int>(root["active"]), 0, static_cast<int>(t.version.files.size()) - 1);
         t.version.dials = dialsOf(root["dials"]);
         if (const juce::Array<juce::var>* a = root["presets"].getArray())

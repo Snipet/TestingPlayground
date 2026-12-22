@@ -296,6 +296,15 @@ namespace playground
         return out;
     }
 
+    std::string asEditorHolds(Sources& files)
+    {
+        std::string out;
+        for (SourceFile& f : files)
+            if (const std::string what = asEditorHolds(f.text); !what.empty())
+                out += (out.empty() ? "" : "; ") + f.name + ": " + what;
+        return out;
+    }
+
     std::string ChatAgent::writeFileText(const juce::var& input, bool& isError)
     {
         const auto fail = [&](std::string why) {

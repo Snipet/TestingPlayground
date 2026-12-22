@@ -3660,6 +3660,8 @@ namespace playground
                 if (const std::optional<std::string> added = projectstore::add(*item.project, &whyNot))
                 {
                     out.names.push_back(*added);
+                    if (!item.held.empty())
+                        out.held.push_back(*added + ": " + item.held);
                     continue;
                 }
             if (firstWhy.empty())

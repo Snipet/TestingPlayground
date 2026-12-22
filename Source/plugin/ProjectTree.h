@@ -42,6 +42,8 @@ namespace playground::projecttree
         std::vector<projectstore::Preset> presets;
         projectstore::Version version;                   // number 0, savedMs 0, note ""
         std::vector<projectstore::SampleFile> samples;   // each file its refs name, once
+        std::string held;                                // what the editor's rule changed in the files as they were read
+                                                         // (ChatAgent.h's asEditorHolds, by file), or ""
     };
 
     // The files `v`'s tree is made of, relative, '/' between parts: project.json first, then its files in order, then
@@ -62,7 +64,9 @@ namespace playground::projecttree
     // README.md and .gitattributes made when they are not there. Then each file `before` lists (what the plugin's own
     // last write of this project wrote, or read back as its tree) that this tree has not is removed, and nothing else:
     // never by a pattern, never a file the plugin did not write, never a link (a path that is one, or passes through
-    // one, is refused before anything is written). `written` gets filesOf(v). False, with why, when it cannot be.
+    // one, is refused before anything is written). A program file there whose text the editor would hold as this
+    // version's (Tree::held: a comment outside ASCII, CR LF) stays as it is, so a file nobody edited here keeps its
+    // bytes in the repository. `written` gets filesOf(v). False, with why, when it cannot be.
     bool write(const projectstore::Project& p, const projectstore::Version& v, const std::string& folder,
                const std::vector<std::string>& before, std::vector<std::string>& written, std::string* why = nullptr);
 
@@ -70,6 +74,6 @@ namespace playground::projecttree
     using Getter = std::function<std::optional<std::string>(const std::string& path, std::string* why)>;
     Getter folderGetter(const std::string& folder);
     // The tree read back: none, with why, when it is no project of this plugin's kind (no project.json, another format,
-    // the other kind's), or a file it names is missing or cannot be one.
+    // the other kind's), or a file it names is missing or cannot be one. The files' texts are as the editor holds them.
     std::optional<Tree> read(const Getter& get, std::string* why = nullptr);
 }

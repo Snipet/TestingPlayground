@@ -2,6 +2,7 @@
 #include "plugin/ProjectStore.h"
 
 #include "plugin/FileReplace.h"
+#include "plugin/Json.h"
 
 #include <juce_core/juce_core.h>
 
@@ -142,7 +143,7 @@ namespace playground::projectstore
                 return cached;
             LinksFile read;
             if (there && size < 4 * 1024 * 1024)
-                read = parse(juce::JSON::parse(f.loadFileAsString()));
+                read = parse(json::parse(f.loadFileAsString()));
             cachedPath = path;
             cachedModified = modified;
             cachedSize = size;

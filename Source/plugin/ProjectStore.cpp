@@ -3,6 +3,7 @@
 
 #include "plugin/EditorPort.h"
 #include "plugin/Factory.h"
+#include "plugin/Json.h"
 #include "fminus/Failure.h"
 #include "fminus/Xdg.h"
 
@@ -494,7 +495,7 @@ namespace playground::projectstore
                 fail(why, f.getFileName().toStdString() + " is too large to be a project");
                 return std::nullopt;
             }
-            return parseRoot(juce::JSON::parse(f.loadFileAsString()), f.getFileNameWithoutExtension().toStdString(),
+            return parseRoot(json::parse(f.loadFileAsString()), f.getFileNameWithoutExtension().toStdString(),
                              f.getFileName().toStdString(), why);
         }
 
@@ -780,7 +781,7 @@ namespace playground::projectstore
                 const std::string name = f.getFileNameWithoutExtension().toStdString();
                 if (tidyName(name) != name || name.empty() || f.getSize() > kMaxBytes)
                     continue;
-                const juce::var root = juce::JSON::parse(f.loadFileAsString());
+                const juce::var root = json::parse(f.loadFileAsString());
                 if (!root.isObject() || root["format"].toString() != kLegacyFormat
                     || root["kind"].toString().toStdString() != kindName(product::kIsInstrument))
                     continue;                            // not this plugin's, or damaged: left as it is
@@ -1695,7 +1696,7 @@ namespace playground::projectstore
         }
         View v;
         if (there && size < 1024 * 1024)
-            v = viewOf(juce::JSON::parse(f.loadFileAsString()));
+            v = viewOf(json::parse(f.loadFileAsString()));
         const std::lock_guard<std::mutex> lock(viewMutex);
         viewCache = { path, modified, size, v };
         return v;
@@ -1766,7 +1767,7 @@ namespace playground::projectstore
             fail(why, "it is too large to be a project");
             return std::nullopt;
         }
-        return parseRoot(juce::JSON::parse(str(json)), tidyName(name), "\"" + std::string(name) + "\"", why);
+        return parseRoot(json::parse(str(json)), tidyName(name), "\"" + std::string(name) + "\"", why);
     }
 
     std::optional<std::string> add(Project p, std::string* why)

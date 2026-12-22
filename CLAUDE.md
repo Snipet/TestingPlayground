@@ -282,7 +282,10 @@ place (its `products/<key>.cmake`, and its names in the docs).
   projects as a bundle (`funk-playground-bundle`: a .zip of stored
   entries, `bundle.json` and each project's own export under its own name, unique case aside; `writeBundle`,
   `readAll`, which `importProjects` takes, the other kind's refused one by one), and reads them back; the same rule
-  holds for every format. **The export job** (`EditorPort::startExport`, `exporting`, `cancelExport`;
+  holds for every format. A file read back is bounded by what comes out of it as it is read (`readEntry`), never by the
+  sizes it declares, and its program's files come in as the editor holds them (`asEditorHolds`, `Item::held` saying
+  what changed), as a git tree's do (`projecttree::read`, `Tree::held`; `write` leaves a file in the repository that
+  differs from the version's only so). **The export job** (`EditorPort::startExport`, `exporting`, `cancelExport`;
   `plugin/ProcessorExport.cpp`): one project's export or a bundle, each project's file read (`projectstore::load`) and
   written on a thread of the processor's own (`exporter_`), the message thread reading none; the file written beside
   its place and moved in (`projectexport::place`), never over a file: one there as it starts refuses it at once (the
@@ -460,7 +463,9 @@ place (its `products/<key>.cmake`, and its names in the docs).
   where it already reports (a compile's errors, a status, a tool's result, a note: "the plugin itself failed while ...:
   out of memory; this is not a fault in your program"), and the thread lives; never on the audio thread. A new thread,
   or a new piece of work on one, keeps that; a probe plants an exception at `failure::at`'s seam (`plant`, `FP_PROBES`
-  only). Text a user's file holds is walked without recursion its depth drives, in time linear in its length.
+  only). Text a user's file holds is walked without recursion its depth drives, in time linear in its length; JSON from
+  outside the plugin (a project's file, an export, a git tree, a download) goes through `json::parse` (`plugin/Json.h`,
+  which refuses it nested past 64), never straight to `juce::JSON::parse`, which recurses with it.
 - The Engine's handovers are two atomic pointers (`pending_`, `retired_`): offer, take at a block's start once the last
   swap is over (and while `holdPending` does not hold it: the A/B's trim, at most a 20 ms ramp), hand back.
   run_function's copy of the state that plays is a third (`snapshot_`): the asker's `Engine::Snapshot`, claimed by an

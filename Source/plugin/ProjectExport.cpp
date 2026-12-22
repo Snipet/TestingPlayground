@@ -2,7 +2,9 @@
 #include "plugin/ProjectExport.h"
 
 #include "Product.h"
+#include "plugin/ChatAgent.h"
 #include "plugin/EditorPort.h"
+#include "plugin/Json.h"
 #include "plugin/XzDecode.h"
 
 #include "fminus/Failure.h"
@@ -107,7 +109,17 @@ namespace playground::projectexport
             return true;
         }
 
-        std::string readme(const projectstore::Project& p, int versions)
+        // A name the source zip's folder keeps for itself, case aside (the Mac's and Windows' disks tell no case apart).
+        bool zipsOwn(const std::string& name)
+        {
+            for (const char* own : { "README.md", "project.json", "samples", "versions" })
+                if (projectstore::sameName(name, own))
+                    return true;
+            return false;
+        }
+
+        // `apart`: the newest version's files are in versions/v<N>/ too (sourceBytes).
+        std::string readme(const projectstore::Project& p, int versions, bool apart)
         {
             const projectstore::Version& v = p.latest();
             const projectstore::Info& in = p.info;
@@ -125,7 +137,10 @@ namespace playground::projectexport
             s += "| Version | v" + std::to_string(v.number) + ", saved " + when(v.savedMs) + " (" + std::to_string(versions)
                + (versions == 1 ? " version" : " versions") + " in this zip) |\n";
             s += "| Exported | " + when(juce::Time::currentTimeMillis()) + " |\n\n";
-            s += "## Files\n\nFMinus source, the program first (the folder's own copies are the newest version's):\n\n";
+            s += "## Files\n\nFMinus source, the program first ("
+               + (apart ? "in `versions/v" + std::to_string(v.number) + "/`, as one has a name this folder keeps for itself"
+                        : std::string("the folder's own copies are the newest version's"))
+               + "):\n\n";
             for (const SourceFile& f : v.files)
                 s += "- `" + f.name + "`\n";
             if (!v.samples.empty())
@@ -330,13 +345,16 @@ namespace playground::projectexport
         m->setProperty("format", kSourceFormat);
         m->setProperty("version", kSourceVersion);
         m->setProperty("exported", static_cast<juce::int64>(juce::Time::currentTimeMillis()));
+        // The newest version's files go at the top, each older one's in versions/v<N>/: the newest's there too when one of
+        // them has a name the folder keeps for itself, so that no two entries have one name.
         const int newest = p.latest().number;
+        const std::vector<SourceFile>& newestFiles = p.latest().files;
+        const bool apart = std::any_of(newestFiles.begin(), newestFiles.end(), [](const SourceFile& f) { return zipsOwn(f.name); });
+        const auto folderOf = [&](int n) { return n == newest && !apart ? std::string() : "versions/v" + std::to_string(n); };
         if (juce::Array<juce::var>* versions = manifest["versions"].getArray())
             for (juce::var& v : *versions)
             {
-                const int n = static_cast<int>(v["number"]);
-                const std::string folder = n == newest ? std::string() : "versions/v" + std::to_string(n);
-                v.getDynamicObject()->setProperty("folder", str(folder));
+                v.getDynamicObject()->setProperty("folder", str(folderOf(static_cast<int>(v["number"]))));
                 if (juce::Array<juce::var>* files = v["files"].getArray())
                     for (juce::var& f : *files)
                         f.getDynamicObject()->removeProperty("text");
@@ -349,13 +367,13 @@ namespace playground::projectexport
                     if (f["hash"].toString().toStdString() == hash)
                         f.getDynamicObject()->setProperty("file", str(path));
             }
-        add("README.md", readme(q, static_cast<int>(q.versions.size())), juce::Time::currentTimeMillis());
+        add("README.md", readme(q, static_cast<int>(q.versions.size()), apart), juce::Time::currentTimeMillis());
         add("project.json", (juce::JSON::toString(manifest, false) + "\n").toStdString(), juce::Time::currentTimeMillis());
         for (const projectstore::Version& v : q.versions)
         {
-            const std::string folder = v.number == newest ? std::string() : "versions/v" + std::to_string(v.number) + "/";
+            const std::string folder = folderOf(v.number);
             for (const SourceFile& f : v.files)
-                add(folder + f.name, f.text, v.savedMs);
+                add((folder.empty() ? folder : folder + "/") + f.name, f.text, v.savedMs);
         }
         for (const auto& [hash, path] : sampleFiles)
             add(path, q.sample(hash)->bytes, p.latest().savedMs, 0);   // audio: stored, as deflate gains it little
@@ -384,11 +402,34 @@ namespace playground::projectexport
 
     namespace
     {
-        // One export's bytes (a .fmpack's or a source .zip's), `label` its file's name and `stem` the name it falls
-        // back on.
-        std::optional<projectstore::Project> readBytes(const juce::MemoryBlock& bytes, const std::string& label, const std::string& stem,
-                                                       std::string* why)
+        // An entry of a zip whole, taken off `room`, the bytes its reader still takes (an entry counts each time it is
+        // read): false when there is none, or it does not read, or it holds more (`room` then below 0). The sizes a zip
+        // declares are its own word, and a few KB can inflate to gigabytes.
+        bool readEntry(juce::ZipFile& zip, int index, juce::int64& room, juce::MemoryBlock& data)
         {
+            const std::unique_ptr<juce::InputStream> in(index >= 0 ? zip.createStreamForEntry(index) : nullptr);
+            if (in == nullptr)
+                return false;
+            juce::MemoryOutputStream out(data, false);
+            char block[16384];
+            for (int n = 0; (n = in->read(block, static_cast<int>(sizeof block))) > 0;)
+            {
+                room -= n;
+                if (room < 0 || !out.write(block, static_cast<std::size_t>(n)))
+                    return false;
+            }
+            return true;
+        }
+
+        // One export's bytes (a .fmpack's or a source .zip's), `label` its file's name and `stem` the name it falls
+        // back on; `room` what it may hold (readEntry's). `held` gets what the editor's rule changed in its files.
+        std::optional<projectstore::Project> readBytes(const juce::MemoryBlock& bytes, const std::string& label, const std::string& stem,
+                                                       juce::int64& room, std::string& held, std::string* why)
+        {
+            const auto tooMuch = [&] {
+                fail(why, label + " holds more than a project can");
+                return std::nullopt;
+            };
             if (bytes.getSize() < 4)
             {
                 fail(why, "cannot read " + label);
@@ -396,8 +437,15 @@ namespace playground::projectexport
             }
             const auto* b = static_cast<const uint8_t*>(bytes.getData());
             const auto named = [&](const std::string& json) -> std::optional<projectstore::Project> {
-                const std::string name = juce::JSON::parse(str(json))["name"].toString().toStdString();
-                return projectstore::fromJson(json, name.empty() ? stem : name, why);
+                const std::string name = json::parse(str(json))["name"].toString().toStdString();
+                std::optional<projectstore::Project> p = projectstore::fromJson(json, name.empty() ? stem : name, why);
+                // Its files as the editor holds them (ChatAgent.h), so that the versions, the draft and the tabs are one
+                // text and an edit elsewhere changes none of them.
+                if (p)
+                    for (auto v = p->versions.rbegin(); v != p->versions.rend(); ++v)
+                        if (const std::string what = asEditorHolds(v->files); held.empty())
+                            held = what;
+                return p;
             };
             if (std::memcmp(b, "FMPK", 4) == 0)
             {
@@ -422,6 +470,9 @@ namespace playground::projectexport
                 uint32_t crc = 0;
                 for (int i = 0; i < 4; ++i)
                     crc |= static_cast<uint32_t>(b[16 + i]) << (8 * i);
+                if (size > static_cast<uint64_t>(std::max<juce::int64>(0, room)))
+                    return tooMuch();
+                room -= static_cast<juce::int64>(size);
                 std::string what;
                 const std::optional<std::string> json = decompress(b + kHeaderBytes, bytes.getSize() - kHeaderBytes, static_cast<Method>(b[5]),
                                                                    static_cast<std::size_t>(std::min<uint64_t>(size, kMaxRaw + 1)), &what);
@@ -463,16 +514,15 @@ namespace playground::projectexport
                 return std::nullopt;
             }
             const auto text = [&](const juce::String& path) -> std::optional<std::string> {
-                const int i = zip.getIndexOfFileName(path);
-                if (i < 0)
+                juce::MemoryBlock data;
+                if (!readEntry(zip, zip.getIndexOfFileName(path), room, data))
                     return std::nullopt;
-                const std::unique_ptr<juce::InputStream> in(zip.createStreamForEntry(i));
-                if (in == nullptr)
-                    return std::nullopt;
-                return in->readEntireStreamAsString().toStdString();
+                return juce::String::createStringFromData(data.getData(), static_cast<int>(data.getSize())).toStdString();
             };
             const std::optional<std::string> manifestText = text(zip.getEntry(at)->filename);
-            juce::var manifest = juce::JSON::parse(str(manifestText.value_or(std::string())));
+            if (room < 0)
+                return tooMuch();
+            juce::var manifest = json::parse(str(manifestText.value_or(std::string())));
             if (!manifest.isObject() || manifest["format"].toString() != kSourceFormat)
             {
                 fail(why, label + "'s project.json is not a project's (or it is damaged)");
@@ -492,7 +542,14 @@ namespace playground::projectexport
                     if (juce::Array<juce::var>* files = v["files"].getArray())
                         for (juce::var& f : *files)
                         {
+                            if (!f.isObject())
+                            {
+                                fail(why, label + "'s project.json is damaged (it lists a file that is none)");
+                                return std::nullopt;
+                            }
                             const std::optional<std::string> t = text(folder + place + f["name"].toString());
+                            if (room < 0)
+                                return tooMuch();
                             if (!t)
                             {
                                 fail(why, label + " lacks " + (folder + place + f["name"].toString()).toStdString());
@@ -506,11 +563,13 @@ namespace playground::projectexport
             if (juce::Array<juce::var>* files = manifest["sampleFiles"].getArray())
                 for (juce::var& f : *files)
                 {
-                    const int i = zip.getIndexOfFileName(folder + f["file"].toString());
-                    const std::unique_ptr<juce::InputStream> in(i >= 0 ? zip.createStreamForEntry(i) : nullptr);
+                    if (!f.isObject())
+                        continue;
                     juce::MemoryBlock data;
-                    if (in != nullptr)
-                        in->readIntoMemoryBlock(data);
+                    if (!readEntry(zip, zip.getIndexOfFileName(folder + f["file"].toString()), room, data))
+                        data.reset();
+                    if (room < 0)
+                        return tooMuch();
                     f.getDynamicObject()->setProperty("data", juce::Base64::toBase64(data.getData(), data.getSize()));
                     f.getDynamicObject()->removeProperty("file");
                 }
@@ -520,7 +579,7 @@ namespace playground::projectexport
         }
     }
 
-    std::optional<projectstore::Project> read(const juce::File& from, std::string* why)
+    std::optional<projectstore::Project> read(const juce::File& from, std::string* why, std::string* held)
     {
         const std::string label = from.getFileName().toStdString();
         if (!from.existsAsFile())
@@ -544,7 +603,12 @@ namespace playground::projectexport
             fail(why, "cannot read " + label);
             return std::nullopt;
         }
-        return readBytes(bytes, label, from.getFileNameWithoutExtension().toStdString(), why);
+        juce::int64 room = kMaxFile;
+        std::string changed;
+        std::optional<projectstore::Project> p = readBytes(bytes, label, from.getFileNameWithoutExtension().toStdString(), room, changed, why);
+        if (held != nullptr)
+            *held = changed;
+        return p;
     }
 
     bool place(const juce::File& temp, const juce::File& to, bool replace, std::string* why)
@@ -821,28 +885,24 @@ namespace playground::projectexport
         }
         if (!isBundle(from))
         {
-            std::optional<projectstore::Project> p = read(from, why);
+            std::vector<Item> one(1);
+            std::optional<projectstore::Project> p = read(from, why, &one[0].held);
             if (!p)
                 return std::nullopt;
-            std::vector<Item> one(1);
             one[0].name = p->name;
             one[0].file = label;
             one[0].project = std::move(p);
             return one;
         }
         juce::ZipFile zip(from);
-        const auto entryBytes = [&](int index, juce::MemoryBlock& data) {
-            const std::unique_ptr<juce::InputStream> in(zip.createStreamForEntry(index));
-            return in != nullptr && in->readIntoMemoryBlock(data) >= 0;
-        };
         juce::MemoryBlock manifestBytes;
-        const int at = zip.getIndexOfFileName(kBundleManifest);
-        if (at < 0 || zip.getEntry(at)->uncompressedSize > 1024 * 1024 || !entryBytes(at, manifestBytes))
+        juce::int64 manifestRoom = 1024 * 1024;
+        if (!readEntry(zip, zip.getIndexOfFileName(kBundleManifest), manifestRoom, manifestBytes))
         {
             fail(why, label + "'s bundle.json cannot be read");
             return std::nullopt;
         }
-        const juce::var m = juce::JSON::parse(manifestBytes.toString());
+        const juce::var m = json::parse(manifestBytes.toString());
         if (!m.isObject() || m["format"].toString() != kBundleFormat)
         {
             fail(why, label + "'s bundle.json is not a bundle's (or it is damaged)");
@@ -854,6 +914,16 @@ namespace playground::projectexport
             return std::nullopt;
         }
         std::vector<Item> items;
+        // What its exports and what they hold may come to, each at most the project files'; `reading` gets a project's
+        // room of it at most, and is false past that.
+        juce::int64 room = 2 * kMaxBundleBytes;
+        const auto within = [&room](const auto& reading) {
+            const juce::int64 most = std::min(room, kMaxFile);
+            juce::int64 left = most;
+            reading(left);
+            room -= most - left;
+            return left >= 0;
+        };
         if (const juce::Array<juce::var>* projects = m["projects"].getArray())
             for (const juce::var& v : *projects)
             {
@@ -866,14 +936,16 @@ namespace playground::projectexport
                     item.name = juce::File::createLegalFileName(str(item.file)).upToLastOccurrenceOf(".", false, false).toStdString();
                 const int i = item.file.empty() || item.file.find('/') != std::string::npos ? -1 : zip.getIndexOfFileName(str(item.file));
                 juce::MemoryBlock data;
+                bool whole = false;
                 if (i < 0)
                     item.why = label + " lacks " + item.file;
-                else if (zip.getEntry(i)->uncompressedSize > kMaxFile)
+                else if (zip.getEntry(i)->uncompressedSize > kMaxFile
+                         || !within([&](juce::int64& left) { whole = readEntry(zip, i, left, data); }))
                     item.why = item.file + " is too large to be a project";
-                else if (!entryBytes(i, data))
+                else if (!whole)
                     item.why = "cannot read " + item.file;
                 else
-                    item.project = readBytes(data, item.file, item.name, &item.why);
+                    within([&](juce::int64& left) { item.project = readBytes(data, item.file, item.name, left, item.held, &item.why); });
                 items.push_back(std::move(item));
             }
         if (items.empty())

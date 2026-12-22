@@ -263,6 +263,13 @@ namespace playground::gitprojects
             };
         }
 
+        // What of the files it read the editor does not hold (Tree::held), as a sentence after an outcome's, or "".
+        std::string heldWords(const projecttree::Tree& tree)
+        {
+            return tree.held.empty() ? std::string()
+                                     : " Here " + tree.held + "; the repository keeps such a file's text until you edit it here.";
+        }
+
         int64_t commitTime(const git::Context& c, const std::string& rev)
         {
             std::vector<git::Commit> one;
@@ -386,7 +393,7 @@ namespace playground::gitprojects
             o.ok = true;
             o.version = saved->unchanged ? 0 : saved->number;
             o.words = "Both sides had changed, in different places: merged with " + where + " (" + sha7(theirs) + ") and saved as version "
-                    + std::to_string(saved->number) + ". Push to send the merge.";
+                    + std::to_string(saved->number) + ". Push to send the merge." + heldWords(*tree);
             return o;
         }
     }
@@ -681,7 +688,7 @@ namespace playground::gitprojects
         const int count = std::max(1, static_cast<int>(brought.size()));
         o.words = saved->unchanged ? "Pulled " + plural(count, "commit", "commits") + " from " + where + ": the program is the same, no version added."
                                    : "Pulled " + plural(count, "commit", "commits") + " from " + where + ": saved as version "
-                                         + std::to_string(saved->number) + ".";
+                                         + std::to_string(saved->number) + "." + heldWords(*tree);
         return o;
     }
 
@@ -786,7 +793,7 @@ namespace playground::gitprojects
         o.ok = true;
         o.version = t->unchanged ? 0 : t->number;
         o.words = "Took " + where + "'s side: saved as version " + std::to_string(t->number) + "; yours stays version "
-                + std::to_string(mine) + ". Push to send the merge.";
+                + std::to_string(mine) + ". Push to send the merge." + heldWords(*tree);
         return o;
     }
 
@@ -900,7 +907,8 @@ namespace playground::gitprojects
         o.ok = true;
         o.project = *name;
         o.version = 1;
-        o.words = "Added \"" + *name + "\" from " + where + ": version 1 is its newest commit (" + sha7(head) + ").";
+        o.words = "Added \"" + *name + "\" from " + where + ": version 1 is its newest commit (" + sha7(head) + ")."
+                + heldWords(*tree);
         return o;
     }
 
