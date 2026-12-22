@@ -45,8 +45,11 @@
 // it; a name the options lack lands on the number. Saving a version from before labels again unchanged adds no version
 // (a label follows from its value and the files) but gives it its values' names. A version's note says what changed
 // since the one before ("program.fm +12 -3, lib.fm new, 2 dials"). A project keeps its last kMaxVersions versions; the
-// numbers go on counting. A project's name is its file's (a file renamed in the Finder is a project renamed); names
-// are told apart case aside, as the Mac's disks tell files apart.
+// numbers go on counting, so a number names one version for good: once the newest version is removed, the root's
+// "lastNumber" (optional: written only while it is above the newest kept version's; an older build reads past it) holds
+// the highest number given, and the next save goes on from it. An export leaves it out. A project's name is its file's
+// (a file renamed in the Finder is a project renamed); names are told apart case aside, as the Mac's disks tell files
+// apart.
 //
 // A preset's "category" (optional: added later, read past by an older build; none when it has none) is what the top
 // bar's list of the presets groups it by (editor/PresetPicker.h); setPresetCategory sets it, and a preset saved over
@@ -211,6 +214,7 @@ namespace playground::projectstore
         Info info;
         std::vector<SampleFile> samples;                 // the files its versions' samples name, each once
         int64_t createdMs = 0;                           // when it was made (above), ms since 1970
+        int lastNumber = 0;                              // the highest number a version removed since had (above; 0: none)
 
         const Version& latest() const { return versions.back(); }
         const Version* version(int number) const;        // none when it is not kept

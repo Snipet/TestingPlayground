@@ -247,6 +247,7 @@ namespace playground::projectexport
     {
         projectstore::Project q = p;
         q.id.clear();                                    // this Mac's: its chats stay here (ProjectExport.h)
+        q.lastNumber = 0;
         if (!allVersions)
         {
             q.versions = { p.latest() };
@@ -299,6 +300,7 @@ namespace playground::projectexport
         // The manifest: the project's JSON, each version's files by name only, and where they are; never its id.
         projectstore::Project q = p;
         q.id.clear();
+        q.lastNumber = 0;
         if (!allVersions)
             q.versions = { p.latest() };
         // Its sample files (ProjectStore.h), each once in samples/ under the name its newest version naming it gives it

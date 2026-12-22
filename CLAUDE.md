@@ -174,7 +174,10 @@ place (its `products/<key>.cmake`, and its names in the docs).
   one's meaning (a version's `circuits`, the self-test's answers for its netlists, is such an added field, and so is the
   root's `created`: when the project was made, ms since 1970, set by every write of a file that lacks it to its oldest
   kept version's save as read (a new project's first save) and fixed from then on, worked out the same way on read
-  for a file not yet written again, nothing written; `Project::createdMs`); a project names its product and kind, and
+  for a file not yet written again, nothing written; `Project::createdMs`), and the root's `lastNumber`: the highest
+  version number given, written only while a deletion left it above the newest kept version's, so that no number is
+  given twice (a linked project's `committed` is one; an export and a copy leave it out); a project names its product
+  and kind, and
   the other kind's is refused. The presets from before
   projects (`.fmpreset`) are migrated, never deleted. `ProjectStore` caches each file's listing entry and its presets by
   the file's time and size (one look a file: readdir and stat on the Mac; on Windows JUCE's listing, whose entries hold
