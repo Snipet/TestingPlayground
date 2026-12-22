@@ -351,10 +351,14 @@ place (its `products/<key>.cmake`, and its names in the docs).
   or `refreshNow()` is called, the answer (`factory.json`, both products') is yes, `<PREFIX>FACTORY` is not `off` (the
   probes' environment sets it), and the set is missing or a day old. Callers never wait on it: `state()` (the status
   the FACTORY group will show, the failure as connection or check, the reason in words), `set()`, `answer()` copy
-  what it last published. The folder is `Funk/Playground/Factory/<key>/` in the user's data folder (`%LOCALAPPDATA%`
-  on Windows; a probe's sandbox's `factory/` under CTest; `setDirectoryForTests`), every file written beside its place
-  and renamed in, a set's index and state under the folder's `.lock` after the state is read again (the higher
-  sequence is never lost). The site is fixed (`kSite`; `<PREFIX>FACTORY_SITE` an https origin, or http to
+  what it last published. An answer other than yes ends a fetch under way, and one given meanwhile is written at the
+  latest as the store goes (the update check's the same, its skip and seen too). A connection cut in the middle of a
+  file (`HttpResult::cut`) is no connection, never a failed check. The folder is `Funk/Playground/Factory/<key>/` in the
+  user's data folder (`%LOCALAPPDATA%` on Windows; a probe's sandbox's `factory/` under CTest;
+  `setDirectoryForTests`), every file written beside its place and renamed in, a set's index and state under the
+  folder's `.lock` after the state is read again (the higher sequence is never lost; the state names the plugin version
+  that wrote the set, so that a plugin updated since leaves out the entries that one was too old for, `partial`, and
+  fetches them when allowed). The site is fixed (`kSite`; `<PREFIX>FACTORY_SITE` an https origin, or http to
   127.0.0.1/localhost, for a developer's `wrangler dev`): the address of a file is made from its hash, no redirect is
   followed (`claude::Transport::getLimited`, which also reads a body no further than the limit; the chat's calls are
   as they were), the request sends a `User-Agent` alone. Its checks are `scripts/factory.ts`'s, in its order, with
@@ -943,7 +947,9 @@ place (its `products/<key>.cmake`, and its names in the docs).
   JUCE's own Linux `WebInputStream` speaks plain `http://` alone, and its curl client fills a whole read before it
   returns, so `JUCE_USE_CURL` stays 0 on every target. It keeps the transport's rules (no redirect followed, a 200's
   body to `onChunk` as it arrives, `cancel` within a 40 ms poll, two minutes idle at most); `plugin.providers`
-  TRANSPORT checks them against the probe's own server, on every platform.
+  TRANSPORT checks them against the probe's own server, on every platform. A cancel while the host's name is looked up
+  does not wait for the lookup (`CURLOPT_QUICK_EXIT`): its thread, in libcurl and glibc alone, may outlive the call and
+  the plugin (the one that may), so libcurl is mapped for good first (`keepCurl`).
 - **The user's folders are XDG's** (`fminus/Xdg.h`, plain C++ in the lowest layer for every side): the projects
   `$XDG_DATA_HOME/Funk/<name>` and the chat's store `$XDG_DATA_HOME/Funk/Playground` (`~/.local/share` unset or
   relative), the shaders' cache `$XDG_CACHE_HOME/Funk/<name>/Shaders`, a shader build's temporary folder

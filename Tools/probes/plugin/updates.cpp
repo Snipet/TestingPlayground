@@ -15,7 +15,8 @@
 //   REFUSE    a redirect (not followed: one request, its location never asked), a body past 64 KB (read no further than
 //             a little past it), one that does not parse, another format, another format version, no version: each
 //             failed with why in words, the last good answer kept; then a good one clears the failure
-//   OFFLINE   no connection: failed, "no connection", tried again a day later, not before
+//   OFFLINE   no connection: failed, "no connection", tried again a day later, not before; a reply the connection cut the
+//             same
 //   EXTRA     fields the plugin does not know (at the top, in latest, in prices) are ignored; a summary on several lines
 //             is one line
 //   SKIP      a skipped version is kept in app.json and the processor's newer is false for it; a later one shows again
@@ -38,6 +39,8 @@
 //             are Windows' alone (skipped, saying so); the others pass there by nature and are Windows' test
 //   TWO       two processors share one check: one request for two editors' opens
 //   JOIN      a processor (the last holder) going while a check is in flight returns promptly, the thread joined
+//   ANSWER    given while a check is in flight: a skip and What's new's seen are in app.json once the check went (closed
+//             with the request still out); a no ends the request and is there, and a yes after it asks again
 //   OFFER     the processor's offer: due with neither answered; Allow with the factory unticked: updates yes, the factory
 //             no (factory.json); Not now: updates later, the factory unasked, the offer not due again
 //   DOWNLOAD  openDownloadPage gives the site's fixed /download to the processor's hook, and opens nothing under a probe
@@ -103,6 +106,7 @@ namespace
         }
         void setOffline(bool on) { offline_.store(on); }
         void setStall(bool on) { stall_.store(on); }
+        void setCut(bool on) { cut_.store(on); }
         int count() const
         {
             const std::lock_guard<std::mutex> lock(m_);
@@ -163,6 +167,8 @@ namespace
                 return { status, {}, "moved", -1, "https://elsewhere.test/app/v1/release.json" };
             if (status != 200)
                 return { status, {}, "error", -1, {} };
+            if (cut_.load())
+                body.resize(body.size() / 2);            // the connection went in the middle of it
             delivered_.store(0);
             constexpr std::size_t kChunk = 1024;
             for (std::size_t at = 0; at < body.size(); at += kChunk)
@@ -174,14 +180,14 @@ namespace
                 if (!onChunk(std::string_view(body).substr(at, n)))
                     break;
             }
-            return { 200, {}, {}, -1, {} };
+            return { 200, {}, {}, -1, {}, cut_.load() };
         }
 
     private:
         mutable std::mutex m_;
         std::string body_;
         int status_ = 200;
-        std::atomic<bool> offline_{ false }, stall_{ false };
+        std::atomic<bool> offline_{ false }, stall_{ false }, cut_{ false };
         std::vector<std::string> paths_;
         pg::claude::Headers headers_;
         std::string host_;
@@ -486,6 +492,11 @@ PROBE(plugin, updates)
         (void)settle(*c);
         P.eq("offline.again_a_day_later", site->count(), afterOffline + 1);
         site->setOffline(false);
+        site->setCut(true);
+        c->checkNow();
+        (void)settle(*c);
+        P.eq("offline.cut", c->state().status == up::Status::failed && c->state().why.find("no connection") != std::string::npos ? 1 : 0, 1);
+        site->setCut(false);
 
         // ---- EXTRA -----------------------------------------------------------------------------------------------------
         site->serve("{\"format\":\"funk-playground-release\",\"version\":1,\"channel\":\"stable\",\"latest\":{\"version\":\"0.3.0\","
@@ -1048,6 +1059,35 @@ PROBE(plugin, updates)
         P.eq("join.released", up::process() == nullptr && s->stalling() == 0 ? 1 : 0, 1);
         up::useConfigForTests(nullptr);
         pg::factorystore::setDirectoryForTests(juce::File());
+    }
+
+    // ---- ANSWER --------------------------------------------------------------------------------------------------------
+    {
+        const juce::File h = freshHome();
+        auto s = std::make_shared<Site>();
+        s->serve(release(newer));
+        s->setStall(true);
+        auto c = checkOf(h, s, up::Answer::yes);
+        c->editorOpened();
+        const bool out = waitFor([&] { return s->stalling() > 0; });
+        c->skip(newer);
+        c->setSeen("0.1.0");
+        c.reset();
+        const juce::var kept = appJson(h);
+        P.eq("answer.written_as_it_goes", out && kept["skipped"].toString().toStdString() == newer && kept["seen"].toString() == "0.1.0"
+                                              && kept["updates"].toString() == "yes" ? 1 : 0, 1);
+        c = checkOf(h, s, up::Answer::yes);
+        c->editorOpened();
+        const bool again = waitFor([&] { return s->stalling() > 0; });
+        c->setAnswer(up::Answer::no);
+        const bool ended = settle(*c);
+        P.eq("answer.no_ends_it", again && ended && s->stalling() == 0 && c->written() && appJson(h)["updates"].toString() == "no"
+                                      && c->state().status == up::Status::off ? 1 : 0, 1);
+        const int asked = s->count();
+        s->setStall(false);
+        c->setAnswer(up::Answer::yes);
+        (void)settle(*c);
+        P.eq("answer.yes_asks_again", s->count() == asked + 1 && c->state().latest.version == newer ? 1 : 0, 1);
     }
 
     base.deleteRecursively();

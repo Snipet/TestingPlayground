@@ -16,9 +16,10 @@
 //   macOS ~/Library/Application Support/Funk/Playground/Factory/<key>/, Windows %LOCALAPPDATA%\Funk\Playground\Factory\
 //   <key>\, Linux $XDG_DATA_HOME (else ~/.local/share)/Funk/Playground/Factory/<key>/
 // holding index.json (as downloaded), p/<sha256>.fmpack and state.json ({"sequence": the highest taken, "checked": ms
-// since 1970 of the last answer from the site}); the user's answer to the offer one level up, Funk/Playground/
-// factory.json ({"answer": "yes" | "no"}), shared by both products. Under a probe's sandbox (<ENV_PREFIX>PREFS_DIR) all
-// of it is under that folder's factory/ instead, and setDirectoryForTests moves it anywhere: no probe touches the user's.
+// since 1970 of the last answer from the site, "plugin": the version of the plugin that wrote the set}); the user's
+// answer to the offer one level up, Funk/Playground/factory.json ({"answer": "yes" | "no"}), shared by both products.
+// Under a probe's sandbox (<ENV_PREFIX>PREFS_DIR) all of it is under that folder's factory/ instead, and
+// setDirectoryForTests moves it anywhere: no probe touches the user's.
 // Every file is written beside its place under a name of its own and renamed over it (one step: a reader sees the old
 // file or the new one whole); the index and the state of a set are written under a lock on the folder (.lock), after
 // the state is read again, so that two processes (or two stores) never lose the higher sequence.
@@ -27,7 +28,8 @@
 //   - Reading the set on disk: when the store starts (the first processor of the process registers: attach()), on the
 //     store's own thread, whatever the answer: the index's signature, then every file's size and hash, then every
 //     project, exactly as a download is checked. A set that fails is not used, and is fetched afresh when fetching is
-//     allowed.
+//     allowed. An entry whose file is not there and that needs a newer plugin than the one that wrote the set (which
+//     left it out: this one was updated since) is left out here too, and the set is fetched again when allowed.
 //   - Fetching (spec 6.2), all of: an editor has opened in this process (editorOpened()) or refreshNow() was called; the
 //     answer is yes; <ENV_PREFIX>FACTORY is not "off"; and there is no usable set, or the last check was more than
 //     kRecheckMs ago (refreshNow() skips that; an editor's open asks at most once a store). One fetch at a time, on the
@@ -37,7 +39,7 @@
 //     each project's checks, and only then the index and the state written and the new set published. A set is taken
 //     whole or not at all. A file that passed every check is kept as it arrives (it is named by its hash), so a fetch
 //     cut short (no connection) leaves the old set whole and the next one fetches only what is left; one refused for a
-//     check keeps none of that fetch's files.
+//     check keeps none of that fetch's files. An answer other than yes ends a fetch under way.
 //
 // Threads: each Store has one thread of its own, which does all of its disk and network work; nothing here is called
 // from the audio thread, and no call waits on that thread's work (state(), set() and answer() copy what it last
@@ -162,7 +164,8 @@ namespace playground::factorystore
 
         Answer answer() const;
         // The answer, kept at once for this store and written to factory.json on the store's thread (both products
-        // read it). It starts nothing by itself: the next piece's "Get them" also calls refreshNow().
+        // read it), at the latest as the store goes. It starts nothing by itself: the next piece's "Get them" also calls
+        // refreshNow().
         void setAnswer(Answer a);
 
         void editorOpened();                             // an editor of this process opened: a fetch, if allowed

@@ -47,6 +47,8 @@ namespace playground::claude
         std::string body;                     // the body when it was not streamed (a GET, or an error status)
         int retryAfterSeconds = -1;           // the retry-after header, when there is one
         std::string location;                 // a redirect's (3xx) location header: where it pointed, never followed
+        bool cut = false;                     // getLimited's: the connection went before a 200's body was whole, where the
+                                              // answer said how long it was (never when onChunk stopped the reading)
     };
 
     class Transport
