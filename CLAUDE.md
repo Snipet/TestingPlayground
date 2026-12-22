@@ -2446,7 +2446,8 @@ place (its `products/<key>.cmake`, and its names in the docs).
   drawing in `Looks`, a display's motion in `DisplayItem` (a dial's in Panel.cpp's `DialItem`); run `fminus.panel`,
   `gui.dump` (look at `gui.dump.displays*.png`) and `plugin.chatexample`.
 - **A RANDOM part**: a choice in `Random.cpp` whose lines name only what it declares itself, its name in `parts` and
-  `allParts()`; `fminus.random` must reach it (raise `kSeeds` if no seed does) and play it cleanly. A library file
+  `allParts()`, no two draws in one expression (C++ leaves a `+`'s order open: another program on Windows);
+  `fminus.random` must reach it (raise `kSeeds` if no seed does) and play it cleanly. A library file
   RANDOM uses keeps its header's API, or Random.cpp changes with it.
 - **A probe**: a file `Tools/probes/<layer>/<name>.cpp` whose first line is `// PROBE name=<layer>.<name> timeout=<s>`
   and whose body is `PROBE(<layer>, <name>) { ...; return P.finish(); }`; it runs for every product

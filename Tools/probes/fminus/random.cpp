@@ -1,7 +1,8 @@
 // PROBE name=fminus.random timeout=900
 //
 // fminus.random: RANDOM's programs (Source/fminus/Random.h) for this plugin's kind, seeds 1 to kSeeds, at 48 kHz:
-//   SAME     a seed gives the same program twice; the seeds give different programs
+//   SAME     a seed gives the same program twice, and the same on every machine (a seed's title, and a line of its with
+//            two draws); the seeds give different programs
 //   FORM     its first line names it with its seed; it #includes the library files it lists, which are the library's
 //   COMPILE  each compiles with its library files beside it, with no error and no note (its panel's lines too)
 //   PANEL    at most 64 dials (kMaxControls), every one in a titled section
@@ -173,6 +174,17 @@ PROBE(fminus, random)
     std::printf("%zu different programs, %zu titles, %zu parts\n", texts.size(), titles.size(), parts.size());
     std::printf("seed 1:\n%s\n", pg::random::make(1).text.c_str());
 
+    // A seed's program is the same whatever compiler built the plugin: its title and a call's two numbers are draws in
+    // turn, never two in an expression whose order C++ leaves open.
+    const uint32_t fixed = kInstrument ? 1 : 5;
+    const std::vector<std::string> holds = kInstrument
+        ? std::vector<std::string>{ "// Quiet Engine (random 1): ", " fenv.set(1, 316, 0.081, 150, rate); " }
+        : std::vector<std::string>{ "// Ivory Spring (random 5): ", " follow.set(11, 272, rate);\n", " verb.set(size[0], 0.48, 0.84);\n" };
+    const std::string seeded = pg::random::make(fixed).text;
+    int held = 0;
+    for (const std::string& x : holds)
+        held += seeded.find(x) != std::string::npos ? 1 : 0;
+    P.eq("same.on_every_machine", held, static_cast<int64_t>(holds.size()));
     P.eq("same.each_seed_twice", same, kSeeds);
     P.eq("same.seeds_differ", static_cast<int64_t>(texts.size()), kSeeds);
     P.ge("same.titles_vary", static_cast<double>(titles.size()), kSeeds * 0.5);
