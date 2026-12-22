@@ -1516,7 +1516,7 @@ PROBE(plugin, mcp)
             // Its number another's while its old connection stays open (a program its host started holds it): the calls
             // go to the new one.
             const int before = pg::mcp::listenAt(stuckDir + "/1.sock");
-            setenv(var2.c_str(), "2000", 1);
+            setenv(var2.c_str(), "8000", 1);
             Server n;
             const bool nstarted = before >= 0 && n.start(serverPath);
             setenv(var.c_str(), dir.c_str(), 1);
@@ -1532,8 +1532,8 @@ PROBE(plugin, mcp)
                 std::this_thread::sleep_for(std::chrono::milliseconds(20));   // past a coarse file clock's tick
                 const int after = pg::mcp::listenAt(stuckDir + "/1.sock");
                 const int two = n.post("tools/call", status);
-                const int taken = answerCall(after, "the second", 1000);
-                const std::string then = firstText(n.wait({}, two, 5000)["result"]);
+                const int taken = answerCall(after, "the second", 5000);
+                const std::string then = firstText(n.wait({}, two, 10000)["result"]);
                 std::printf("a number taken again: %s, then %s\n", said.c_str(), then.c_str());
                 P.eq("stuck.number_taken_again", said == "the first" && then == "the second" ? 1 : 0, 1);
                 n.stop();

@@ -38,7 +38,8 @@
 //            first sandbox's while another is open); close ends the helper; a sandbox kept comes back after it; one
 //            closed while an edit of it is at work stays closed, and so while a second edit, naming none, waits
 //   GIVEN    a property sent null is not given: open with from and text null the blank panel, an edit with text null its
-//            replacements alone, an edit of nulls refused; a dial's unit too long cut where a character starts
+//            replacements alone, an edit of nulls refused, a dial's nulls no note (a range of three numbers keeps its
+//            own); a dial's unit too long cut where a character starts
 //   BYNAME   the server started by its name through PATH, from another folder, finds the helper beside itself
 //   MATCH    the prompt's example (ChatAgent::promptExample: its program, panel.gui and library files) playing in a
 //            processor: the sandbox opened from that instance (its files read through the link, its dials parsed)
@@ -796,10 +797,14 @@ PROBE(plugin, sandbox)
     // ---- GIVEN: a property null, a unit too long --------------------------------------------------------------------------
     {
         juce::Array<juce::var> list;
-        list.add(object({ { "name", "slope" }, { "unit", juce::String::fromUTF8("dB/oct\xc2\xb2") } }));
+        list.add(object({ { "name", "slope" }, { "range", juce::var() }, { "default", juce::var() }, { "type", juce::var() },
+                          { "options", juce::var() }, { "style", juce::var() }, { "unit", juce::String::fromUTF8("dB/oct\xc2\xb2") } }));
+        list.add(object({ { "name", "depth" }, { "range", juce::Array<juce::var>{ 0.0, 1.0, 2.0 } } }));
         Result r = s.sandbox(object({ { "action", "open" }, { "from", juce::var() }, { "text", juce::var() }, { "dials", list } }));
         const int n = numberIn(r.text);
         P.eq("given.null_is_blank", !r.error && has(r.text, ", from a blank panel") ? 1 : 0, 1);
+        P.eq("given.dial_nulls_unsaid", !r.error && !has(r.text, "dials: slope") ? 1 : 0, 1);
+        P.eq("given.wrong_range_said", has(r.text, "dials: depth's range is two numbers") ? 1 : 0, 1);
         const std::string blankText = s.sandbox(object({ { "action", "apply" }, { "sandbox", n } })).text;
         P.eq("given.unit_cut", has(blankText, "knob slope unit=\"dB/oct\"")
                                    && std::none_of(blankText.begin(), blankText.end(), [](char c) { return static_cast<unsigned char>(c) < 0x20 && c != '\n'; }) ? 1 : 0, 1);
