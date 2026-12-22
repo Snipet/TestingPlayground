@@ -150,6 +150,9 @@ namespace playground::ui
         float cx = 0.0f, cy = 0.0f;                  // the world point at the canvas's centre, grid units
         std::vector<std::string> selected;           // parts, by name: the selection survives undo
         cir::SessionPins pins;                       // the places drawn for parts and terminals without a line
+        std::vector<std::pair<std::size_t, cir::SessionPins>> pinned;   // ... of the last texts drawn that had some (a text's
+                                                     // hash), newest last: a gesture writes every part its line, and
+                                                     // its undo gives the text back, and so its places
         std::string published;                       // ... as *@ lines, as the Panel last published them
         bool seeded = false;                         // its pins taken once from the port's (setPinsSource), when first
                                                      // shown: a reopened editor and a picture's Panel draw the user's places
@@ -492,6 +495,7 @@ namespace playground::ui
         int probeTable() const;                          // the table's field for this file and the element chosen (-1)
         int probeElementIndex(int field) const;
         float lanesTop() const;                          // the lanes' area's top (the card's top when none)
+        float lanesMost() const;                         // how far the lanes scroll: 0 when they all fit
         int laneAt(funkgui::Point p) const;              // the lane under a point, -1 for none
         std::optional<funkgui::Point> flagAt(const std::string& net) const;   // where a pinned net's number sits (world)
         void drawProbes(funkgui::Canvas& c, const funkgui::Theme& th, const sch::View& v, const sch::Inks& k) const;

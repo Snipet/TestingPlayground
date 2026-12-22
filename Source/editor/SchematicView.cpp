@@ -89,6 +89,7 @@ namespace playground::ui
         constexpr float kEaseTau = 0.08f;                // a fit's motion
         constexpr float kStepZoom = 1.25f;               // -, +, Cmd-=, Cmd--, a notch of the wheel
         constexpr float kZoomDragPx = 120.0f;            // a Ctrl-middle drag: a factor of 2 every this many px
+        constexpr std::size_t kPinnedTexts = 64;         // the last texts whose parts without a line keep their places
         constexpr float kPanNotchUnits = 3.0f;           // a notch with Ctrl or Shift: grid units panned
         constexpr float kPinW = 38.0f, kChipH2 = 16.0f;  // the probes' card: Pin, the chip's height
         constexpr float kProbeChipW = 72.0f;             // ... the chip's width (a dropdown's trigger: Dropdown.h)
@@ -251,6 +252,7 @@ namespace playground::ui
         notice_.clear();
         noticeLeft_ = 0.0f;
         overtaken_ = false;
+        laneScroll_ = 0.0f;
         structureKey_.clear();
         ++structure_;
         fitPending_ = st_ != nullptr && !st_->framed;
@@ -363,6 +365,14 @@ namespace playground::ui
         rev_ = ed_->revision();
         text_ = ed_->text();
         nl_ = cir::read(text_);
+        // A text drawn before (an undo's, a redo's) takes the places it had then.
+        const std::size_t hash = std::hash<std::string>{}(text_);
+        const auto drawn = std::find_if(st_->pinned.begin(), st_->pinned.end(), [&](const auto& x) { return x.first == hash; });
+        if (drawn != st_->pinned.end())
+        {
+            st_->pins = std::move(drawn->second);
+            st_->pinned.erase(drawn);
+        }
         d_ = cir::reconcile(text_, st_->pins);
         // Session pins: the places drawn for parts and terminals without a line of their own, so that the next
         // reconcile (and Claude's, the picture's) keeps them where the user sees them.
@@ -377,6 +387,12 @@ namespace playground::ui
                 (p.kind == cir::Kind::Input ? pins.inputs : pins.outputs).push_back({ p.name, p.origin, -1 });
         }
         st_->pins = std::move(pins);
+        if (!st_->pins.parts.empty() || !st_->pins.inputs.empty() || !st_->pins.outputs.empty())
+        {
+            st_->pinned.emplace_back(hash, st_->pins);
+            if (st_->pinned.size() > kPinnedTexts)
+                st_->pinned.erase(st_->pinned.begin());
+        }
         publishPins();
         // What a part is (its place, its turn, its line's tokens: its nodes and its value): a merge flashes those it
         // changed (Claude's edit_circuit moving, connecting or setting a part).
@@ -1299,7 +1315,6 @@ namespace playground::ui
             }
         if (parts.empty())
             return false;
-        const int cx = (box.x0 + box.x1) / 2;
         std::vector<cir::Op> ops;
         for (const int i : parts)
         {
@@ -1312,7 +1327,8 @@ namespace playground::ui
             cir::Op op;
             op.type = cir::Op::Type::place;
             op.name = p.name;
-            op.at = parts.size() == 1 ? p.origin : cir::Pt{ 2 * cx - p.origin.x, p.origin.y };
+            // (about the box's own middle: on the grid whatever its width, so a second mirror gives the places back)
+            op.at = parts.size() == 1 ? p.origin : cir::Pt{ box.x0 + box.x1 - p.origin.x, p.origin.y };
             if (!isTerminal(p))
                 op.orient = cir::mirrored(p.orient);
             ops.push_back(op);
@@ -2144,8 +2160,8 @@ namespace playground::ui
             drag_ = Drag::none;
             if (!e.popup && countRect().contains(p))
                 stepProblem(e.mods.shift ? -1 : 1);
-            else if (!e.popup && stripButtonRect().contains(p))
-                pressStripButton();
+            else if (!e.popup && e.clicks < 2 && stripButtonRect().contains(p))
+                pressStripButton();                      // (a double-click's second press is on the Undo that Play became)
             return;
         }
         if (!canvas_.contains(p))
@@ -2284,6 +2300,17 @@ namespace playground::ui
                         moveRefused_ = !moving(static_cast<int>(j)) && b.meets(d_.parts[j].body);
                     for (const cir::Flag& f : d_.flags)
                         moveRefused_ = moveRefused_ || (!moving(f.pin.part) && b.meets(f.box));
+                }
+                // its own flags too, on a body or another net's flag
+                for (const cir::Flag& f : d_.flags)
+                {
+                    if (moveRefused_ || !moving(f.pin.part))
+                        continue;
+                    const cir::Box b = f.box.moved(moveBy_);
+                    for (std::size_t j = 0; j < d_.parts.size() && !moveRefused_; ++j)
+                        moveRefused_ = !moving(static_cast<int>(j)) && b.meets(d_.parts[j].body);
+                    for (const cir::Flag& g : d_.flags)
+                        moveRefused_ = moveRefused_ || (!moving(g.pin.part) && g.net != f.net && b.meets(g.box));
                 }
                 break;
             }
@@ -2453,7 +2480,8 @@ namespace playground::ui
                         parts.push_back(part.name);
                 for (std::size_t n = 0; n < d_.nets.size(); ++n)
                     for (Run& r : runsOf(static_cast<int>(n)))
-                        if (std::all_of(r.edges.begin(), r.edges.end(), [&](const cir::UnitEdge& x) { return inside(x.a) && inside(edgeEnd(x)); }))
+                        if (std::all_of(r.edges.begin(), r.edges.end(), [&](const cir::UnitEdge& x) { return inside(x.a) && inside(edgeEnd(x)); })
+                            && std::none_of(runs.begin(), runs.end(), [&](const Run& x) { return x.net == r.net && x.edges == r.edges; }))
                             runs.push_back(std::move(r));
                 setSelection(std::move(parts), std::move(runs));
                 break;
@@ -2607,6 +2635,9 @@ namespace playground::ui
         if (drag_ == Drag::knob && gestures_ != nullptr)
             gestures_->endDrag();
         drag_ = Drag::none;
+        // The probes' card and lanes, the toolbar and the strip took both presses: nothing of the drawing under them.
+        if (const funkgui::Point p{ e.x, e.y }; e.popup || !canvas_.contains(p) || probeCard().contains(p) || laneAt(p) >= 0)
+            return;
         // A knob's double-click: its dial's default (a chip's second click stepped it already).
         if (tool_ == Tool::select)
             if (const int k = knobAt({ e.x, e.y }); k >= 0)
@@ -2620,9 +2651,11 @@ namespace playground::ui
                 }
                 return;
             }
+        if (tool_ != Tool::select)
+            return;                                      // a tool's clicks are the tool's
         const Hit h = hitAt({ e.x, e.y });
         // a part's value label, as a click on it: its field (unless that is open already)
-        if (tool_ == Tool::select && !field_.on && (h.kind == Hit::Kind::none || h.kind == Hit::Kind::wire))
+        if (!field_.on && (h.kind == Hit::Kind::none || h.kind == Hit::Kind::wire))
             for (std::size_t i = 0; i < valueRects_.size() && i < d_.parts.size(); ++i)
                 if (valueRects_[i].contains({ e.x, e.y }))
                 {
@@ -2642,8 +2675,7 @@ namespace playground::ui
                 return;
             case Hit::Kind::part:
             case Hit::Kind::pin:
-                if (tool_ == Tool::select)
-                    editPart(d_.parts[static_cast<std::size_t>(h.part)].name);   // edited in place
+                editPart(d_.parts[static_cast<std::size_t>(h.part)].name);   // edited in place
                 return;
             case Hit::Kind::wire:
                 setSelection({}, runsOf(h.net));
@@ -2661,11 +2693,7 @@ namespace playground::ui
         // over the probes' lanes: they scroll (when they do not all fit)
         if (laneAt({ e.x, e.y }) >= 0)
         {
-            const funkgui::Rect card = probeCard();
-            const float bottom = card.h > 0.0f ? card.y - 4.0f : canvas_.bottom() - 6.0f;
-            const float most = std::max(0.0f, static_cast<float>(std::min<std::size_t>(pinnedProbes().size(), 3)) * kLaneH
-                                                  - (bottom - lanesTop()));
-            laneScroll_ = std::clamp(laneScroll_ - e.dy * (e.smooth ? 512.0f : kLaneH), 0.0f, most);   // the delta as it came
+            laneScroll_ = std::clamp(laneScroll_ - e.dy * (e.smooth ? 512.0f : kLaneH), 0.0f, lanesMost());   // the delta as it came
             return true;
         }
         if (probeCard().contains({ e.x, e.y }))
@@ -3039,6 +3067,7 @@ namespace playground::ui
             fit(true);
         computeMarks();
         updateProbes();
+        laneScroll_ = std::min(laneScroll_, lanesMost());   // (the card went, the window grew: more of them fit)
         if (std::string shape = a11yShape(); shape != shapeKey_)   // the dials, the strip's button and count, the
         {                                                            // probe card's controls: items came or went
             shapeKey_ = std::move(shape);
@@ -3711,7 +3740,8 @@ namespace playground::ui
             case Hit::Kind::none:
                 break;
         }
-        std::snprintf(out, n, "SCHEMATIC   WHEEL OR CMD-WHEEL ZOOMS   TRACKPAD PANS   RIGHT-DRAG PANS   F FITS");
+        std::snprintf(out, n, "%s", upper(shortcutText("Schematic   Wheel zooms   Cmd-wheel pans sideways   Trackpad pans, Cmd-scroll zooms   "
+                                                       "Right-drag pans   F fits")).c_str());
         return true;
     }
 
@@ -4360,7 +4390,7 @@ namespace playground::ui
                         sch::tag(c, v, at, n.name, k.name, px);
             for (const cir::Flag& f : d_.flags)
             {
-                if (!viewBox.meets(f.box))
+                if (!viewBox.meets(moving(f.pin.part) ? f.box.moved(moveBy_) : f.box))
                     continue;
                 const cir::Net& n = d_.nets[static_cast<std::size_t>(f.net)];
                 const cir::Style style = n.unroutable && n.style == cir::Style::wired ? cir::Style::flag : n.style;
@@ -4858,6 +4888,13 @@ namespace playground::ui
             return bottom;
         const float room = std::max(kProbeShare * canvas_.h - (card.h > 0.0f ? kCardH + 4.0f : 0.0f) - 6.0f, kLaneH);
         return bottom - std::min(static_cast<float>(n) * kLaneH, room);
+    }
+
+    float SchematicView::lanesMost() const
+    {
+        const funkgui::Rect card = probeCard();
+        const float bottom = card.h > 0.0f ? card.y - 4.0f : canvas_.bottom() - 6.0f;
+        return std::max(0.0f, static_cast<float>(std::min<std::size_t>(pinnedProbes().size(), 3)) * kLaneH - (bottom - lanesTop()));
     }
 
     funkgui::Rect SchematicView::probeLane(int lane) const
