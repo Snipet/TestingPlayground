@@ -6150,7 +6150,9 @@ namespace playground::ui
             circuitDials_ = s.circuitDials;              // the program that plays's (a failed compile's: the one before)
             circuitProbes_ = s.probes;                   // ... its probe table, and its id (the probes' sets name it)
             probeProgram_ = s.program;
-            const PanelSpec spec = own ? s.panel : port_.panel();
+            PanelSpec spec = own ? s.panel : port_.panel();
+            if (!own && s.refined)
+                spec.tapTable = 0;                       // the refine reads the panel's fields by its own taps
             ++controlsRevision_;
             for (int c = 0; c < kMaxControls; ++c)
                 if (const int i = itemOfSlot_[static_cast<std::size_t>(c)]; i >= 0)

@@ -1157,8 +1157,12 @@ namespace playground
                 controls_ = s.controls;
                 panel_ = s.panel;
                 program_ = s.program;
-                previous_ = running_;
-                previousAssets_ = runningAssets_;
+                // (a refine of the program played again, its status the stop's: what stopped stays what played before)
+                if (!cir::sameProgram(running_, s.restored))
+                {
+                    previous_ = running_;
+                    previousAssets_ = runningAssets_;
+                }
                 running_ = s.restored;
                 runningAssets_ = s.assets;
                 runningSamples_ = s.samples;
@@ -1182,6 +1186,8 @@ namespace playground
                 if (s.program == 0 || s.program == program_)
                     return;
                 program_ = s.program;
+                panel_.tapTable = 0;                             // it compiled the panel's files as they are, so its own
+                                                                 // taps are the panel's, in place of a panel's edit's
                 files = running_;
                 runningPins_ = s.circuits;
                 controls = controls_;
@@ -2037,11 +2043,14 @@ namespace playground
             ++draftRevision_;
             abKept_ = {};                                        // an A/B's: the session's program plays, as saved
         }
+        // A RUN still waiting (the user's, Claude's, a version's, an A/B side's) was of what the session replaced: taken
+        // back, or it would compile after the session's program and play over it. One asked from now on is of the
+        // session's own files, and runs.
+        (void)compiler_.withdraw();
         restoreProjectBase();
-        // An A/B (ProcessorAb.cpp) ends: its compile still waiting is taken back (it would play over the session's
-        // program), the session's program plays untrimmed from its first block, and poll() ends it once that is out.
+        // An A/B (ProcessorAb.cpp) ends: the session's program plays untrimmed from its first block, and poll() ends it
+        // once that is out.
         abLoading_.store(true);
-        (void)compiler_.withdraw(abQueued_.load());
         // The self-test's answers it kept (each read back as this FMinus's answer for its key, or left out), stored
         // before it compiles: the program plays its refined configuration from the first block.
         const juce::ValueTree kept = program.getChildWithName(kCircuitsTag);

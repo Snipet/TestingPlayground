@@ -5364,6 +5364,12 @@ namespace playground
                      + (told.notes.empty() ? "" : "Notes:\n" + capped(told.notes)) + (checks.empty() ? "" : "\n" + checks);
             }
             isError = true;
+            if (s.request == 0)                        // taken back while it waited (Compiler::withdraw)
+            {
+                note("ran it: a saved state was loaded first");
+                return "It did not run: the host loaded a saved state (a session, a preset, an undo) before it compiled, and that "
+                       "state's program plays. The editor's files are that state's too: read them again before you change them.";
+            }
             if (s.stopped)                             // a call ran past its loop budget or failed a bounds check
                                                        // (Compiler.h, "A program that stops")
             {

@@ -223,8 +223,17 @@ namespace playground
         for (const circuits::Job& j : wanted_)
             if (circuits::answers().claim(j.key))   // neither stored, given up on, nor in flight
             {
-                job = j;
-                running_ = j.key;
+                try
+                {
+                    failure::at("selftest-next");
+                    job = j;
+                    running_ = j.key;
+                }
+                catch (...)
+                {
+                    circuits::answers().release(j.key);   // out of memory: nobody tests it, so nobody holds it
+                    throw;
+                }
                 cancel_.store(false, std::memory_order_relaxed);
                 return true;
             }
@@ -323,6 +332,7 @@ namespace playground
             if (stop_)
                 break;
             lock.unlock();
+            try
             {
                 const std::lock_guard<std::mutex> one(testMutex_);
                 circuits::Job job;
@@ -333,6 +343,11 @@ namespace playground
                 }
                 if (picked)
                     test(job);
+            }
+            catch (...)
+            {
+                // An exception (fminus/Failure.h; test() has its own): this pass ends, the thread lives, and the next
+                // pass, a tenth of a second on, looks again.
             }
             lock.lock();
         }

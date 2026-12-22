@@ -607,8 +607,9 @@ place (its `products/<key>.cmake`, and its names in the docs).
   program going out is silent (`Engine::outgoing`); Close's and Keep's compile keeps the trims until it lands (that
   program at 1). The loudness is measured again once the dials moved and rested 0.5 s (`abFollowDials`; meanwhile it
   says it is measuring). A program that lands from anything else (a request past the newest known when it began, none
-  of its own, refined or not) ends it, nothing restored, and so does a session loaded (`setStateInformation`: the A/B's
-  waiting request taken back, `Compiler::withdraw`; its program untrimmed at once; poll() ends it); `endAb` puts back
+  of its own, refined or not) ends it, nothing restored, and so does a session loaded (`setStateInformation`: a request
+  that still waits, the A/B's or any other, taken back, `Compiler::withdraw`: it would play over the session's program;
+  its program untrimmed at once; poll() ends it); `endAb` puts back
   what played before. A side that stops as it plays (`abStopped`, after its first blocks: the compiler's status keeps
   the request before it, so it is told by `CompileStatus::stoppedProgram`) is said in `AbState::why`: the program the
   compiler plays again is the other side's, which then plays under its new id at its own trim (and its own dials), or

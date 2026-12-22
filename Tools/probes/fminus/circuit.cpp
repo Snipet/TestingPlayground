@@ -89,10 +89,13 @@
 //   DEDUP        two Compilers wanting one key run one test (the in-flight set), and both refine
 //   GIVEUP       a test that gives no answer (a budget of one step) is not tried again: the status says why in place of
 //                the provisional note (a new revision, the same program), and a compile of the same files wants no job
-//                and says why too
+//                and says why too; with two netlists whose names end alike (preamp.cir, amp.cir), each told in its own
+//                line, its outcome neither beside its provisional note nor taken for said by the other's
 //   THROWN       an exception in a test (fminus/Failure.h's seam) gives no answer, said as the plugin's own failure where
 //                the provisional note was, never tried again; one in the refine's compile drops it, a note saying why
-//                (out of memory), the provisional configuration playing on and the answer kept
+//                (out of memory), the provisional configuration playing on and the answer kept; one that no compile
+//                has (the refine's own) leaves the compiler free; one as the tester's thread takes a job leaves the
+//                thread alive and the key free: tested at its next pass, and refined
 //   MISFIT       an answer stored with the netlist's key that the netlist cannot take (ADAA with BDF2, as a damaged
 //                session's would be, restored) neither fails the compile nor stays: provisional, one job, the answer
 //                erased
@@ -1475,6 +1478,26 @@ namespace
             P.eq("giveup.compile_says_why", again.patch != nullptr && again.circuitJobs.empty() && has(again.notes, says)
                                                 && !has(again.notes, "chooses this circuit's configuration") ? 1 : 0, 1);
         }
+        {
+            store.clearForTests();
+            const std::string chooses = ": note: the self-test chooses this circuit's configuration; provisional: 8x IIR, omega(2)\n";
+            const std::string found = ": note: the self-test found no configuration for this circuit (why), so the provisional one "
+                                      "plays on: 8x IIR, omega(2)\n";
+            const pg::circuits::Job pre{ "0000000000000001", "preamp.cir", "" }, amp{ "0000000000000002", "amp.cir", "" };
+            const auto report = [&](const pg::circuits::Job& j) {
+                pg::circuits::Answers::Outcome o;
+                o.why = "why";
+                o.provisional = j.file + chooses;
+                store.report(j.key, o);
+            };
+            report(amp);
+            const std::string one = pg::circuits::withOutcomes("preamp.cir" + chooses + "amp.cir" + chooses, { pre, amp });
+            report(pre);
+            const std::string both = pg::circuits::withOutcomes("preamp.cir" + chooses, { pre, amp });
+            std::printf("giveup, two netlists: %s  and: %s", one.c_str(), both.c_str());
+            P.eq("giveup.names_that_end_alike", one == "preamp.cir" + chooses + "amp.cir" + found ? 1 : 0, 1);
+            P.eq("giveup.names_each_said", both == "preamp.cir" + found + "amp.cir" + found ? 1 : 0, 1);
+        }
 
         // ---- THROWN -----------------------------------------------------------------------------------------------------
         // An exception in a test (fminus/Failure.h's seam): no answer, said as an internal failure where the provisional
@@ -1511,6 +1534,28 @@ namespace
                                                               "the provisional one plays on: program.fm:1:1: error: the plugin itself "
                                                               "failed while compiling: out of memory") ? 1 : 0, 1);
             P.eq("thrown.refine_answer_kept", store.find(key).has_value() ? 1 : 0, 1);
+
+            // One the refine's compile does not have (out of memory as it says its failure): dropped, the compiler free.
+            store.clearForTests();
+            Live own(false);
+            const pg::CompileStatus e = own.compiler->compileNow(files);
+            pg::failure::plant("refine", pg::failure::Kind::badAlloc);
+            const bool ownOffered = own.compiler->selfTestNow();
+            const int ownFired = pg::failure::fired();
+            pg::failure::unplant();
+            const bool busy = own.compiler->busy();
+            const bool compiles = !busy && own.compiler->compileNow(files).ok;   // (it would wait for ever, were it busy)
+            P.eq("thrown.refine_leaves_free", e.ok && ownFired == 1 && !ownOffered && compiles ? 1 : 0, 1);
+
+            // One as the tester's thread takes the job: the thread lives, the key is free, the next pass tests it.
+            store.clearForTests();
+            pg::failure::plant("selftest-next", pg::failure::Kind::badAlloc);
+            Live taken(true);
+            (void)taken.compiler->compileNow(files);
+            const bool refinedAfter = untilWorked([&] { return chose(taken.compiler->status()); }) == Waited::done;
+            const int takenFired = pg::failure::fired();
+            pg::failure::unplant();
+            P.eq("thrown.job_taken_again", takenFired == 1 && refinedAfter && taken.compiler->selfTests() == 1 ? 1 : 0, 1);
         }
 
         // ---- MISFIT -----------------------------------------------------------------------------------------------------

@@ -30,7 +30,9 @@
 //   RUN      through a Compiler with an audio thread: a RUN of a program that stops at once fails (ok false, stopped,
 //            its message) and the program before plays on (the status's program, the Engine's); a RUN of one that stops
 //            only when a dial turns: ok, and once it turns, a status of its own says it stopped, and the program
-//            before plays again (restored: its files, its dials, a new id, the Engine's, sounding)
+//            before plays again (restored: its files, its dials, a new id, the Engine's, sounding); one that stops while
+//            compileNow (a host's state load) compiles on another thread: the program compileNow offers plays, the
+//            compiler is free after it, and the next RUN compiles
 //   WORDS    the message at the method's line ("program.fm:L:C: error: process() ran past its budget: a loop that never
 //            ends?"), Shared's init()'s; measure_output's report begins with it and says when; trace's lines too
 //   COST     each example with and without the budget (an instrument's eight voices, two seconds): the same bits, its
@@ -874,6 +876,50 @@ PROBE(dsp, budget)
         }
         else
             P.ge("run.later_sounding_db", probe::dbFromLin(level.load()), -30.0);
+        // One that stops while compileNow compiles, as a host's state load does on its own thread: compileNow's compile
+        // long enough for the compiler's thread to look meanwhile (every 100 ms), and the program before the one that
+        // stops slower still to compile, so that a compile of it begun then would end last.
+        const auto slow = [](const std::string& tag, int functions) {
+            std::string head = "// " + tag + "\n", through = "        for (int i = 0; i < n; ++i)\n        {\n            float y = left[i];\n";
+            for (int k = 0; k < functions; ++k)
+            {
+                const std::string f = "f" + std::to_string(k);
+                head += "float " + f + "(float x) { float y = x; for (int i = 0; i < " + std::to_string(3 + k % 5)
+                      + "; ++i) y = y * 0.5f + sinf(y * " + std::to_string(k + 1) + ".0f) * 0.1f; return y; }\n";
+                through += "            y = " + f + "(y);\n";
+            }
+            return pg::singleFile(head + program("    float seen;\n\n", through + "            seen = y;\n        }\n"));
+        };
+        bool free = true;
+        int loadedPlay = 0, landed = 0, tries = 0;
+        for (; tries < 2 && free; ++tries)
+        {
+            compiler.request(slow("before " + std::to_string(tries), 40));
+            compiler.wait();
+            const auto slowMs = static_cast<int>(compiler.status().ms);
+            compiler.request(fc);
+            compiler.wait();
+            settle();
+            blow.store(1.0f);                            // it stops within a few blocks, while the next line compiles
+            const pg::CompileStatus state = compiler.compileNow(slow("loaded " + std::to_string(tries), 12), false);
+            blow.store(0.0f);
+            // The stop looked at, and a compile it began, which is not always seen as busy, done.
+            std::this_thread::sleep_for(std::chrono::milliseconds(300 + 3 * slowMs));
+            for (const auto until = std::chrono::steady_clock::now() + probe::kWorkWait;
+                 compiler.busy() && std::chrono::steady_clock::now() < until;)
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            free = !compiler.busy();
+            const pg::CompileStatus after = compiler.status();
+            loadedPlay += state.ok && after.ok && after.program == state.program ? 1 : 0;
+            if (!free)
+                break;                                   // (a RUN now would never land, and wait() never return)
+            compiler.request(fa);
+            compiler.wait();
+            landed += compiler.status().ok && compiler.status().sources == fa ? 1 : 0;
+        }
+        P.eq("run.stop_while_loading_frees", free ? 1 : 0, 1);
+        P.eq("run.stop_while_loading_plays", loadedPlay, 2);
+        P.eq("run.stop_while_loading_next_run", landed, 2);
         done.store(true);
         audio.join();
     }

@@ -792,11 +792,9 @@ namespace playground
         };
         AbKept abKept_;
         // A session loaded (setStateInformation, any thread): its compile's request, for poll() to end the A/B with (the
-        // message thread's); `abLoading_` meanwhile lets the program it plays be untrimmed at once (trimOutput), and
-        // `abQueued_` is the newest request the A/B made, which a session loaded takes back when it still waits.
+        // message thread's); `abLoading_` meanwhile lets the program it plays be untrimmed at once (trimOutput).
         std::atomic<uint64_t> abStateLoaded_{ 0 };
         std::atomic<bool> abLoading_{ false };
-        std::atomic<uint64_t> abQueued_{ 0 };
         void abLanded(const CompileStatus& s);                   // poll(): a compile landed
         void abStopped(const CompileStatus& s, int side);        // abLanded: that side's program stopped as it played
         void abMatched();                                        // poll(): the loudness measured, when it is

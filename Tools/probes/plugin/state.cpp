@@ -34,6 +34,9 @@
 //           leaves a value the host moved back to the one the carry was made from (an undo) as it is
 //   BROKEN  a session whose program does not compile (here: a syntax error) leaves the program that played playing,
 //           its errors in the status, and the draft the session's
+//   QUEUED  a RUN still waiting (behind the editor's check) as the host loads a state is of what was open before: taken
+//           back, so the session's program plays once all is done, its files running, its dials its own; one asked after
+//           the load runs
 //   EMPTY   a session saved without a program (an older version's) plays the first example
 //   NAN     a dial saved as NaN loads as 0.5
 //   CIRCUITS a program with a netlist whose configuration is the self-test's (AutoClipper.h), refined (the tests off,
@@ -689,6 +692,47 @@ PROBE(plugin, state)
             P.eq("broken.previous_plays", b.editorPort().running() == pg::singleFile(pg::kExamples[1].source) ? 1 : 0, 1);
             P.eq("broken.draft", b.editorPort().draft().files == pg::singleFile("draft of a broken one") ? 1 : 0, 1);
         }
+    }
+
+    // QUEUED
+    {
+        const pg::Sources session = carryFloats(10, 3000, false), older = carryFloats(30, 50000, true);
+        juce::MemoryBlock saved;
+        {
+            pg::Processor a;
+            a.editorPort().setDraft({ session, 0 });
+            runAndSettle(a, session);
+            a.getParameters()[0]->setValueNotifyingHost(0.75f);
+            a.getStateInformation(saved);
+        }
+        // A check long enough for the RUN to be waiting still as the state loads (when it is not, the RUN has compiled
+        // before the session's program, and the row says nothing): a few tries, all of which must hold.
+        std::string checked = pg::kExamples[1].source;
+        for (int k = 0; k < 400; ++k)
+            checked += "float f" + std::to_string(k) + "(float x) { return x * " + std::to_string(k) + ".5f + sinf(x); }\n";
+        constexpr int kTries = 4;
+        int plays = 0, dials = 0;
+        bool later = false;
+        for (int k = 0; k < kTries; ++k)
+        {
+            pg::Processor p;
+            p.editorPort().check(pg::singleFile(checked));
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));       // the compiler's thread takes the check
+            p.editorPort().run(older);
+            p.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+            p.settle();
+            const pg::CompileStatus s = p.editorPort().status();
+            plays += s.ok && s.sources == session && p.editorPort().running() == session ? 1 : 0;
+            dials += p.getParameters()[0]->getValue() == 0.75f ? 1 : 0;
+            if (k == kTries - 1)
+            {
+                runAndSettle(p, older);
+                later = p.editorPort().status().ok && p.editorPort().running() == older;
+            }
+        }
+        P.eq("queued.session_plays", plays, kTries);
+        P.eq("queued.session_dials", dials, kTries);
+        P.eq("queued.later_run_runs", later ? 1 : 0, 1);
     }
 
     // OLD
