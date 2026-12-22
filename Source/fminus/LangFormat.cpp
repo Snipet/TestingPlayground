@@ -5,10 +5,11 @@
 // an attribute's [[ ]]), the if/for/while/switch/else heads whose single statement is still to come (a level deeper; an
 // else takes the indent of the if it closes, as C binds it: the nearest), and whether a statement goes on over the
 // line's end (a continuation line: a level deeper, or under its open parenthesis). Each line is cut where a `{` that
-// opens a block ends it after code, and after a `}` that more code follows (`} else {`); then indented and spaced. Lines
-// inside a block comment are kept as they are; a directive starts its line. The result is checked against the text: the
-// same tokens, in order, with the same spelling (comments and directives the same text), or the text is returned as it
-// was.
+// opens a block ends it after code (each of several, `if (x) { {`), and after a `}` that more code follows (`} else {`);
+// then indented and spaced. A long list's line is broken after its commas, and each piece of it is then a line as any
+// other, formatted from the state the one before it left. Lines inside a block comment are kept as they are; a directive
+// starts its line. The result is checked against the text: the same tokens, in order, with the same spelling (comments
+// and directives the same text), or the text is returned as it was.
 //
 // The rules of the newer constructs, all of them as the house style already treats blocks and lists:
 //   switch       its head as an if's (the block under it, Allman); in its block the case and default labels a level
@@ -105,15 +106,39 @@ namespace playground::lang
             bool isSwitch = false;
         };
 
-        // A piece of a line where it may be broken: after a comma of an initialiser's list, `at` the line's length then,
-        // and the indent the rest takes (the list's contents').
+        // A place where a line may be broken: after a comma of an initialiser's list, `at` the line's length then,
+        // the indent the rest takes (the list's contents') and the token the rest starts with (its index on the line).
         struct Break
         {
             std::size_t at = 0;
             int indent = 0;
+            std::size_t token = 0;
         };
 
-        class Formatter
+        // What the lines so far leave to the next one.
+        struct State
+        {
+            std::vector<Frame> frames_;
+            std::vector<Head> heads_, popped_;
+            std::optional<Head> inlineIf_;
+            bool stmtOpen_ = false;
+            int stmtIndent_ = 0;
+            std::size_t stmtDepth_ = 0;
+            Token prev_{}, prevPrev_{};
+            bool hasPrev_ = false, hasPrevPrev_ = false, prevOperand_ = false, prevUnary_ = false, prevPointer_ = false,
+                 prevAttrOpen_ = false, prevCastClose_ = false, prevSwitchParen_ = false, prevLabelColon_ = false;
+            enum class EnumHead : uint8_t
+            {
+                none, keyword, tag, colon, type
+            } enumHead_ = EnumHead::none;
+            // A switch's label being read (from its case or default to its `:`), and the indent of the line it was on.
+            bool labelOpen_ = false;
+            int labelQuestions_ = 0;
+            std::size_t labelDepth_ = 0;
+            int labelLineIndent_ = 0, labelIndent_ = 0;
+        };
+
+        class Formatter : private State
         {
         public:
             Formatter(const std::vector<std::string>& types, const std::vector<std::string>& constants)
@@ -124,11 +149,6 @@ namespace playground::lang
             // A line of a group a conditional skips: as it is (its trailing blanks aside), nothing of it counted.
             void verbatim(std::string_view text)
             {
-                if (blank(text))
-                {
-                    blankPending_ = !out_.empty();
-                    return;
-                }
                 flushBlank();
                 out_.push_back(rtrim(text));
             }
@@ -147,7 +167,7 @@ namespace playground::lang
                     if (!code.empty())
                     {
                         std::string scratch;
-                        segment(code, text, &scratch);
+                        segment(code, text, false, scratch);
                     }
                     return;
                 }
@@ -162,12 +182,7 @@ namespace playground::lang
                     out_.push_back(std::string(toks.front().text));
                     return;
                 }
-                for (const std::vector<Token>& seg : split(toks))
-                {
-                    std::string l;
-                    segment(seg, text, &l);
-                    out_.push_back(std::move(l));
-                }
+                put(toks, text);
             }
 
             std::string finish() const
@@ -230,16 +245,21 @@ namespace playground::lang
             }
 
             // The line's tokens cut into the lines they become: before a `{` that opens a block and ends the line after
-            // code, and after a `}` that begins it with more code after it (not `};` or `},`).
+            // code (each `{` of a run of them that ends it), and after a `}` that begins it with more code after it (not
+            // `};` or `},`).
             std::vector<std::vector<Token>> split(const std::vector<Token>& toks) const
             {
                 std::vector<std::vector<Token>> out;
                 std::vector<Token> cur;
                 std::vector<Token> codeSoFar;            // the current piece's code
-                int lastCode = -1;
-                for (int i = 0; i < static_cast<int>(toks.size()); ++i)
+                int lastBraces = static_cast<int>(toks.size());   // where the run of `{` that ends the line's code starts
+                for (int i = lastBraces - 1; i >= 0; --i)
                     if (isCode(toks[static_cast<std::size_t>(i)]))
-                        lastCode = i;
+                    {
+                        if (toks[static_cast<std::size_t>(i)].text != "{")
+                            break;
+                        lastBraces = i;
+                    }
                 int balance = 0;                         // the line's own braces open before this token
                 int outerCloses = 0;                     // its closers of braces opened before the line
                 for (int i = 0; i < static_cast<int>(toks.size()); ++i)
@@ -276,7 +296,7 @@ namespace playground::lang
                             else
                                 ++outerCloses;
                         }
-                        if (t.text == "{" && i == lastCode && !codeSoFar.empty() && !initBrace(codeSoFar))
+                        if (t.text == "{" && i >= lastBraces && !codeSoFar.empty() && !initBrace(codeSoFar))
                         {
                             out.push_back(std::move(cur));
                             cur.clear();
@@ -380,8 +400,54 @@ namespace playground::lang
             }
 
             // ---- one line ------------------------------------------------------------------------------------------
-            void segment(const std::vector<Token>& seg, std::string_view original, std::string* out)
+            // A line's tokens onto out_, as the lines they become: cut at its braces (split()), and a list's longer than
+            // kWidth after its commas (cuts_). Each of those is then a line as any other, cut and written from the state
+            // the one before it left, as when the text is read again: formatting it again changes nothing.
+            void put(const std::vector<Token>& toks, std::string_view original)
             {
+                struct Piece
+                {
+                    std::vector<Token> toks;
+                    bool broken = false;                 // of a list's line, and not its first
+                };
+                std::vector<Piece> todo{ { toks, false } };   // the next one last
+                while (!todo.empty())
+                {
+                    const Piece p = std::move(todo.back());
+                    todo.pop_back();
+                    if (std::vector<std::vector<Token>> lines = split(p.toks); lines.size() > 1)
+                    {
+                        for (auto l = lines.rbegin(); l != lines.rend(); ++l)
+                            todo.push_back({ std::move(*l), p.broken });
+                        continue;
+                    }
+                    const State before = *this;
+                    std::string l;
+                    segment(p.toks, original, p.broken, l);
+                    if (cuts_.empty())
+                    {
+                        out_.push_back(std::move(l));
+                        continue;
+                    }
+                    static_cast<State&>(*this) = before;
+                    auto to = p.toks.end();
+                    for (auto c = cuts_.rbegin(); c != cuts_.rend(); ++c)
+                    {
+                        const auto from = p.toks.begin() + static_cast<std::ptrdiff_t>(*c);
+                        todo.push_back({ { from, to }, true });
+                        to = from;
+                    }
+                    todo.push_back({ { p.toks.begin(), to }, p.broken });
+                }
+            }
+
+            // One line written to l (`broken`: a list's line was broken before it); or, when it is to be broken itself,
+            // cuts_ says where and l is to be left.
+            void segment(const std::vector<Token>& seg, std::string_view original, bool broken, std::string& l)
+            {
+                cuts_.clear();
+                breaks_.clear();
+                lineCode_.clear();
                 int firstCode = -1, lastCode = -1;
                 for (int i = 0; i < static_cast<int>(seg.size()); ++i)
                     if (isCode(seg[static_cast<std::size_t>(i)]))
@@ -426,13 +492,10 @@ namespace playground::lang
                     }
                 }
                 indent = std::max(0, indent);
-                std::string& l = *out;
                 l.assign(static_cast<std::size_t>(indent), ' ');
                 const int origIndent = leadingBlanks(original);
                 bool onLine = false;                     // a token is on the line already
                 int lastEnd = -1;                        // the original column after the token before
-                bool wrapped = false;
-                breaks_.clear();
                 for (int i = 0; i < static_cast<int>(seg.size()); ++i)
                 {
                     const Token& t = seg[static_cast<std::size_t>(i)];
@@ -440,19 +503,13 @@ namespace playground::lang
                     {
                         if (i > lastCode && lastCode >= 0)
                         {
-                            if (!wrapped)
-                            {
-                                wrap(l);
-                                wrapped = true;
-                            }
                             // A comment after the code: at its column, moved with the line's indent, where it fits. On
                             // a long list's line that was broken, the column was the unbroken line's: the comment
                             // follows the code of the last line, with its gap.
-                            const std::size_t nl = l.rfind('\n');
                             const int want = t.col + (indent - origIndent);
-                            const int end = static_cast<int>(nl == std::string::npos ? l.size() : l.size() - nl - 1);
+                            const int end = static_cast<int>(l.size());
                             const int gap = lastEnd >= 0 ? std::max(1, t.col - lastEnd) : 1;
-                            const int col = nl == std::string::npos && want >= end + 1 ? want : end + gap;
+                            const int col = !broken && want >= end + 1 ? want : end + gap;
                             l.append(static_cast<std::size_t>(col - end), ' ');
                         }
                         else if (onLine)
@@ -471,19 +528,21 @@ namespace playground::lang
                              indent, onLine, l);
                     onLine = true;
                     lastEnd = seg[static_cast<std::size_t>(i)].col + seg[static_cast<std::size_t>(i)].len;
+                    if (i == lastCode)
+                    {
+                        cut(l);
+                        if (!cuts_.empty())
+                            return;
+                    }
                 }
-                if (!wrapped)
-                    wrap(l);
             }
 
-            // A line of an initialiser's list longer than kWidth, broken after its list's commas (breaks_): each line as
-            // long as fits, the rest at the list's contents' indent; a piece that cannot fit (an element longer than
-            // the line) on a line of its own. A comma that ends the line is no break.
-            void wrap(std::string& l) const
+            // Where a line of an initialiser's list longer than kWidth (its code, `l`) is broken after its list's commas
+            // (breaks_), into cuts_: each line as long as fits, the rest at the list's contents' indent; a piece that
+            // cannot fit (an element longer than the line) on a line of its own. A comma that ends the line is no break.
+            // All of a line's cuts in one pass, so that a table on one line takes time linear in its length.
+            void cut(const std::string& l)
             {
-                if (static_cast<int>(l.size()) <= kWidth || breaks_.empty())
-                    return;
-                std::string out;
                 std::size_t from = 0, next = 0;
                 int lead = 0;                            // the piece's indent (the first's is in l)
                 while (lead + static_cast<int>(l.size() - from) > kWidth)
@@ -505,20 +564,13 @@ namespace playground::lang
                     if (pick == breaks_.size())
                         break;
                     const Break& b = breaks_[pick];
-                    out.append(static_cast<std::size_t>(lead), ' ');
-                    out.append(l, from, b.at - from);
-                    out += '\n';
+                    cuts_.push_back(b.token);
                     from = b.at;
                     while (from < l.size() && l[from] == ' ')
                         ++from;
                     lead = b.indent;
                     next = pick + 1;
                 }
-                if (out.empty())
-                    return;
-                out.append(static_cast<std::size_t>(lead), ' ');
-                out.append(l, from, std::string::npos);
-                l = std::move(out);
             }
 
             static bool isAttrPair(const Token& a, const Token& b)
@@ -690,11 +742,7 @@ namespace playground::lang
                         else if (x == "{")
                         {
                             Frame fr;
-                            std::vector<Token> lineBefore;
-                            for (int k = 0; k < i; ++k)
-                                if (isCode(seg[static_cast<std::size_t>(k)]))
-                                    lineBefore.push_back(seg[static_cast<std::size_t>(k)]);
-                            fr.kind = initBrace(lineBefore) || enumBrace() ? 'i' : '{';
+                            fr.kind = initBrace(lineCode_) || enumBrace() ? 'i' : '{';
                             fr.indent = indent;
                             fr.openIndent = indent;
                             if (fr.kind == '{')
@@ -737,7 +785,7 @@ namespace playground::lang
                             }
                         }
                         else if (x == "," && !frames_.empty() && frames_.back().kind == 'i')
-                            breaks_.push_back({ l.size(), frames_.back().indent + 4 });
+                            breaks_.push_back({ l.size(), frames_.back().indent + 4, static_cast<std::size_t>(i) + 1 });
                     }
                     else if (labelColon)
                     {
@@ -753,6 +801,8 @@ namespace playground::lang
                     }
                 }
                 // What the next token sees.
+                for (int k = i; k <= used; ++k)
+                    lineCode_.push_back(seg[static_cast<std::size_t>(k)]);
                 prevPrev_ = prev_;
                 hasPrevPrev_ = hasPrev_;
                 prev_ = seg[static_cast<std::size_t>(used)];
@@ -817,32 +867,26 @@ namespace playground::lang
             const std::vector<std::string>& constants_;   // sorted
             std::vector<std::string> out_;
             bool blankPending_ = false;
-            std::vector<Frame> frames_;
-            std::vector<Head> heads_, popped_;
-            std::optional<Head> inlineIf_;
-            bool stmtOpen_ = false;
-            int stmtIndent_ = 0;
-            std::size_t stmtDepth_ = 0;
-            Token prev_{}, prevPrev_{};
-            bool hasPrev_ = false, hasPrevPrev_ = false, prevOperand_ = false, prevUnary_ = false, prevPointer_ = false,
-                 prevAttrOpen_ = false, prevCastClose_ = false, prevSwitchParen_ = false, prevLabelColon_ = false;
-            enum class EnumHead : uint8_t
-            {
-                none, keyword, tag, colon, type
-            } enumHead_ = EnumHead::none;
-            // A switch's label being read (from its case or default to its `:`), and the indent of the line it was on.
-            bool labelOpen_ = false;
-            int labelQuestions_ = 0;
-            std::size_t labelDepth_ = 0;
-            int labelLineIndent_ = 0, labelIndent_ = 0;
+            std::vector<Token> lineCode_;            // the line's code tokens so far
             std::vector<Break> breaks_;              // the line's: where a long list's line may be broken
+            std::vector<std::size_t> cuts_;          // the line's: the tokens it is broken before (none: it fits)
         };
 
-        // A text's tokens as format() compares them: kind and spelling, comments without trailing blanks.
+        // A text's tokens as format() keeps them: every one but a block comment's lines of blanks, which it writes empty
+        // (no token).
+        std::vector<Token> tokensOf(std::string_view text)
+        {
+            std::vector<Token> out = lex(text);
+            out.erase(std::remove_if(out.begin(), out.end(), [](const Token& t) { return t.kind == Tok::comment && blank(t.text); }),
+                      out.end());
+            return out;
+        }
+
+        // The same as format() compares them: kind and spelling, comments without trailing blanks.
         std::vector<std::pair<Tok, std::string>> signatureOf(std::string_view text)
         {
             std::vector<std::pair<Tok, std::string>> out;
-            for (const Token& t : lex(text))
+            for (const Token& t : tokensOf(text))
                 out.push_back({ t.kind, t.kind == Tok::comment ? rtrim(t.text) : std::string(t.text) });
             return out;
         }
@@ -892,7 +936,9 @@ namespace playground::lang
         std::sort(constants.begin(), constants.end());
         Formatter f(types, constants);
         for (std::size_t i = 0; i < lines.size(); ++i)
-            if (aside(i))
+            if (i + 1 == lines.size() && blank(lines[i]))
+                break;                                   // what follows the text's last line break is no line
+            else if (aside(i))
                 f.verbatim(lines[i]);
             else
                 f.line(lines[i], inComment[i], toks[i]);
@@ -911,7 +957,7 @@ namespace playground::lang
     Pos mapFormatted(std::string_view before, std::string_view after, Pos p)
     {
         // The token the place is in or after, by its index (format() keeps the tokens), and the offset into it.
-        const std::vector<Token> a = lex(before), b = lex(after);
+        const std::vector<Token> a = tokensOf(before), b = tokensOf(after);
         if (a.size() != b.size())
             return p;
         int k = -1;

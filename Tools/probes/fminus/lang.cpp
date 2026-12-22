@@ -24,7 +24,9 @@
 //             quotes the files (the program's, host.fm, the library's); a local in its scope (and not after it), the
 //             loop's variable in the loop; a builtin with its signature (tanhf, and tanf, FMinus's builtin since
 //             c75caab); a keyword; a library module the program does
-//             not read, which adds its #include (lfo.fm); nothing in a comment; a #pragma panel display's source: in
+//             not read, which adds its #include (lfo.fm); nothing in a comment, nor in a string literal (closed or
+//             not, past an escaped quote or a comma in it), and the attributes again after it; a #pragma panel display's
+//             source: in
 //             and out, the main module's float, int and bool fields and Shared's through its pointer (shared->level),
 //             after `shared->` Shared's own names, no array and no param; after `#pragma ` the synth's mono (the effect's
 //             none), and after `#pragma mono ` its Voice's bool and int params
@@ -46,7 +48,11 @@
 //             statement), a `*` after a constant spaced as a product (TWO_PI * phase, a constant of the program's
 //             Gain * x) where a capitalised type's is a pointer's (Svf* p), a table on one long line broken after its
 //             commas within kWidth columns and stable (with a comment after it, the comment after the last line's
-//             code); text with a character FMinus does not read is left as it is, with why
+//             code), and so is a line of one broken with a bracket still open at its end (a call's, a nested list's, a
+//             parenthesis that ends it) or with the block around it closed there, and one whose code ends in several
+//             braces (`if (x) { {`: each on a line of its own); a block comment with a line of blanks formats (that line
+//             empty), the caret after it mapped to its token; text with a character FMinus does not read is left as it
+//             is, with why
 //   RENDER    each example of this product (with the library files it includes), formatted, renders what it rendered
 //             before, bit for bit (measure::Session:
 //             an effect over noise, an instrument's chord); RANDOM programs with every file formatted (the program and
@@ -95,8 +101,10 @@
 //             nothing; hover on DEBUG (the plugin's), LEVEL (its #define, its file and line, the comment above it), a
 //             name no macro is, `defined` and `#ifdef`; go to definition of LEVEL (defs.fm, its #define); completion
 //             after `#` (the directives) and `#ifdef ` (DEBUG, LEVEL); the formatter keeps a skipped group as it is
-//             (prose, the other branch's brace) and formats the rest, stable; Patch::check of the program clean, and of
-//             one whose skipped group holds an error clean too, while the same error in a group read is FMinus's
+//             (prose, the other branch's brace, its blank lines, one no #endif closes) and formats the rest, stable; a
+//             comment's opener in a string literal opens none (the directives after it, a skipped group's prose);
+//             Patch::check of the program clean, and of one whose skipped group holds an error clean too, while the same
+//             error in a group read is FMinus's
 //   DOUBLES   FMinus 3ed1ba6's double, 2-D arrays and field attributes, over a program of each kind that has them
 //             (Patch::check clean): `double` a type word, a string literal one token with its escapes resolved (and
 //             one cut short at the line's end); the index: a double field, a field's attributes in order (two in one
@@ -126,6 +134,19 @@
 //             never splits a UTF-8 character (lang::headOf; a field's attribute of "µ" cut inside one)
 //   MEMBER    a usage header's lines for a member (lang::memberDoc: its usage, then what it says, joined); an empty
 //             member none, at once
+//   GRID      an element of a 2-D array (Patch::compile clean): `bank[1][2].` completes, hovers and goes to its module's
+//             members, a vector's lanes as a 1-D one's, a row bank[1] its module's as a pointer; a circuit program's
+//             call of bank[0][1].set() leaves the netlist's pots their dials (lang::circuitDials)
+//   TABS      a tab no #include reaches, before the included one of the same module: hover, definition and completion
+//             take the included one's members and constants (the other's own in its own text); an instrument's Shared
+//             hooks and Voice's legato (lang::sharedHooks, legatoHook) are the program's, declared as the plugin calls
+//             them or otherwise, and Patch's compile calls them so (sharedTicks); a stop's message names the program's
+//             method (Patch::stopMessage)
+//   LOOPS     a loop's variable is seen to its body's end and no further, whatever the body is: a loop, an if with its
+//             elses, a switch, each with braces or without; after it the field of its name again
+//   COST      a file's text walked in time linear in its length (the thread's CPU time): a table of braced rows on one
+//             line formatted against the same rows a line each; a file of methods indexed against an eighth of it eight
+//             times over, and so a text of openers and closers that never pair
 #include "Probe.h"
 
 #include "dsp/Measure.h"
@@ -867,6 +888,21 @@ PROBE(fminus, lang)
         c = s.complete(0, posOf(program, "A probe", 3));
         P.eq("complete.not_in_comments", c.items.empty() ? 1 : 0, 1);
 
+        // In a string literal: nothing (dbToGain and Filter would match), closed or not; after it, the attributes.
+        const auto inString = [&](const std::string& attribute, std::string_view upTo) {
+            const std::string text = "module Filter\n{\n    float q;\n};\nfloat dbToGain(float x)\n{\n    return x;\n}\nmodule Effect\n{\n"
+                                     "    float a " + attribute + "\n};\n";
+            s.setFiles({ { "program.fm", text } });
+            return s.complete(0, posOf(text, upTo, static_cast<int>(upTo.size())));
+        };
+        const char* const kEscaped = "[[ui::label(\"a \\\"Fil, Fil\")]];";
+        P.eq("complete.not_in_strings", inString("[[ui::unit(\"dB\")]];", "(\"dB").items.empty()
+                                            && inString("[[ui::label(\"Low Filter\")]];", "Low F").items.empty()
+                                            && inString(kEscaped, "a \\\"Fil").items.empty()
+                                            && inString(kEscaped, "Fil, Fil").items.empty() ? 1 : 0, 1);
+        P.eq("complete.not_in_open_string", inString("[[ui::label(\"Fil", "(\"Fil").items.empty() ? 1 : 0, 1);
+        P.eq("complete.after_string", item(inString("[[ui::unit(\"dB\"), ui::]];", ", ui::"), "ui::label") != nullptr ? 1 : 0, 1);
+
         // A #pragma panel display's source, Shared's fields through the main module's pointer among them.
         const std::string panel = "#pragma panel number \n#pragma panel number sh\n#pragma panel meter shared->l\n"
                                   "module Shared\n{\n    float level;\n    int keys;\n    float table[4];\n};\n\n"
@@ -1171,6 +1207,36 @@ PROBE(fminus, lang)
         std::printf("the table with a comment: the longest line %d\n", widest);
         P.eq("format.table_comment", tc.ok && widest <= lg::kWidth && tc.text.find(" };  // one cycle\n") != std::string::npos
                                          && !lg::format(tc.text, {}).changed ? 1 : 0, 1);
+
+        // A long list's line broken with a bracket open at its end: the next line stands by where the bracket ended up.
+        const auto stable = [](const char* what, const std::string& text, const std::string& holds) {
+            const lg::Formatted f = lg::format(text, {});
+            const bool good = f.ok && f.text.find(holds) != std::string::npos && !lg::format(f.text, {}).changed;
+            if (!good)
+                std::printf("format %s (%s):\n%s", what, f.why.c_str(), f.text.c_str());
+            return good ? 1 : 0;
+        };
+        std::string eight;
+        for (int k = 1; k <= 8; ++k)
+            eight += "0." + std::string(8, static_cast<char>('0' + k)) + "f, ";
+        P.eq("format.broken_call_open", stable("a call open", "const float t[10] = { " + eight + "fmaxf(kGain,\n0.5f), 1 };\n",
+                                               "\n    0.88888888f, fmaxf(kGain,\n                       0.5f), 1 };\n"), 1);
+        P.eq("format.broken_list_open", stable("a list open", "const float t[2][12] = { { " + eight + "0.9f, 1.0f }, { 0.1f, 0.2f,\n"
+                                                              "0.3f, 0.4f }, { 1, 2 } };\n", "{ 0.1f, 0.2f,\n        0.3f, 0.4f }"), 1);
+        P.eq("format.broken_paren_last", stable("a parenthesis last", "const float t[10] = { " + eight + "fmaxf(\nkGain, 0.5f\n), 1 };\n",
+                                                "fmaxf(\n        kGain, 0.5f\n    ), 1 };\n"), 1);
+        P.eq("format.broken_block_closed", stable("a block closed after it", "void f()\n{\nif (x) { const float t[10] = { " + eight + "1, 2 }; }\n}\n",
+                                                  " 0.88888888f, 1, 2 };\n    }\n}\n"), 1);
+        // Several braces that end a line: each on a line of its own, at once.
+        P.eq("format.braces_run", stable("a run of braces", "void f()\n{\nif (x) { {\ny();\n} }\nparallel { { {\nz();\n} } }\n}\n",
+                                         "    if (x)\n    {\n        {\n            y();\n        }\n    }\n    parallel\n    {\n"
+                                         "        {\n            {\n                z();\n"), 1);
+        // A block comment's line of blanks: written empty, and no reason to refuse the file.
+        const std::string blanks = "float f(float x)\n{\n/* one\n    \n\t\n  two */\nreturn x*2;\n}\n";
+        P.eq("format.comment_blanks", stable("a comment's blanks", blanks, "/* one\n\n\n  two */\n    return x * 2;\n"), 1);
+        P.eq("format.comment_blanks_caret", lg::mapFormatted(blanks, lg::format(blanks, {}).text, posOf(blanks, "x*2", 1))
+                                                    == posOf(lg::format(blanks, {}).text, "x * 2", 2) ? 1 : 0, 1);
+        P.eq("format.comment_unclosed", stable("a comment unclosed", "/* one\n  two\n", "/* one\n  two\n"), 1);
     }
 
     // ---- RENDER -----------------------------------------------------------------------------------------------------
@@ -1794,7 +1860,14 @@ PROBE(fminus, lang)
                 agree(f.source);
         agree(prog);
         agree("x /* a\n#if 0 */ y\n#endif\n  # define A 1\n");
+        const std::string quoted = "float a [[ui::label(\"in/*out\")]]; // \"\nfloat b [[ui::label(\"\\\"/*\", \"//\")]]; /* \"\n#if 1 */\n"
+                                   "#if 0\nit's prose, isn't it\n#endif\nfloat c [[ui::label(\"/*\n#include \"osc.fm\"\n";
+        agree(quoted);
         P.eq("cond.directive_lines_as_lexed", lexed > 10 && disagree == 0 ? 1 : 0, 1);
+        {
+            const std::vector<lg::FileConditionals> q = lg::conditionals({ { "program.fm", quoted }, { "osc.fm", "" } }, {});
+            P.eq("cond.comment_in_a_string", q[0].directives.size() == 2 && q[0].skipped[4] == 1 && q[0].skipped[6] == 0 && q[1].read ? 1 : 0, 1);
+        }
 
         // The index: a skipped group's symbols are none.
         lg::Service n;
@@ -1902,6 +1975,14 @@ PROBE(fminus, lang)
                                                                  "#endif\n    return x;\n}\n#if 0\nprose , with   spaces: it's kept\n#endif\n"
                                                   ? 1 : 0, 1);
             P.eq("cond.format_stable", fm.ok && !lg::format(fm.text).changed ? 1 : 0, 1);
+            // Its runs of blank lines kept (a comment's of its too, blanks on a line taken off), and those of a group no
+            // #endif closes, each Format the same.
+            const std::string gaps = "#if 0\na\n\n\n\nb /* c\n  \n\n d */\n\n\n#endif\n";
+            const std::string open = "#if 0\na\n\n\nb\n\n\n";
+            const lg::Formatted g = lg::format(gaps), u = lg::format(open);
+            std::printf("cond: a skipped group's blank lines (%s)\n%s", g.ok ? "ok" : g.why.c_str(), g.text.c_str());
+            P.eq("cond.format_keeps_blank_lines", g.ok && g.text == replaced(gaps, "  \n", "\n") && !lg::format(g.text).changed ? 1 : 0, 1);
+            P.eq("cond.format_unclosed_group", u.ok && u.text == open ? 1 : 0, 1);
         }
 
         // Patch::check: the program clean; an error in a skipped group is none, in a group read FMinus's.
@@ -2341,6 +2422,211 @@ PROBE(fminus, lang)
         P.eq("member.found", lg::memberDoc(doc, "tick") == "y = filter.tick(x);\none sample through the filter" ? 1 : 0, 1);
         P.eq("member.other", lg::memberDoc(doc, "lp") == "filter.lp\nthe low pass" ? 1 : 0, 1);
         P.eq("member.empty", lg::memberDoc(doc, "").empty() && lg::memberDoc("", "").empty() ? 1 : 0, 1);
+    }
+
+    constexpr bool kInstrument = pg::product::kIsInstrument;
+    // This product's program around the lines of its process: its fields, and what it #includes.
+    const auto programOf = [](const std::string& includes, const std::string& fields, const std::string& process) {
+        return includes + (kInstrument ? "module Voice\n{\n" : "module Effect\n{\n") + fields
+             + (kInstrument ? "    void start(float note, float velocity)\n    {\n    }\n"
+                              "    bool process(float* restrict left, float* restrict right, int n)\n    {\n"
+                            : "    void process(float* restrict left, float* restrict right, int n)\n    {\n")
+             + process + (kInstrument ? "        return false;\n" : "") + "    }\n};\n";
+    };
+
+    // ---- GRID ----------------------------------------------------------------------------------------------------------
+    {
+        const std::string text = programOf("#include \"screamer.cir\"\n#include \"svf.fm\"\n",
+                                           "    Screamer amp;\n    Svf bank[2][4];\n    float4 grid[2][3];\n",
+                                           "        bank[0][1].set(1000, 0.5f, 48000);\n"
+                                           "        left[0] += bank[1][2].lp + grid[1][2].y;\n");
+        const pg::Sources files{ { "program.fm", text }, { "screamer.cir", libraryText("screamer.cir") }, { "svf.fm", libraryText("svf.fm") } };
+        lg::Service g;
+        lg::Options o;
+        o.instrument = kInstrument;
+        g.setOptions(o);
+        g.setFiles(files);
+        const std::optional<lg::Hover> lp = g.hover(0, posOf(text, "].lp", 2)), lane = g.hover(0, posOf(text, "].y", 2));
+        std::printf("grid: hover %s, %s (%s)\n", lp ? lp->code.c_str() : "-", lane ? lane->code.c_str() : "-", lane ? lane->doc.c_str() : "-");
+        P.eq("grid.hover", lp && lp->code.rfind("float ", 0) == 0 && lp->doc.find("a field of Svf") != std::string::npos ? 1 : 0, 1);
+        P.eq("grid.hover_lane", lane && lane->code == "float y" && lane->doc == "lanes of a float4" ? 1 : 0, 1);
+        const std::optional<lg::Location> def = g.definition(0, posOf(text, "].lp", 2));
+        P.eq("grid.definition", def && def->fileName == "svf.fm" ? 1 : 0, 1);
+        const lg::CompletionList members = g.complete(0, posOf(text, "].lp", 2)), lanes = g.complete(0, posOf(text, "].y", 2));
+        std::printf("grid: complete %s; %s\n", labels(members).c_str(), labels(lanes).c_str());
+        P.eq("grid.complete", members.member && item(members, "lp") != nullptr && item(members, "tick") != nullptr ? 1 : 0, 1);
+        P.eq("grid.complete_lanes", item(lanes, "x") != nullptr && item(lanes, "s3") != nullptr ? 1 : 0, 1);
+        const std::string row = replaced(text, "bank[1][2].lp", "bank[1]->lp");
+        g.setFiles({ { "program.fm", row }, files[1], files[2] });
+        P.eq("grid.row", g.hover(0, posOf(row, "]->lp", 3)) ? 1 : 0, 1);
+        g.setFiles(files);
+        const lg::CircuitDials d = lg::circuitDials(g, kInstrument);
+        const pg::Patch::Result r = pg::Patch::compile(files, 48000.0f);
+        int dials = 0;
+        if (r.patch != nullptr)
+            for (const pg::Control& c : r.patch->controls())
+                dials += c.used ? 1 : 0;
+        std::printf("grid: %zu bindings, own %d (%s); the program's dials %d %s\n", d.bindings.size(),
+                    !d.bindings.empty() && d.bindings[0].own ? 1 : 0, d.bindings.empty() ? "" : d.bindings[0].why.c_str(), dials,
+                    r.errors.c_str());
+        P.eq("grid.set_leaves_the_circuits_dials", d.bindings.size() == 1 && !d.bindings[0].own && d.bindings[0].names.size() == 3 ? 1 : 0, 1);
+        P.eq("grid.compiled_dials", dials, 3);
+    }
+
+    // ---- TABS ----------------------------------------------------------------------------------------------------------
+    {
+        const std::string old = "module Tone\n{\n    enum { SIZE = 1 };\n    int lp;                   // the old\n    int gone;\n"
+                                "    int first()\n    {\n        return lp + SIZE;\n    }\n};\n";
+        const std::string now = "module Tone\n{\n    enum { SIZE = 2 };\n    float lp;                 // the new\n"
+                                "    float second()\n    {\n        return lp + SIZE;\n    }\n};\n";
+        const std::string text = programOf("#include \"now.fm\"\n", "    Tone tone;\n", "        left[0] = tone.lp;\n");
+        lg::Service t;
+        t.setFiles({ { "program.fm", text }, { "old.fm", old }, { "now.fm", now } });
+        const std::optional<lg::Hover> h = t.hover(0, posOf(text, "tone.lp", 5));
+        const std::optional<lg::Location> d = t.definition(0, posOf(text, "tone.lp", 5));
+        const lg::CompletionList c = t.complete(0, posOf(text, "tone.lp", 5));
+        std::printf("tabs: hover %s (%s); definition %s; completed %s\n", h ? h->code.c_str() : "-", h ? h->doc.c_str() : "-",
+                    d ? d->fileName.c_str() : "-", labels(c).c_str());
+        P.eq("tabs.hover", h && h->code == "float lp" && h->doc.find("the new") != std::string::npos ? 1 : 0, 1);
+        P.eq("tabs.definition", d && d->fileName == "now.fm" ? 1 : 0, 1);
+        P.eq("tabs.complete", item(c, "second") != nullptr && item(c, "lp") != nullptr && item(c, "lp")->detail == "float"
+                                  && item(c, "gone") == nullptr ? 1 : 0, 1);
+        // Each file's own text means its own module: its members, and its constant.
+        const std::optional<lg::Hover> own = t.hover(1, posOf(old, "lp + SIZE", 0)), size = t.hover(1, posOf(old, "lp + SIZE", 5));
+        const std::optional<lg::Hover> read = t.hover(2, posOf(now, "lp + SIZE", 5));
+        P.eq("tabs.own_text", own && own->code == "int lp" && size && size->code == "SIZE = 1" && read && read->code == "SIZE = 2" ? 1 : 0, 1);
+
+        // The methods the Engine calls: the program's, never the other tab's.
+        const std::string plain = programOf("#include \"shared.fm\"\n", "    Shared* shared;\n", "");
+        const std::string called = "module Shared\n{\n    int k;\n    void tick(int n)\n    {\n        k += n;\n    }\n};\n";
+        const std::string mine = "module Shared\n{\n    float t;\n    void tick(float dt)\n    {\n        t += dt;\n    }\n};\n";
+        const auto shared = [&](const std::string& other, const std::string& included) {
+            return pg::Sources{ { "program.fm", plain }, { "old.fm", other }, { "shared.fm", included } };
+        };
+        lg::Service a, b;
+        a.setFiles(shared(called, mine));
+        b.setFiles(shared(mine, called));
+        const lg::SharedHook ha = lg::sharedHooks(a)[0], hb = lg::sharedHooks(b)[0];
+        std::printf("tabs: tick(float) included: declared %d otherwise %d file %d; tick(int): declared %d otherwise %d file %d\n",
+                    ha.declared ? 1 : 0, ha.otherwise ? 1 : 0, ha.file, hb.declared ? 1 : 0, hb.otherwise ? 1 : 0, hb.file);
+        P.eq("tabs.hook_own_not_called", !ha.declared && ha.otherwise && ha.file == 2 ? 1 : 0, 1);
+        P.eq("tabs.hook_called", hb.declared && !hb.otherwise && hb.file == 2 ? 1 : 0, 1);
+        if constexpr (kInstrument)
+        {
+            const pg::Patch::Result ra = pg::Patch::compile(shared(called, mine), 48000.0f);
+            const pg::Patch::Result rb = pg::Patch::compile(shared(mine, called), 48000.0f);
+            std::printf("tabs: notes %s|%s%s%s\n", ra.notes.c_str(), rb.notes.c_str(), ra.errors.c_str(), rb.errors.c_str());
+            P.eq("tabs.patch_own_not_called", ra.patch != nullptr && !ra.patch->sharedTicks()
+                                                  && ra.notes.find("shared.fm:4:10: note: Shared::tick") != std::string::npos ? 1 : 0, 1);
+            P.eq("tabs.patch_called", rb.patch != nullptr && rb.patch->sharedTicks() && rb.notes.empty() ? 1 : 0, 1);
+        }
+        // Voice's legato: the tab's is no legato of a program that has none.
+        lg::Service v;
+        const std::string voice = "module Voice\n{\n    void legato(float note, float velocity)\n    {\n    }\n};\n";
+        v.setFiles({ { "program.fm", plain }, { "shared.fm", called }, { "old.fm", voice } });
+        const lg::SharedHook none = lg::legatoHook(v);
+        v.setFiles({ { "program.fm", voice } });
+        P.eq("tabs.legato", !none.declared && !none.otherwise && lg::legatoHook(v).declared ? 1 : 0, 1);
+        // A stop's message is at the program's method, not at the first tab's.
+        const std::string body = programOf("", "", "");
+        const std::string message = pg::Patch::stopMessage({ { "program.fm", "#include \"main.fm\"\n" }, { "old.fm", "\n\n" + body },
+                                                             { "main.fm", body } }, pg::Patch::Method::process, 48000.0f);
+        std::printf("tabs: a stop's message %s", message.c_str());
+        P.eq("tabs.stop_message", message.rfind("main.fm:", 0) == 0 ? 1 : 0, 1);
+    }
+
+    // ---- LOOPS ---------------------------------------------------------------------------------------------------------
+    {
+        // A loop whose variable has the name of the field `level`, over each body (its last `level` the variable), then
+        // two lines that read the field.
+        const std::vector<std::pair<const char*, const char*>> bodies = {
+            { "plain", "a[level] = 1;" },
+            { "block", "{ a[level] = 1; }" },
+            { "loop", "for (int j = 0; j < 4; ++j) { a[j] = level; }" },
+            { "loops", "for (int j = 0; j < 4; ++j) while (a[j] > 0) { a[j] -= level; }" },
+            { "if", "if (n > 1) { a[0] = level; }" },
+            { "if_else", "if (n > 1) { a[0] = 1; } else { a[1] = level; }" },
+            { "if_else_if", "if (n > 1) a[0] = 1; else if (n > 2) { a[1] = 2; } else a[2] = level;" },
+            { "ifs", "if (n > 1) if (n > 2) { a[1] = 2; } else a[2] = 1; else { a[3] = level; }" },
+            { "switch", "switch (n) { case 1: a[0] = 1; default: a[1] = level; }" },
+        };
+        int inside = 0, after = 0;
+        for (const auto& [name, body] : bodies)
+        {
+            const std::string text = programOf("", "    float a[4];\n    float level;\n",
+                                               std::string("        for (int level = 0; level < n; ++level)\n            ") + body
+                                                   + "\n        left[0] = level;\n        right[0] = level;\n");
+            lg::Service l;
+            l.setFiles(pg::singleFile(text));
+            int uses = 0;                                // of the name in the body; the last is the variable's
+            for (std::size_t at = std::string(body).find("level"); at != std::string::npos; at = std::string(body).find("level", at + 1))
+                ++uses;
+            const std::optional<lg::Hover> in = l.hover(0, posOf(text, "level", 0, 3 + uses));
+            const std::optional<lg::Hover> next = l.hover(0, posOf(text, "left[0] = level", 11));
+            const bool good = in && in->code == "int level", past = next && next->code == "float level"
+                           && l.occurrences(0, posOf(text, "right[0] = level", 12)).size() == 3;
+            inside += good ? 1 : 0;
+            after += past ? 1 : 0;
+            if (!good || !past)
+                std::printf("loops: %s: in the body %s, after it %s\n", name, in ? in->code.c_str() : "-", next ? next->code.c_str() : "-");
+        }
+        P.eq("loops.seen_in_the_body", inside, static_cast<int64_t>(bodies.size()));
+        P.eq("loops.not_after_it", after, static_cast<int64_t>(bodies.size()));
+    }
+
+    // ---- COST ----------------------------------------------------------------------------------------------------------
+    {
+        // The least of a few tries' CPU time, ms.
+        const auto cost = [](int tries, const auto& work) {
+            double best = 1e9;
+            for (int k = 0; k < tries; ++k)
+            {
+                const double from = probe::threadMs();
+                work();
+                best = std::min(best, probe::threadMs() - from);
+            }
+            return best;
+        };
+        const auto table = [](const char* gap) {
+            std::string t = "const float t[8192][2] = {";
+            for (int k = 0; k < 8192; ++k)
+                t += std::string(gap) + "{ 0.1f, 0.2f },";
+            return t + " };\n";
+        };
+        const std::string rows = table("\n"), line = table(" ");
+        bool same = true;
+        const double rowsMs = cost(3, [&] { same = lg::format(rows, {}).ok && same; });
+        const double lineMs = cost(3, [&] { same = lg::format(line, {}).ok && same; });
+        std::printf("cost: a table of %zu bytes formatted a row a line in %.1f ms, on one line in %.1f ms\n", line.size(), rowsMs, lineMs);
+        P.eq("cost.formatted", same ? 1 : 0, 1);
+        P.le("cost.table_on_one_line", lineMs / rowsMs, 12.0);
+
+        const auto methods = [](int count) {
+            std::string t = "module Effect\n{\n";
+            for (int k = 0; k < count; ++k)
+            {
+                const std::string n = std::to_string(k);
+                t += "    float f" + n + ";   // a field\n    void m" + n + "(float x, int n)\n    {\n        const float a = x * 2;\n"
+                     "        float b = a + f" + n + ";\n        for (int i = 0; i < n; ++i)\n            b += a * i;\n        f" + n
+                   + " = b;\n    }\n";
+            }
+            return t + "};\n";
+        };
+        const auto unpaired = [](int count) { return std::string(static_cast<std::size_t>(count), '{') + std::string(static_cast<std::size_t>(count), ')') + "\n"; };
+        const auto index = [&](const std::string& whole, const std::string& eighth) {
+            const double all = cost(3, [&] { lg::Service x; x.setFiles(pg::singleFile(whole)); });
+            const double parts = cost(3, [&] {
+                for (int k = 0; k < 8; ++k)
+                {
+                    lg::Service x;
+                    x.setFiles(pg::singleFile(eighth));
+                }
+            });
+            std::printf("cost: %zu bytes indexed in %.1f ms, an eighth of it eight times in %.1f ms\n", whole.size(), all, parts);
+            return all / parts;
+        };
+        P.le("cost.index_methods", index(methods(1600), methods(200)), 6.0);
+        P.le("cost.index_unpaired", index(unpaired(40000), unpaired(5000)), 6.0);
     }
     return P.finish();
 }

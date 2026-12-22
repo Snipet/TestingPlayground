@@ -260,12 +260,23 @@ namespace playground::lang
             return s;
         }
 
-        // The element of an array or a pointer: "float" of "float[16]" and of "float*"; "" for anything else.
+        // The element of an array or a pointer: "float" of "float[16]" and of "float*", "float[8]" (a row) of
+        // "float[4][8]"; "" for anything else.
         std::string elementOf(std::string_view type)
         {
             std::string s(type);
             if (const std::size_t b = s.find('['); b != std::string::npos)
-                return s.substr(0, b);
+            {
+                // Its first extent goes, whatever brackets that holds (`[sizeof(float[4])]`).
+                std::size_t end = b;
+                int depth = 0;
+                do
+                {
+                    depth += s[end] == '[' ? 1 : s[end] == ']' ? -1 : 0;
+                    ++end;
+                } while (depth > 0 && end < s.size());
+                return s.erase(b, end - b);
+            }
             if (!s.empty() && s.back() == '*')
             {
                 s.pop_back();
@@ -688,20 +699,18 @@ namespace playground::lang
             return out;
         }
 
-        // The comment after code on line `ln`, as text.
+        // The comment after code on line `ln`, as text. Asked for each declaration, so found by search: the tokens are in
+        // the lines' order, and a `//` comment is its line's last.
         std::string commentAfter(const FileData& f, int ln)
         {
-            for (const Token& t : f.all)
-                if (t.line == ln && t.kind == Tok::comment && t.text.rfind("//", 0) == 0)
-                {
-                    bool code = false;
-                    for (const Token& c : f.code)
-                        code = code || (c.line == ln && c.col < t.col);
-                    if (!code)
-                        return {};
-                    return trimmed(t.text.substr(2));
-                }
-            return {};
+            const auto past = std::upper_bound(f.all.begin(), f.all.end(), ln, [](int line, const Token& t) { return line < t.line; });
+            if (past == f.all.begin())
+                return {};
+            const Token& last = *std::prev(past);
+            if (last.line != ln || last.kind != Tok::comment || last.text.rfind("//", 0) != 0)
+                return {};
+            const auto code = std::lower_bound(f.code.begin(), f.code.end(), ln, [](const Token& t, int line) { return t.line < line; });
+            return code != f.code.end() && code->line == ln ? trimmed(last.text.substr(2)) : std::string();
         }
 
         class Indexer
@@ -1326,6 +1335,34 @@ namespace playground::lang
                 return limit;
             }
 
+            // Where a loop's body, the statement that starts at i, ends, as C nests one: past the heads it starts with
+            // (another loop's, an if's, a switch's), and past an if's else.
+            int bodyEnd(int i, int limit) const
+            {
+                int ifs = 0;                             // the ifs passed that an else may still follow
+                while (true)
+                {
+                    while (i < limit)
+                    {
+                        if (is(i, "parallel"))
+                            ++i;
+                        else if ((is(i, "for") || is(i, "while") || is(i, "switch") || is(i, "if")) && is(i + 1, "(")
+                                 && partner(i + 1) > i + 1)
+                        {
+                            ifs += is(i, "if") ? 1 : 0;
+                            i = partner(i + 1) + 1;
+                        }
+                        else
+                            break;
+                    }
+                    const int end = statementEnd(i, limit);
+                    if (ifs == 0 || end + 1 >= limit || !is(end + 1, "else"))
+                        return end;
+                    --ifs;                               // the else is the innermost if's
+                    i = end + 2;
+                }
+            }
+
             // A declaration of locals at i (the scope they are seen in ends at `scopeEnd`); the index of its ';' (or
             // where it stopped), -1 when i starts none.
             int locals(int i, int limit, Pos scopeEnd, const std::string& function)
@@ -1434,7 +1471,7 @@ namespace playground::lang
                         if (is(f, "for") && is(f + 1, "(") && partner(f + 1) > f + 1)
                         {
                             const int rp = partner(f + 1);
-                            const int end = statementEnd(rp + 1, close);
+                            const int end = bodyEnd(rp + 1, close);
                             locals(f + 2, rp, end < n_ ? startOf(tok(end)) : endOf(tok(n_ - 1)), function);
                             k = rp + 1;
                             start = true;
@@ -1685,23 +1722,32 @@ namespace playground::lang
             // The brackets' partners.
             f.match.assign(f.code.size(), -1);
             std::vector<int> stack;
+            std::map<char, int> waiting;                 // the openers on the stack, how many of each
             for (std::size_t i = 0; i < f.code.size(); ++i)
             {
                 const std::string_view x = f.code[i].text;
                 if (f.code[i].kind != Tok::punct)
                     continue;
                 if (x == "(" || x == "[" || x == "{")
+                {
                     stack.push_back(static_cast<int>(i));
+                    ++waiting[x[0]];
+                }
                 else if (x == ")" || x == "]" || x == "}")
                 {
-                    const char want = x == ")" ? '(' : x == "]" ? '[' : '{';
                     // An unbalanced closer: pop to its opener when there is one, else leave it unmatched.
-                    auto it = std::find_if(stack.rbegin(), stack.rend(),
-                                           [&](int k) { return f.code[static_cast<std::size_t>(k)].text[0] == want; });
-                    if (it == stack.rend())
+                    const char want = x == ")" ? '(' : x == "]" ? '[' : '{';
+                    if (waiting[want] == 0)
                         continue;
-                    const int open = *it;
-                    stack.erase(std::next(it).base(), stack.end());
+                    int open = -1;
+                    char got = '\0';
+                    while (got != want)
+                    {
+                        open = stack.back();
+                        stack.pop_back();
+                        got = f.code[static_cast<std::size_t>(open)].text[0];
+                        --waiting[got];
+                    }
                     f.match[static_cast<std::size_t>(open)] = static_cast<int>(i);
                     f.match[i] = open;
                 }
@@ -1716,16 +1762,13 @@ namespace playground::lang
             Indexer(f, index).run();
             // A module without comments over it, the first module in its file: the file's header is its documentation
             // (a library file may define functions before it: svf.fm's svfG, the filters' coefficients).
+            int first = std::numeric_limits<int>::max();
+            for (const Symbol& s : f.decls)
+                if (s.kind == Kind::module)
+                    first = std::min(first, s.at.line);
             for (Symbol& s : f.decls)
-                if (s.kind == Kind::module && s.doc.empty())
-                {
-                    bool first = true;
-                    for (const Symbol& o : f.decls)
-                        if (o.kind == Kind::module && o.at.line < s.at.line)
-                            first = false;
-                    if (first)
-                        s.doc = f.header;
-                }
+                if (s.kind == Kind::module && s.doc.empty() && s.at.line == first)
+                    s.doc = f.header;
         }
 
         bool isEnumerator(const Symbol& s) { return s.kind == Kind::constant && s.type == "int"; }
@@ -2358,8 +2401,9 @@ namespace playground::lang
                 int j = i + 1;
                 while (j < n && at(j) != '"')
                     j += at(j) == '\\' && j + 1 < n ? 2 : 1;
+                const bool closed = j < n;
                 j = std::min(j + 1, n);
-                push(Tok::string, i, j, false);
+                push(Tok::string, i, j, !closed);
                 i = j;
                 continue;
             }
@@ -2847,38 +2891,48 @@ namespace playground::lang
         }
 
         // ---- names --------------------------------------------------------------------------------------------------
-        const Symbol* moduleNamed(std::string_view name) const
+        static const Symbol* moduleIn(const FileData& f, std::string_view name)
         {
-            for (const auto& f : files)
-                for (const Symbol& s : f->decls)
-                    if (s.kind == Kind::module && s.name == name)
-                        return &s;
-            for (const auto& f : library)
-                for (const Symbol& s : f->decls)
-                    if (s.kind == Kind::module && s.name == name)
-                        return &s;
+            for (const Symbol& s : f.decls)
+                if (s.kind == Kind::module && s.name == name)
+                    return &s;
             return nullptr;
         }
 
-        // A module's members, its own file's (program files first, then the library's).
-        std::vector<const Symbol*> membersOf(std::string_view module) const
+        // The file whose module `name` is the one `file` means: of the files that file sees first (visible()), then any
+        // of the program's (a tab no #include reaches), then the library's; null for none.
+        const FileData* fileOfModule(std::string_view name, int file) const
+        {
+            for (const int fi : visible(file))
+                if (const FileData* f = files[static_cast<std::size_t>(fi)].get(); moduleIn(*f, name) != nullptr)
+                    return f;
+            for (const auto* set : { &files, &library })
+                for (const auto& f : *set)
+                    if (moduleIn(*f, name) != nullptr)
+                        return f.get();
+            return nullptr;
+        }
+
+        const Symbol* moduleNamed(std::string_view name, int file) const
+        {
+            const FileData* f = fileOfModule(name, file);
+            return f != nullptr ? moduleIn(*f, name) : nullptr;
+        }
+
+        // The members of the module `file` means by a name (its file's alone: another tab may hold one of that name).
+        std::vector<const Symbol*> membersOf(std::string_view module, int file) const
         {
             std::vector<const Symbol*> out;
-            const auto scan = [&](const std::vector<std::unique_ptr<FileData>>& set) {
-                for (const auto& f : set)
-                    for (const Symbol& s : f->decls)
-                        if (s.container == module && (s.kind == Kind::field || s.kind == Kind::param || s.kind == Kind::method))
-                            out.push_back(&s);
-            };
-            scan(files);
-            if (out.empty())
-                scan(library);
+            if (const FileData* f = fileOfModule(module, file))
+                for (const Symbol& s : f->decls)
+                    if (s.container == module && (s.kind == Kind::field || s.kind == Kind::param || s.kind == Kind::method))
+                        out.push_back(&s);
             return out;
         }
 
-        const Symbol* memberNamed(std::string_view module, std::string_view name) const
+        const Symbol* memberNamed(std::string_view module, std::string_view name, int file) const
         {
-            for (const Symbol* s : membersOf(module))
+            for (const Symbol* s : membersOf(module, file))
                 if (s->name == name)
                     return s;
             return nullptr;
@@ -2934,16 +2988,15 @@ namespace playground::lang
         }
 
         // A module's own constant (an enumeration's, seen by its methods) named `name`, or with `tag` its enumeration
-        // (its list's, before a tag C23 declared ahead of it).
-        const Symbol* moduleConstant(std::string_view module, std::string_view name, bool tag) const
+        // (its list's, before a tag C23 declared ahead of it), of the module `file` means.
+        const Symbol* moduleConstant(std::string_view module, std::string_view name, bool tag, int file) const
         {
             const Symbol* best = nullptr;
-            for (const auto* set : { &files, &library })
-                for (const auto& f : *set)
-                    for (const Symbol& s : f->decls)
-                        if (s.kind == (tag ? Kind::enumeration : Kind::constant) && s.container == module && !scoped(s)
-                            && s.name == name && (best == nullptr || (!best->body && s.body)))
-                            best = &s;
+            if (const FileData* f = fileOfModule(module, file))
+                for (const Symbol& s : f->decls)
+                    if (s.kind == (tag ? Kind::enumeration : Kind::constant) && s.container == module && !scoped(s)
+                        && s.name == name && (best == nullptr || (!best->body && s.body)))
+                        best = &s;
             return best;
         }
 
@@ -3071,7 +3124,7 @@ namespace playground::lang
             if (isText(*f, i - 1, ".") || isText(*f, i - 1, "->"))
             {
                 const std::string base = baseType(typeOf(file, i - 2, depth + 1));
-                return base.empty() ? nullptr : memberNamed(base, t.text);
+                return base.empty() ? nullptr : memberNamed(base, t.text, file);
             }
             const Pos p = startOf(t);
             const bool tag = isText(*f, i - 1, "enum");      // `enum Wave`: the tag, never a variable
@@ -3080,9 +3133,9 @@ namespace playground::lang
             if (const std::string m = moduleAt(*f, p); !m.empty())
             {
                 if (!tag)
-                    if (const Symbol* s = memberNamed(m, t.text))
+                    if (const Symbol* s = memberNamed(m, t.text, file))
                         return s;
-                if (const Symbol* s = moduleConstant(m, t.text, tag))
+                if (const Symbol* s = moduleConstant(m, t.text, tag, file))
                     return s;
             }
             return globalNamed(file, t.text, tag, &p);       // another module's: before p
@@ -3218,9 +3271,9 @@ namespace playground::lang
         const std::string_view line = f->lines[static_cast<std::size_t>(at.line)];
         const int col = std::clamp(at.col, 0, static_cast<int>(line.size()));
         at.col = col;
-        // In a comment: nothing.
+        // In a comment or a string literal (an attribute's argument: no name's place): nothing.
         for (const Token& t : f->all)
-            if (t.line == at.line && t.kind == Tok::comment && t.col < col
+            if (t.line == at.line && (t.kind == Tok::comment || t.kind == Tok::string) && t.col < col
                 && (col < t.col + t.len || t.open || t.text.rfind("//", 0) == 0))
                 return out;
         int a = col;
@@ -3456,12 +3509,12 @@ namespace playground::lang
                               {}, 1);
                     return finish();
                 }
-                for (const Symbol* s : m.membersOf(base))
+                const Symbol* const of = m.moduleNamed(base, file);
+                for (const Symbol* s : m.membersOf(base, file))
                 {
                     const std::size_t before = items.size();
                     offer(s->name, s->kind, s->kind == Kind::method ? s->signature : s->type,
-                          s->doc.empty() ? memberDoc(m.moduleNamed(base) ? m.moduleNamed(base)->doc : std::string(), s->name)
-                                         : s->doc,
+                          s->doc.empty() ? memberDoc(of != nullptr ? of->doc : std::string(), s->name) : s->doc,
                           s->kind == Kind::method ? s->name + (s->params.empty() ? "()" : "($0)") : std::string(), 0);
                     withCode(before, s->signature);
                 }
@@ -3500,7 +3553,7 @@ namespace playground::lang
         const Symbol* function = m.functionAt(*f, p);
         if (!module.empty())
         {
-            for (const Symbol* s : m.membersOf(module))
+            for (const Symbol* s : m.membersOf(module, file))
                 if (!(s->at == p))
                 {
                     const std::size_t before = items.size();
@@ -3509,7 +3562,7 @@ namespace playground::lang
                     withCode(before, s->signature);
                 }
             // the module's own enumerations' constants
-            for (const auto& g : m.files)
+            if (const FileData* g = m.fileOfModule(module, file))
                 for (const Symbol& s : g->decls)
                     if (s.kind == Kind::constant && s.container == module && !Impl::scoped(s) && !(s.at == p))
                     {
@@ -3647,7 +3700,7 @@ namespace playground::lang
                         params = sym->params;
                         doc = sym->doc;
                         if (doc.empty() && sym->kind == Kind::method)
-                            if (const Symbol* mod = m.moduleNamed(sym->container))
+                            if (const Symbol* mod = m.moduleNamed(sym->container, file))
                                 doc = memberDoc(mod->doc, sym->name);
                         found = true;
                     }
@@ -3869,7 +3922,7 @@ namespace playground::lang
                     h.code = s->signature;
                     std::string doc = s->doc;
                     if (doc.empty())
-                        if (const Symbol* mod = m.moduleNamed(s->container))
+                        if (const Symbol* mod = m.moduleNamed(s->container, file))
                             doc = memberDoc(mod->doc, s->name);
                     const char* what = s->kind == Kind::field ? "a field of " : s->kind == Kind::param ? "a param of " : "a method of ";
                     h.doc = what + s->container + (doc.empty() ? "" : "\n" + doc);
@@ -3903,7 +3956,7 @@ namespace playground::lang
                     h.code = s->signature;
                     h.doc = s->doc;
                     std::string members;
-                    for (const Symbol* x : m.membersOf(s->name))
+                    for (const Symbol* x : m.membersOf(s->name, s->file))
                         if (x->kind == Kind::method)
                             members += (members.empty() ? "" : "  ") + x->name + "()";
                     if (!members.empty())
@@ -4290,7 +4343,8 @@ namespace playground::lang
             std::vector<std::string> params;     // each parameter's type
         };
 
-        // The method `w` of module `container` in the program `s` holds: declared as wanted, or otherwise.
+        // The method `w` of module `container` in the program `s` holds (a file the program reads: no tab that no
+        // #include reaches): declared as wanted, or otherwise.
         SharedHook findHook(const Service& s, const char* container, const HookWant& w)
         {
             // A parameter as declared ("float note"; "float" without a name) without its name.
@@ -4303,7 +4357,8 @@ namespace playground::lang
             h.declaration = w.declaration;
             for (const Symbol& m : s.symbols())
             {
-                if (m.kind != Kind::method || !m.body || m.container != container || m.name != w.name)
+                if (m.kind != Kind::method || !m.body || m.container != container || m.name != w.name
+                    || !s.fileConditionals(m.file).read)
                     continue;
                 bool same = m.type == "void" && m.params.size() == w.params.size();
                 for (std::size_t a = 0; same && a < w.params.size(); ++a)
