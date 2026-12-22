@@ -10,7 +10,8 @@
 //            that could allocate is refused with the audio thread's words
 //   LEGATO   a key pressed while another is held goes to the voice that sounds (legato, no start, no stop), one voice
 //            on one instance; the key it sounds let go goes back to the one still held, at that key's velocity; the
-//            last key let go stops it
+//            last key let go stops it. Each reads the dials as they are at its sample: an int moved in that block, a
+//            real one gliding
 //   RETRIGGER a note after every key is up starts a voice of its own; a program without legato starts one for every
 //            note (the voice before it stopped and faded out over 2 ms); a released voice's tail fades as a new note
 //            starts; one voice sounds after the fade (its level alone), and nothing steps
@@ -502,6 +503,42 @@ PROBE(dsp, mono)
         exactly(P, "legato.one_start", field(p, "shared->starts"), 1.0);
         exactly(P, "legato.one_stop", field(p, "shared->stops"), 1.0);
         exactly(P, "legato.legatos", field(p, "shared->legatos"), 2.0);
+    }
+
+    {
+        // Two dials moved in the blocks of a legato, of the return and of the stop, each at the block's start or 48
+        // samples in: the int is the block's, the real one that many of its glide's 960 steps on, and one (from where the
+        // glide before landed).
+        const std::string reader = "#pragma mono\nmodule Voice\n{\n    param int octave [[fminus::range(0, 4)]] [[fminus::default(0)]];\n"
+            "    param float level [[fminus::range(0, 1)]] [[fminus::default(0)]];\n    int octaves[2], octaveAtStop, legatos;\n"
+            "    float levels[2], levelAtStop;\n    bool held;\n    void start(float note, float velocity) { held = true; }\n"
+            "    void legato(float note, float velocity)\n    {\n        if (legatos < 2)\n        {\n"
+            "            octaves[legatos] = octave[0];\n            levels[legatos] = level[0];\n        }\n        legatos += 1;\n    }\n"
+            "    void stop()\n    {\n        held = false;\n        octaveAtStop = octave[0];\n        levelAtStop = level[0];\n    }\n"
+            "    bool process(float* restrict left, float* restrict right, int n) { return held; }\n};\n";
+        for (const std::size_t at : { std::size_t{ 0 }, std::size_t{ 48 } })
+        {
+            const std::string key = "legato.dials" + std::to_string(at);
+            probe::Rig rig(kFs, 512);
+            P.eq(key + ".compiles", loaded(rig, reader) ? 1 : 0, 1);
+            const double steps = static_cast<double>(at + 1) / 960.0;
+            const std::size_t block = 256;
+            rig.run(silence(16 * block), static_cast<int>(block),
+                    { on(0, 60), on(4 * block + at, 64), off(8 * block + at, 64), off(12 * block + at, 60) }, {},
+                    [&](std::size_t pos, std::array<float, pg::kMaxControls>& norm) {
+                        const std::size_t step = pos / (4 * block);
+                        norm[0] = std::array{ 0.25f, 1.0f, 0.5f, 0.75f }[step];
+                        norm[1] = step % 2 != 0 ? 1.0f : 0.0f;
+                    });
+            const pg::Patch* p = rig.engine().playingPatch();
+            P.near(key + ".twice", field(p, "legatos"), 2.0, 0.0);
+            P.near(key + ".int_at_the_note", field(p, "octaves[0]"), 4.0, 0.0);
+            P.near(key + ".int_at_the_return", field(p, "octaves[1]"), 2.0, 0.0);
+            P.near(key + ".int_at_the_stop", field(p, "octaveAtStop"), 3.0, 0.0);
+            P.near(key + ".real_at_the_note", field(p, "levels[0]"), steps, 1e-5);
+            P.near(key + ".real_at_the_return", field(p, "levels[1]"), 1.0 - steps, 1e-5);
+            P.near(key + ".real_at_the_stop", field(p, "levelAtStop"), steps, 1e-5);
+        }
     }
 
     // ---- RETRIGGER ---------------------------------------------------------------------------------------------------------

@@ -16,6 +16,9 @@
 //   WHEELS    (an instrument) the mod wheel, the pitch bend and aftertouch from their events; the pitch wheel up bends
 //             the sine 2 semitones (440 Hz to 493.9)
 //   PEDAL     (an instrument) a key let go while the sustain pedal is down keeps its voice; the pedal up stops it
+//   HELD      (an instrument) a second program with a key held, at 90 BPM with the mod wheel up: its Shared's noteOn and
+//             its start() read the host's tempo, the wheel and the block's position, as its process does; in a block of
+//             no samples, a start() reads the host's tempo and the wheel an event before it moved
 //   RACING    (an instrument) a racing wheel's control changes (wheelcc): the steering's MSB and LSB (-1 to 1), the
 //             pedals' (0 to 1), the gear (127 reverse), the buttons' four parts; an MSB alone resets its LSB; the
 //             values stay until changed; Engine::wheelCcs off rest, carried into a fresh Engine, the same Host block;
@@ -271,6 +274,58 @@ PROBE(dsp, host)
         plain.load(program());
         plain.run(quiet, 256, { { 0, pg::EventKind::noteOn, 60, 0.8f }, { 9600, pg::EventKind::noteOff, 60, 0.0f } });
         P.eq("pedal.none_stops", plain.engine().activeVoices(), 0);
+
+        // ---- HELD ------------------------------------------------------------------------------------------------------
+        const std::string reader = "#include \"host.fm\"\n"
+            "module Shared\n{\n    Host* host;\n    float bpm, wheel, beat;\n    void noteOn(float note, float velocity)\n    {\n"
+            "        bpm = host->bpm;\n        wheel = host->modwheel;\n        beat = host->beat;\n    }\n};\n"
+            "module Voice\n{\n    Shared* shared;\n    Host* host;\n    float bpm, wheel, beat;\n    bool held;\n"
+            "    void start(float note, float velocity)\n    {\n        held = true;\n        bpm = host->bpm;\n"
+            "        wheel = host->modwheel;\n        beat = host->beat;\n    }\n    void stop() { held = false; }\n"
+            "    bool process(float* restrict left, float* restrict right, int n) { return held; }\n};\n";
+        const auto field = [](const pg::Patch* p, const std::string& path) {   // instance 0's, or Shared's
+            for (const pg::Patch::Field& f : p->fieldMap())
+                if (f.path == path)
+                    return p->read(f, 0);
+            return -1.0;
+        };
+        const std::size_t offered = 16 * 256;
+        {
+            probe::Rig held(kFs, 256);
+            held.load(program());
+            pg::Patch::Result to = pg::Patch::compile(reader, 48000.0f);
+            std::printf("%s", (to.errors + to.notes).c_str());
+            P.eq("held.compiles", to.patch != nullptr ? 1 : 0, 1);
+            held.engine().setTransport(playing(90.0, 4.0, 3));
+            held.run(probe::Stereo(2 * offered), 256, { { 0, pg::EventKind::controller, 1, 0.75f }, { 0, pg::EventKind::noteOn, 60, 0.8f } }, {},
+                     [&](std::size_t pos, std::array<float, pg::kMaxControls>&) {
+                         if (pos == offered)
+                             held.engine().offer(std::move(to.patch));
+                     });
+            const pg::Patch* p = held.engine().playingPatch();
+            const double beat = 4.0 + static_cast<double>(offered) * 90.0 / (60.0 * kFs);
+            P.near("held.start_bpm", field(p, "bpm"), 90.0, 1e-4);
+            P.near("held.start_wheel", field(p, "wheel"), 0.75, 1e-6);
+            P.near("held.start_beat", field(p, "beat"), beat, 1e-4);
+            P.near("held.shared_bpm", field(p, "shared->bpm"), 90.0, 1e-4);
+            P.near("held.shared_wheel", field(p, "shared->wheel"), 0.75, 1e-6);
+            P.near("held.shared_beat", field(p, "shared->beat"), beat, 1e-4);
+        }
+        {
+            probe::Rig none(kFs, 256);
+            none.load(reader);
+            none.engine().setTransport(playing(90.0, 4.0, 3));
+            none.run(probe::Stereo(256), 256);
+            none.engine().setTransport(playing(150.0, 8.0, 4));
+            float sample = 0.0f;
+            float* channels[2] = { &sample, &sample };
+            const std::vector<pg::Event> played{ { 0, pg::EventKind::controller, 1, 0.5f }, { 0, pg::EventKind::noteOn, 60, 0.8f } };
+            none.engine().process(channels, 2, 0, played);
+            const pg::Patch* p = none.engine().playingPatch();
+            P.near("held.no_samples_bpm", field(p, "bpm"), 150.0, 1e-4);
+            P.near("held.no_samples_wheel", field(p, "wheel"), 0.5, 1e-6);
+            P.near("held.no_samples_beat", field(p, "beat"), 8.0, 1e-6);
+        }
 
         // ---- RACING ----------------------------------------------------------------------------------------------------
         probe::Rig wheel(kFs, 256);

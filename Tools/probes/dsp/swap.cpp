@@ -10,7 +10,9 @@
 //           one is handed back (collect() destroys it) and no swap is under way
 // An instrument:
 //   SWAP    a held note's voice fades out over 20 ms when another program arrives, which starts the key again: from
-//           20 ms after the offer the output is the new program's alone
+//           20 ms after the offer the output is the new program's alone. DIALS: its start() reads the new program's
+//           dials as its first process does (an int where the old one had a real dial, one that moved to another
+//           slot, one the old one had not), and so does one from a block of no samples just after prepare()
 //   STEAL   seventeen held notes: sixteen sound, the seventeenth steals the oldest, which fades out over 2 ms (the
 //           whole fade, though its process returns false from the stop() its steal gave it)
 //   STOPS   a program whose voices keep a key stack in Shared (start pushes the key, stop pops it) and count, per
@@ -21,8 +23,11 @@
 //           its instance's next start, none twice, and the stack ends empty. And four keys held while a dial glides,
 //           then prepare() again (the block size it had, and a larger one): a stop() each, before anything goes, so it
 //           reads the gliding dial as the last block left it
+//   START   a note 48 samples into a block in which a dial glides: its start() reads the dial at that sample
 //   RELEASE a voice whose process returns false (here: once its key is up) is free again
 // Both:
+//   MOVING  a program swapped in while a dial of the one before glides: that one goes with the dial where it was,
+//           so nothing steps beyond the glide's own
 //   GLIDE   a real dial moved from 0 to 1 reaches the program as a stream that glides there in 20 ms, linearly,
 //           sample by sample: half way at 10 ms, exactly 1 from 20 ms, never stepping back
 //   KNOB    an integer dial reaches the program once a block, unsmoothed: the block after the move reads the new value
@@ -33,9 +38,12 @@
 
 #include "Product.h"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 namespace pg = playground;
 
@@ -232,6 +240,65 @@ PROBE(dsp, swap)
         P.eq("swap.new_alone_after_20ms", after ? 1 : 0, 1);
         P.eq("swap.one_voice", e.activeVoices(), 1);
 
+        // DIALS: a program whose start() keeps what it reads of its dials, and its first process what that reads,
+        // started on a key held since a program whose only dial was the first slot's.
+        const std::string cutoff = "    param float cutoff [[fminus::range(20, 20000)]] [[fminus::default(1000)]];\n";
+        const std::string dials = "module Voice\n{\n    param int wave [[fminus::range(0, 3)]] [[fminus::default(1)]];\n" + cutoff
+            + "    param float attack [[fminus::range(1, 1000)]] [[fminus::default(50)]];\n    int wave0, wave1;\n"
+              "    float cutoff0, cutoff1, attack0, attack1;\n    bool held, played;\n"
+              "    void start(float n, float v)\n    {\n        held = true;\n        wave0 = wave[0];\n"
+              "        cutoff0 = cutoff[0];\n        attack0 = attack[0];\n    }\n    void stop() { held = false; }\n"
+              "    bool process(float* restrict left, float* restrict right, int n)\n    {\n        if (!played)\n        {\n"
+              "            wave1 = wave[0];\n            cutoff1 = cutoff[0];\n            attack1 = attack[0];\n"
+              "            played = true;\n        }\n        return held;\n    }\n};\n";
+        std::array<float, pg::kMaxControls> three{};
+        three[0] = 0.5f;                             // cutoff 10010, then wave 2
+        three[1] = 0.25f;                            // cutoff 5015
+        three[2] = 0.5f;                             // attack 500.5
+        const auto reads = [&](const std::string& key, const pg::Patch* p, bool played) {
+            P.near(key + ".int", sharedField(p, "wave0"), 2.0, 0.0);
+            P.near(key + ".moved", sharedField(p, "cutoff0"), 5015.0, 0.01);
+            P.near(key + ".new", sharedField(p, "attack0"), 500.5, 0.01);
+            if (played)
+                P.eq(key + ".as_process", sharedField(p, "wave1") == sharedField(p, "wave0")
+                                              && sharedField(p, "cutoff1") == sharedField(p, "cutoff0")
+                                              && sharedField(p, "attack1") == sharedField(p, "attack0") ? 1 : 0, 1);
+        };
+        {
+            probe::Rig r(kFs, 512);
+            r.load(program(cutoff, "0.0f"));
+            auto to = compile(dials, r.engine().rate());
+            P.eq("swap.dials.compiles", to ? 1 : 0, 1);
+            r.run(probe::Stereo(8 * 256), 256, { held }, {}, [&](std::size_t pos, std::array<float, pg::kMaxControls>& norm) {
+                norm = three;
+                if (pos == 4 * 256)
+                    r.engine().offer(std::move(to));
+            });
+            reads("swap.dials", r.engine().playingPatch(), true);
+        }
+        {
+            probe::Rig r(kFs, 512);
+            r.load(dials);
+            r.engine().setControls(three);
+            float none = 0.0f;
+            float* channels[2] = { &none, &none };
+            const std::vector<pg::Event> on{ { 0, pg::EventKind::noteOn, 60, 1.0f } };
+            r.engine().process(channels, 2, 0, on);
+            reads("swap.dials.no_samples", r.engine().playingPatch(), false);
+        }
+
+        // START: the glide begins with the block, so its 49th sample is 49 of the glide's 960 steps on.
+        {
+            const std::string keeps = "module Voice\n{\n    param float level [[fminus::range(0, 1)]] [[fminus::default(0)]];\n"
+                                      "    float at;\n    void start(float n, float v) { at = level[0]; }\n"
+                                      "    bool process(float* restrict left, float* restrict right, int n) { return true; }\n};\n";
+            probe::Rig r(kFs, 512);
+            P.eq("start.compiles", r.load(keeps) ? 1 : 0, 1);
+            r.run(probe::Stereo(6 * 256), 256, { { 4 * 256 + 48, pg::EventKind::noteOn, 60, 1.0f } }, {},
+                  [](std::size_t pos, std::array<float, pg::kMaxControls>& norm) { norm[0] = pos >= 4 * 256 ? 1.0f : 0.0f; });
+            P.near("start.reads_the_dial_at_its_sample", sharedField(r.engine().playingPatch(), "at"), 49.0 / 960.0, 1e-5);
+        }
+
         // STEAL: seventeen held notes of 1/16 each.
         probe::Rig steal(kFs, 512);
         steal.load(program("", "0.0625f"));
@@ -350,6 +417,26 @@ PROBE(dsp, swap)
         rel.run(probe::Stereo(4 * 256), 256,
                 { held, { 2 * 256, pg::EventKind::noteOff, 60, 0.0f } });
         P.eq("release.voice_free", rel.engine().activeVoices(), 0);
+    }
+
+    // MOVING: a real dial from 0 to 1 at block 8, another program (a silent one) at block 9.
+    {
+        const std::string dial = "    param float g [[fminus::range(0, 1)]] [[fminus::default(0)]];\n";
+        probe::Rig rig(kFs, 512);
+        rig.load(program(dial, "x * g[i]"));
+        auto silent = compile(program(dial, "0.0f"), rig.engine().rate());
+        probe::Stereo ones(20 * 256);
+        std::fill(ones.l.begin(), ones.l.end(), 1.0f);
+        ones.r = ones.l;
+        const probe::Stereo out = rig.run(ones, 256, kInstrument ? std::vector<probe::Note>{ held } : std::vector<probe::Note>{}, {},
+                                          [&](std::size_t pos, std::array<float, pg::kMaxControls>& norm) {
+                                              norm[0] = pos >= 8 * 256 ? 1.0f : 0.0f;
+                                              if (pos == 9 * 256)
+                                                  rig.engine().offer(std::move(silent));
+                                          });
+        P.near("moving.half_way_there", static_cast<double>(out.l[9 * 256 - 1]), 256.0 / 960.0, 1e-4);
+        P.le("moving.no_step", probe::maxStep(out.l, 8 * 256, 12 * 256 - 1), 2.0 / static_cast<double>(fade));
+        P.near("moving.then_silent", static_cast<double>(out.l.back()), 0.0, 0.0);
     }
 
     // GLIDE: a real dial from 0 to 1 at block 8.

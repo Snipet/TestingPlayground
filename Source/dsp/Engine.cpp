@@ -266,17 +266,23 @@ namespace playground
         instanceSwitch_.fill(0);                     // and their switches where init left them
         circuitUntil_ = switchUntil_ = 0;
         effectCalledAt_ = kNever;
+        // The old program holds its dials still while it goes, where they are: its streams end, and a dial on its way
+        // stays where its glide had got to (the instances' value is the glide's target, feed). That is what the Engine
+        // goes on from should it go back to it after this block's glides (resumeHeld).
+        heldFor_ = fedPatch_ == old_ ? old_ : nullptr;
+        heldCarryOver_ = carryOver_;
         if (old_ != nullptr)
-            for (int c = 0; c < kMaxControls; ++c)   // the old program holds its dials still while it goes
+            for (int c = 0; c < kMaxControls; ++c)
+            {
+                const Glide& g = glide_[static_cast<std::size_t>(c)];
+                heldDials_[static_cast<std::size_t>(c)] = g.cur;
                 old_->setStream(c, nullptr);
+                if (heldFor_ != nullptr && g.moving() && old_->controls()[static_cast<std::size_t>(c)].used)
+                    old_->setValue(c, g.cur);
+            }
         if constexpr (kInstrument)
         {
-            // What the old program's instances hold now (its streams gone: each dial's target), should the Engine go
-            // back to it after this block's glides (stopCheck).
-            heldFor_ = fedPatch_ == old_ ? old_ : nullptr;
-            for (int c = 0; c < kMaxControls; ++c)
-                heldDials_[static_cast<std::size_t>(c)] = glide_[static_cast<std::size_t>(c)].tgt;
-            heldCarryOver_ = carryOver_;
+            unstopped_.fill(false);
             // Its Shared's notes as they stand, should the Engine go back to it; the new one's Shared has none yet.
             oldSharedKeys_ = sharedKeys_;
             sharedKeys_.fill(kKeyOff);
@@ -287,6 +293,7 @@ namespace playground
                     v.fading = true;
                     v.fall = v.gain / static_cast<float>(swapFade_);
                 }
+            syncHost(0);                             // Shared's noteOn and start read the Host block at the block's start
             restartHeld();
             stopCheck(0, -1);                        // a start() that ran past its budget
         }
@@ -502,10 +509,17 @@ namespace playground
         return normSet_ ? plainOf(info, norm_[k]) : info.def;
     }
 
+    const float* Engine::streamAt(int c, int at) const noexcept
+    {
+        const auto k = static_cast<std::size_t>(c);
+        return fedPatch_ == current_ && streaming_[k] && at >= 0 && at < blockN_
+                   ? streamBuf_.data() + k * static_cast<std::size_t>(maxBlock_) + static_cast<std::size_t>(at)
+                   : nullptr;
+    }
+
     // ---- the audio thread: Shared on its own (Engine.h) ------------------------------------------------------------------
     float Engine::dialAt(int c, int at) const noexcept
     {
-        const auto k = static_cast<std::size_t>(c);
         if (fedPatch_ != current_)
         {
             // It came this block and has had no glides yet: the values its first glides snap to (glideControls, its carry
@@ -514,9 +528,8 @@ namespace playground
             const bool carrying = normSet_ && meaning_ != 0 && meaning_ == carry.from && meaning_ != current_->program();
             return targetOf(c, carrying ? carry.slots : uint64_t{ 0 });
         }
-        if (streaming_[k] && at >= 0)
-            return streamBuf_[k * static_cast<std::size_t>(maxBlock_) + static_cast<std::size_t>(std::clamp(at, 0, std::max(maxBlock_ - 1, 0)))];
-        return glide_[k].cur;
+        const float* stream = streamAt(c, at);
+        return stream != nullptr ? *stream : glide_[static_cast<std::size_t>(c)].cur;
     }
 
     void Engine::sharedDialsAt(int at) noexcept
@@ -561,27 +574,25 @@ namespace playground
                 sharedNoteOff(k, at);
     }
 
-    void Engine::feed(Patch& p, int offset, int instance) noexcept
+    void Engine::feed(int at, int instance) noexcept
     {
-        const Controls& cs = p.controls();
+        const Controls& cs = current_->controls();
         for (int c = 0; c < kMaxControls; ++c)
         {
-            const Control& info = cs[static_cast<std::size_t>(c)];
-            if (!info.used)
+            if (!cs[static_cast<std::size_t>(c)].used)
                 continue;
-            const Glide& g = glide_[static_cast<std::size_t>(c)];
-            if (streaming_[static_cast<std::size_t>(c)])
-            {
-                const float* buf = streamBuf_.data() + static_cast<std::size_t>(c) * static_cast<std::size_t>(maxBlock_);
-                p.setStream(c, buf + offset, instance);
-                p.setValue(c, g.tgt, instance);
-            }
-            else
-            {
-                p.setStream(c, nullptr, instance);
-                p.setValue(c, g.cur, instance);
-            }
+            const float* stream = streamAt(c, at);
+            current_->setStream(c, stream, instance);
+            current_->setValue(c, stream != nullptr ? glide_[static_cast<std::size_t>(c)].tgt : dialAt(c, at), instance);
         }
+    }
+
+    void Engine::feedEvent(Voice& v) noexcept
+    {
+        if (v.patch == nullptr || v.patch != current_ || v.released || (v.fed == feedGen_ && !streamingNow_))
+            return;
+        feed(callAt_, v.instance);
+        v.fed = 0;                                   // its next part's own feed, whatever this one wrote
     }
 
     void Engine::callCircuits(int at, int instance) noexcept
@@ -589,13 +600,9 @@ namespace playground
         if (current_ == nullptr)
             return;
         const uint64_t bound = current_->circuitSlots();
-        const int s = std::clamp(at, 0, std::max(maxBlock_ - 1, 0));
         for (int c = 0; c < kMaxControls; ++c)
             if ((bound & slotBit(c)) != 0)
-                circuitPlain_[static_cast<std::size_t>(c)] =
-                    streaming_[static_cast<std::size_t>(c)] && at >= 0
-                        ? streamBuf_[static_cast<std::size_t>(c) * static_cast<std::size_t>(maxBlock_) + static_cast<std::size_t>(s)]
-                        : glide_[static_cast<std::size_t>(c)].cur;
+                circuitPlain_[static_cast<std::size_t>(c)] = dialAt(c, at);
         current_->setCircuits(circuitPlain_.data(), instance);
         if (instance >= 0 && instance < Patch::kInstances)
             instanceSwitch_[static_cast<std::size_t>(instance)] = switchGen_;   // its switches there, or ramping there
@@ -631,6 +638,8 @@ namespace playground
             if (at == kNever || at < switchUntil_)
                 instanceSwitch_[static_cast<std::size_t>(v.instance)] = kSwitchesUnknown;   // its ramp cut short
         }
+        else if (v.patch != nullptr && v.patch == old_ && !v.released && v.instance >= 0 && v.instance < Patch::kInstances)
+            unstopped_[static_cast<std::size_t>(v.instance)] = true;   // its stop() is owed, should the Engine go back
         voiceEndedAt_ = at;
         v = Voice{};
     }
@@ -642,7 +651,7 @@ namespace playground
         {
             if (streamingNow_ || effectFed_ != feedGen_)   // the dials as they are now, unless the instance has them
             {
-                feed(p, 0, -1);
+                feed(0, -1);
                 effectFed_ = feedGen_;
             }
             p.process(left, right, n);
@@ -668,7 +677,7 @@ namespace playground
             const int b = next < until ? static_cast<int>(std::min<uint64_t>(static_cast<uint64_t>(n), next - clock_)) : n;
             if (streamingNow_ || effectFed_ != feedGen_)
             {
-                feed(p, a, -1);
+                feed(a, -1);
                 effectFed_ = feedGen_;
             }
             if (a > 0)
@@ -779,7 +788,7 @@ namespace playground
         blockFlags_ |= BlockStat::alert;
     }
 
-    bool Engine::revert(int at) noexcept
+    bool Engine::revert(int at, int from) noexcept
     {
         if (old_ == nullptr || old_->stopped() != Patch::Method::none || current_ == nullptr)
             return false;
@@ -794,6 +803,21 @@ namespace playground
         instanceSwitch_.fill(kSwitchesUnknown);
         circuitUntil_ = switchUntil_ = 0;
         effectCalledAt_ = kNever;
+        if (current_->circuitRamps() && heldFor_ == current_)
+        {
+            // But those still sounding: a ramp's worth of first calls would step a switch on its way (or flipped since)
+            // under the sound, so they get a window of calls, a step of it a tick, as after a switch's change.
+            circuitUntil_ = switchUntil_ = gridCeil(clock_ + static_cast<uint64_t>(from))
+                                           + static_cast<uint64_t>(kGrid) * static_cast<uint64_t>(circuitTicks_);
+            if constexpr (kInstrument)
+            {
+                for (const Voice& v : voices_)
+                    if (v.patch == current_)
+                        instanceGen_[static_cast<std::size_t>(v.instance)] = circuitGen_;
+            }
+            else
+                instanceGen_[0] = circuitGen_;
+        }
         for (int c = 0; c < kMaxControls; ++c)       // the stopped one holds still (it is called no more)
             old_->setStream(c, nullptr);
         return true;
@@ -803,7 +827,7 @@ namespace playground
     {
         if (current_ == nullptr || stopNoted_ || current_->stopped() == Patch::Method::none)
             return;
-        if (!revert(at))
+        if (!revert(at, std::max(resume, 0)))
         {
             noteStop(at, false);
             return;
@@ -816,7 +840,10 @@ namespace playground
             // it); after them, from what its instances hold, gliding to where the dials are now (resumeGlides).
             // Nothing steps, and no glide advances twice in a block.
             if (resume >= 0)
+            {
                 resumeGlides(resume);
+                syncHost(resume);                    // what starts again reads the Host block at its own sample
+            }
             callAt_ = resume;                        // -1: a circuit's first call at the dials the last block left
             // Its Shared's notes as the swap left them (Engine.h, "Shared on its own"): those let go since end now (or
             // when the pedal comes up); the held keys' end and begin again as they start again below. (Those let go
@@ -831,26 +858,40 @@ namespace playground
                     else
                         sharedNoteOff(k, callAt_);
                 }
+            // Its voices that ended while it went have the stop() they were not given then: each start() has one.
+            for (int i = 0; i < Patch::kInstances; ++i)
+                if (unstopped_[static_cast<std::size_t>(i)])
+                {
+                    unstopped_[static_cast<std::size_t>(i)] = false;
+                    feed(callAt_, i);
+                    current_->stop(i);
+                }
             restartHeld();
             stopCheck(at, resume);                   // one that stops at once: no other to go back to now
         }
     }
 
+    void Engine::resumeHeld() noexcept
+    {
+        if (current_ == nullptr || heldFor_ != current_)
+            return;                                  // the glides were never aimed for it: they snap to its dials
+        // Its dials as its instances have held them since the swap: the next glides go from there (no snap: they are its).
+        for (int c = 0; c < kMaxControls; ++c)
+        {
+            Glide& g = glide_[static_cast<std::size_t>(c)];
+            g.cur = g.tgt = heldDials_[static_cast<std::size_t>(c)];
+            g.inc = 0.0f;
+            g.left = 0;
+        }
+        carryOver_ = heldCarryOver_;
+        fedPatch_ = current_;
+        switchGen_ = ++switchCount_;                 // not the stopped program's: every instance's switches are unknown
+        ++feedGen_;                                  // every instance fed again
+    }
+
     void Engine::resumeGlides(int from) noexcept
     {
-        if (heldFor_ == current_)
-        {
-            // Its dials as its instances have held them since the swap, gliding from there (no snap: they are its).
-            for (int c = 0; c < kMaxControls; ++c)
-            {
-                Glide& g = glide_[static_cast<std::size_t>(c)];
-                g.cur = g.tgt = heldDials_[static_cast<std::size_t>(c)];
-                g.inc = 0.0f;
-                g.left = 0;
-            }
-            carryOver_ = heldCarryOver_;
-            fedPatch_ = current_;
-        }
+        resumeHeld();
         glideControls(blockN_, std::clamp(from, 0, blockN_));   // (else a snap to its dials: they were another's)
         ++feedGen_;                                  // every instance of it fed again: the swap took their streams
     }
@@ -875,7 +916,8 @@ namespace playground
             if constexpr (kInstrument)
                 for (const Event& e : events)        // a block of 0 samples still plays its events
                 {
-                    callAt_ = -1;                    // a circuit call: the dials as the last block left them
+                    callAt_ = -1;                    // the dials as the last block left them
+                    syncHost(0);
                     heard(e);
                     if (e.kind == EventKind::noteOn)
                         noteOn(e.note, e.velocity);
@@ -1455,8 +1497,9 @@ namespace playground
             takeProbes();                            // current_'s calls only
             if (current_->stopped() != Patch::Method::none && !stopNoted_)
             {
-                if (revert(0))
+                if (revert(0, n))
                 {
+                    resumeHeld();                    // its dials glide on from where it held them, from the next block
                     // The program it replaced plays on: its output (the old side's) the new side's now, the stopped
                     // one's exit the old side's, and the crossfade turned back from where it stands (smootherstep is
                     // symmetric: the weight becomes 1 - w, sample for sample).
@@ -1596,6 +1639,7 @@ namespace playground
             {
                 live->key = key;
                 live->pedal = false;                 // a key holds it now
+                feedEvent(*live);
                 current_->legato(live->instance, static_cast<float>(key), std::clamp(velocity, 0.0f, 1.0f));
                 return;
             }
@@ -1616,6 +1660,7 @@ namespace playground
                 continue;
             if (v.key == key && !v.released)
             {
+                feedEvent(v);
                 current_->stop(v.instance);
                 v.released = true;
             }
@@ -1628,6 +1673,7 @@ namespace playground
         if (sounding >= Patch::kVoices)
             if (Voice* victim = oldestReleased != nullptr ? oldestReleased : oldest; victim != nullptr)
             {
+                feedEvent(*victim);
                 stopVoice(*victim);                  // at once: a key-up after it finds no voice to stop
                 victim->fading = true;
                 victim->fall = victim->gain / static_cast<float>(stealFade_);
@@ -1643,6 +1689,7 @@ namespace playground
             if (quietest == nullptr)
                 return;
             instance = quietest->instance;
+            feedEvent(*quietest);
             stopVoice(*quietest);                    // its stop() before the new note's start, when it had none
             freeVoice(*quietest, kNever);            // cut short: its instance is called afresh
             ++frame_.steals;
@@ -1655,7 +1702,7 @@ namespace playground
                 v.instance = instance;
                 v.key = key;
                 v.age = ++noteCount_;
-                feed(*current_, 0, instance);
+                feed(callAt_, instance);             // (a program that came this block: the dials its glides snap to)
                 v.fed = feedGen_;
                 // The circuit dials, before its start, when its instance has not had them (Engine.h): unless the
                 // program came this block (a held key started again) and the dials are not its yet, which its first
@@ -1704,6 +1751,7 @@ namespace playground
         for (Voice& v : voices_)
             if (&v != keep && v.patch != nullptr && v.patch == current_ && !v.fading && !v.exiting)
             {
+                feedEvent(v);
                 stopVoice(v);                        // its stop() first, when it had none
                 v.fading = true;
                 v.fall = v.gain / static_cast<float>(stealFade_);
@@ -1771,6 +1819,7 @@ namespace playground
                     if (legato)
                     {
                         live->key = back;
+                        feedEvent(*live);
                         current_->legato(live->instance, static_cast<float>(back), std::clamp(velocity, 0.0f, 1.0f));
                     }
                     else
@@ -1784,6 +1833,7 @@ namespace playground
                     v.pedal = true;                  // the pedal holds it; its stop comes when the pedal goes up
                     continue;
                 }
+                feedEvent(v);
                 current_->stop(v.instance);
                 v.released = true;
             }
@@ -1818,6 +1868,7 @@ namespace playground
                 for (Voice& v : voices_)             // the pedal up: the keys let go meanwhile stop now
                     if (v.patch != nullptr && v.pedal && !v.released)
                     {
+                        feedEvent(v);
                         v.patch->stop(v.instance);
                         v.released = true;
                         v.pedal = false;
@@ -1925,6 +1976,7 @@ namespace playground
         for (Voice& v : voices_)
             if (v.patch != nullptr && v.patch == current_ && !v.released)
             {
+                feedEvent(v);
                 current_->stop(v.instance);
                 v.released = true;
                 v.pedal = false;
@@ -1970,7 +2022,7 @@ namespace playground
             std::fill(voiceR_.begin(), voiceR_.begin() + len, 0.0f);
             if (v.patch == current_ && (streamingNow_ || v.fed != feedGen_))   // else it has the dials already
             {
-                feed(*current_, from, v.instance);
+                feed(from, v.instance);
                 v.fed = feedGen_;
             }
             if (v.patch == current_ && current_->circuits())   // the circuit dials (Engine.h): a first call, else the grid's

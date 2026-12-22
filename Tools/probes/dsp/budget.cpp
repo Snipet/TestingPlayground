@@ -22,11 +22,16 @@
 //            LATER: one that stops at its fourth block, the swap still under way (an effect's crossfade turned back from
 //            where it stood, the stopped side's exit under it, from its own last samples; an instrument's old voices
 //            fading): no step larger than the signal's, and then the program before alone (an effect: the same bits as
-//            it alone)
+//            it alone). STARTS: an instrument's voices of the program before that ended during the swap (one that ends
+//            by itself; every one, in a block longer than the fade) have their stop() as the Engine goes back, so once
+//            every key is up each start() has had one
 //   GLIDE    an instrument's dial gliding as it goes back: from its start() at the block's start, the glide goes on as
 //            if nothing had stopped (it advances once a block); from a voice's part mid-block, the program gone back to
-//            goes on from the value its instances held since the swap, gliding to the dial's new value from the part's
-//            end (no snap)
+//            goes on from the value its instances held since the swap (where the dial was then, part of its way),
+//            gliding to the dial's new value from the part's end (no snap); the held key's start() and its Shared's
+//            noteOn read that value and that sample's beat, whichever part of the block the stop came in, though the
+//            stopped program's dial was gliding over another range. An effect's dial that moves in the crossfade, or
+//            glides as the swap comes: gone back to, it glides on from where it was held, with no step
 //   RUN      through a Compiler with an audio thread: a RUN of a program that stops at once fails (ok false, stopped,
 //            its message) and the program before plays on (the status's program, the Engine's); a RUN of one that stops
 //            only when a dial turns: ok, and once it turns, a status of its own says it stopped, and the program
@@ -661,6 +666,53 @@ PROBE(dsp, budget)
         }
     }
 
+    // ---- STARTS: a voice that ended while the swap ran, its program then gone back to --------------------------------
+    if constexpr (kInstrument)
+    {
+        // Two keys held; key 60's voice falls silent `decay` samples on (0: never) and its process then says it ended.
+        // The program after stops past its `stopsAt`th sample.
+        const auto counted = [&](const std::string& key, int size, int blocks, int decay, int stopsAt) {
+            const std::string counts =
+                "module Shared\n{\n    int starts, stops;\n};\n\nmodule Voice\n{\n    Shared* shared;\n    int left0;\n    bool held;\n"
+                "    void start(float note, float velocity)\n    {\n        shared->starts += 1;\n        held = true;\n"
+                "        left0 = note == 60 ? " + std::to_string(decay) + " : 0;\n    }\n"
+                "    void stop()\n    {\n        shared->stops += 1;\n        held = false;\n    }\n"
+                "    bool process(float* restrict left, float* restrict right, int n)\n    {\n        if (left0 > 0)\n        {\n"
+                "            left0 -= n;\n            if (left0 <= 0)\n                return false;\n        }\n        return held;\n    }\n};\n";
+            const std::string stopping = voice(kSpinField, "        count = count + n;\n        if (count > " + std::to_string(stopsAt)
+                                                               + ")\n            while (1)\n                spins = spins + 1;\n");
+            pg::Engine engine;
+            engine.prepare(kFs, size);
+            engine.offer(compiled(counts, 1));
+            engine.prepare(kFs, size);
+            const auto play = [&](const std::vector<pg::Event>& events) {
+                probe::Stereo out(static_cast<std::size_t>(size));
+                float* ch[2] = { out.l.data(), out.r.data() };
+                engine.process(ch, 2, size, events);
+            };
+            const auto shared = [&engine](const char* path) {
+                for (const pg::Patch::Field& f : engine.playingPatch()->fieldMap())
+                    if (f.path == path)
+                        return static_cast<int64_t>(engine.playingPatch()->read(f, 0));
+                return int64_t{ -1 };
+            };
+            play({ { 0, pg::EventKind::noteOn, 60, 0.8f }, { 0, pg::EventKind::noteOn, 64, 0.8f } });
+            for (int k = 1; k < blocks; ++k)
+                play({});
+            engine.offer(compiled(stopping, 2), true);
+            for (int k = 0; k < 2048 / size + 2; ++k)
+                play({});
+            pg::Engine::Stopped st;
+            P.eq(key + ".reverted", engine.lastStop(st) && st.program == 2 && st.reverted && engine.playingProgram() == 1 ? 1 : 0, 1);
+            play({ { 0, pg::EventKind::noteOff, 60, 0.0f }, { 0, pg::EventKind::noteOff, 64, 0.0f } });
+            play({});
+            P.eq(key + ".started_again", shared("shared->starts"), int64_t{ 4 });
+            P.eq(key + ".a_stop_each", shared("shared->stops"), int64_t{ 4 });
+        };
+        counted("starts.ends_by_itself", kBlock, 26, 26 * kBlock + 64, 600);
+        counted("starts.block_past_the_fade", 2048, 2, 0, 1200);
+    }
+
     // ---- GLIDE: an instrument's dial gliding as the Engine goes back ------------------------------------------------
     if constexpr (kInstrument)
     {
@@ -697,7 +749,7 @@ PROBE(dsp, budget)
             block(engine, 0.0f, true);
             for (int k = 1; k < 4; ++k)
                 block(engine, 0.0f);
-            block(engine, 1.0f);                             // A's glide to 1 starts: its target what A then holds
+            block(engine, 1.0f);                             // A's glide to 1 starts: 256 of its 960 samples, where A holds
             engine.offer(compiled(voice(dial + kSpinField, keep + kSpinAfter600), 2), true);
             block(engine, 1.0f);                             // B: its dials snap to 1
             block(engine, 1.0f);
@@ -708,10 +760,85 @@ PROBE(dsp, budget)
             const int from = static_cast<int>(st.at) - 7 * kBlock;   // its part's first sample in the block
             P.in("glide.part.mid_block", from, 1.0, kBlock - 1.0);
             const int to = from + 16;
-            const double want = 1.0 - static_cast<double>(kBlock - to) * 0.5 * step;   // from 1, what A held, to 0.5
+            const double held = 256.0 * step;
+            const double want = held + static_cast<double>(kBlock - to) * (0.5 - held) * step;   // from what A held to 0.5
             const double seen = newestVoiceField(engine, "seen");
             P.in("glide.part.from_what_it_held", seen, want - 1e-4, want + 1e-4);
-            std::printf("glide: from a part at %d, %.4f at the block's end (from 1 to 0.5 from %d: %.4f)\n", from, seen, to, want);
+            std::printf("glide: from a part at %d, %.4f at the block's end (from %.4f to 0.5 from %d: %.4f)\n", from, seen, held, to, want);
+        }
+        for (const int part : { 7, 15 })                     // of the block's sixteen: one mid-block, and its last
+        {
+            // A over 0 to 1, still at 0.5, its hooks keeping the dial and the beat; B's dial over 20 to 20000, gliding
+            // in the block its process stops in, at that part. A's held key starts again at the part's end, from 0.5 on
+            // the way to 0.6 (at the block's end: no glide yet).
+            const std::string hooks = "#include \"host.fm\"\nmodule Shared\n{\n    param float level;\n    float at;\n"
+                                      "    void noteOn(float note, float velocity) { at = level[0]; }\n};\n\n"
+                                      "module Voice\n{\n    Shared* shared;\n    Host* host;\n"
+                                      "    param float level [[fminus::range(0, 1)]] [[fminus::default(0)]];\n    float at, beat;\n"
+                                      "    void start(float note, float velocity)\n    {\n        at = level[0];\n        beat = host->beat;\n    }\n"
+                                      "    bool process(float* restrict left, float* restrict right, int n) { return true; }\n};\n";
+            const std::string wide = voice("    param float freq [[fminus::range(20, 20000)]] [[fminus::default(20)]];\n" + std::string(kSpinField),
+                                           "        count = count + n;\n        if (count > " + std::to_string(kBlock + 16 * part)
+                                               + ")\n            while (1)\n                spins = spins + 1;\n");
+            const std::string key = "glide.restart" + std::to_string(part);
+            pg::Engine engine;
+            engine.prepare(kFs, kBlock);
+            engine.offer(compiled(hooks, 1));
+            engine.prepare(kFs, kBlock);
+            block(engine, 0.5f, true);
+            for (int k = 1; k < 4; ++k)
+                block(engine, 0.5f);
+            engine.offer(compiled(wide, 2), true);
+            block(engine, 0.5f);
+            block(engine, 0.6f);
+            pg::Engine::Stopped st;
+            P.eq(key + ".reverted", engine.lastStop(st) && st.program == 2 && st.reverted
+                                        && st.at == static_cast<uint64_t>(5 * kBlock + 16 * part) ? 1 : 0, 1);
+            const int from = 16 * (part + 1);                // in the block, where the held key starts again
+            const double want = 0.5 + (from < kBlock ? 0.1 * step : 0.0);
+            P.near(key + ".start", newestVoiceField(engine, "at"), want, 1e-5);
+            P.near(key + ".shared_note_on", newestVoiceField(engine, "shared->at"), want, 1e-5);
+            P.near(key + ".beat", newestVoiceField(engine, "beat"), (5.0 * kBlock + from) * 2.0 / kFs, 1e-6);
+        }
+    }
+    else
+    {
+        // The input held at 1 through a gain at 0, then 1: moved a block before the swap (gliding as it comes) or one
+        // after it (in the crossfade). The program after, the same, stops in its third block.
+        const std::string gain = "    param float gain [[fminus::range(0, 1)]] [[fminus::default(0)]];\n";
+        const auto turned = [&gain](const std::string& extra, const std::string& before) {
+            return "module Effect\n{\n" + gain + extra + "    void process(float* restrict left, float* restrict right, int n)\n    {\n" + before
+                 + "        for (int i = 0; i < n; ++i)\n        {\n            left[i] = gain[i] * left[i];\n"
+                   "            right[i] = gain[i] * right[i];\n        }\n    }\n};\n";
+        };
+        for (const bool before : { true, false })
+        {
+            const std::string key = before ? "glide.effect_gliding" : "glide.effect_in_the_fade";
+            pg::Engine engine;
+            engine.prepare(kFs, kBlock);
+            engine.offer(compiled(turned("", ""), 1));
+            engine.prepare(kFs, kBlock);
+            probe::Stereo out(24 * kBlock);
+            std::fill(out.l.begin(), out.l.end(), 1.0f);
+            out.r = out.l;
+            const int swap = 8, moves = before ? swap - 1 : swap + 1;
+            for (int k = 0; k < 24; ++k)
+            {
+                if (k == swap)
+                    engine.offer(compiled(turned(kSpinField, "        count = count + n;\n        if (count > 512)\n            while (1)\n"
+                                                             "                spins = spins + 1;\n"), 2), true);
+                std::array<float, pg::kMaxControls> norm{};
+                norm[0] = k >= moves ? 1.0f : 0.0f;
+                engine.setControls(norm);
+                float* ch[2] = { out.l.data() + k * kBlock, out.r.data() + k * kBlock };
+                engine.process(ch, 2, kBlock, {});
+            }
+            pg::Engine::Stopped st;
+            P.eq(key + ".reverted", engine.lastStop(st) && st.program == 2 && st.reverted && engine.playingProgram() == 1 ? 1 : 0, 1);
+            const double most = maxStepOf(out, kBlock, out.size() - kBlock);
+            P.le(key + ".no_step", most, 0.006);
+            P.near(key + ".gets_there", static_cast<double>(out.l.back()), 1.0, 0.0);
+            std::printf("%s: the largest step %.4f\n", key.c_str(), most);
         }
     }
 
