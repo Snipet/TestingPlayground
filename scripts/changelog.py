@@ -502,8 +502,9 @@ def fold(root: Path, date: str | None) -> int:
               f"and removed {'it' if len(entries) == 1 else 'them'}:\n{describe(entries)}")
     if date is not None:
         print(f"Moved everything under `{UNRELEASED}` into `## {date}`.")
-    paths = " ".join([CHANGELOG.as_posix()] + [e.path.relative_to(root).as_posix() for e in entries])
-    print(f"Commit {CHANGELOG}" + (" and the removals" if entries else "") + f" (git add -A -- {paths}).")
+    # The entries' folder, not their names: git add refuses a path that is gone from the tree and the index alike.
+    stage = f"git add -A -- {CHANGELOG} {ENTRIES_DIR.as_posix()}" if entries else f"git add -- {CHANGELOG}"
+    print(f"Commit {CHANGELOG}" + (" and the removals" if entries else "") + f" ({stage}).")
     return 0
 
 
@@ -639,6 +640,16 @@ def selftest(_: argparse.Namespace) -> int:
             raise RuntimeError(f"git {' '.join(args)}: {r.stderr.strip()}")
         return r.stdout
 
+    def stages(root: Path, said: str) -> bool:
+        """Whether the `git add` a fold or a cut says to run works, with CHANGELOG.md and nothing left unstaged."""
+        m = re.search(r"\(git (add [^)]+)\)", said)
+        if m is None:
+            return False
+        r = subprocess.run(["git", "-C", str(root), *m.group(1).split()], capture_output=True, text=True, env=env,
+                           check=False)
+        status = g(root, "status", "--porcelain").splitlines()
+        return r.returncode == 0 and "M  CHANGELOG.md" in status and all(line[1] == " " for line in status)
+
     tmp = Path(tempfile.mkdtemp(prefix="changelog-selftest-"))
     try:
         # ---- check: what is refused ----
@@ -768,6 +779,7 @@ def selftest(_: argparse.Namespace) -> int:
         expect("zeta.md" not in status, "fold: a staged entry taken out of the index too")
         expect("delta.md" not in status, "fold: an untracked entry unlinked")
         expect("Folded 7 entries" in r.stdout and "Commit CHANGELOG.md" in r.stdout, "fold: says what it did")
+        expect(stages(repo, r.stdout), "fold: the git add it says stages the changelog and the removals")
         r = run(repo, "fold")
         expect(r.returncode == 0 and (repo / CHANGELOG).read_text() == after, "fold: again changes nothing")
 
@@ -787,6 +799,7 @@ def selftest(_: argparse.Namespace) -> int:
                + "Claude Desktop extension: **0.20.0** (was 0.16.0).\n\n" + entry_text("Eta") + "\n" + body
                + "\n" + OLDER, "cut: folds, then the day's section below an empty Unreleased")
         expect(not (repo / ENTRIES_DIR / "eta.md").exists(), "cut: the entry file gone")
+        expect(stages(repo, r.stdout), "cut: the git add it says works for an entry never committed")
         r = run(repo, "cut", "--date", "2026-03-02")
         expect(r.returncode == 1 and "nothing" in r.stderr and (repo / CHANGELOG).read_text() == cut,
                "cut: refuses an empty Unreleased")
@@ -858,6 +871,7 @@ def selftest(_: argparse.Namespace) -> int:
         expect(r.returncode == 0 and cutted == PREAMBLE + "## Unreleased\n\n## 2026-01-05\n"
                + folded.split("## Unreleased\n", 1)[1].split("## Version", 1)[0] + released,
                "cut: the day's section above the release's heading")
+        expect(stages(rel, r.stdout), "cut: the git add it says works with no entry folded")
 
         bad_headings = {
             "## Version 0.2 (2026-01-09)": "not a release's heading",

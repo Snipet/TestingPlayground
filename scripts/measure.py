@@ -43,8 +43,9 @@
   measure.py objc --build <dir> [--json <file>] [--md <file>]
       macOS: the Objective-C classes each bundle's binary defines (`nm -U -j`, _OBJC_CLASS_$_<name>). A host loads
       both products' plug-in bundles into one process, where a class name is process-wide (CLAUDE.md, "What users
-      have must not change"): exit 1 when a name is defined by the VST3s or AUs of more than one product. The
-      Standalones' classes are listed too, but two apps are two processes: they never fail.
+      have must not change"): exit 1 when a name is defined by the VST3s or AUs of more than one product, or when one
+      of those is missing or nm could not read it (nothing was compared then). The Standalones' classes are listed
+      too, but two apps are two processes: they never fail.
 
 products/*.cmake are the working folder's when it has them, else this repository's. Nothing here reads anything but
 the build folder, the JSON named and those, or writes anything but the files named (and, for graft, the tree).
@@ -568,13 +569,14 @@ def stack(args):
 
 def objc(args):
     """A host loads the plug-in bundles (every VST3 and AU, of both products) into one process, where a class name is
-    process-wide: a name two products' plug-in bundles both define fails. Each Standalone is a process of its own, so
-    its classes are listed and never fail. nm sees the classes compiled in; JUCE makes its own at run time, under
+    process-wide: a name two products' plug-in bundles both define fails, and so does a plug-in bundle whose classes
+    could not be read. Each Standalone is a process of its own, so its classes are listed and never fail. nm sees the classes compiled in; JUCE makes its own at run time, under
     random names, so none of those is listed."""
     build = os.path.abspath(args.build)
     plugin_classes = {}
     standalone_classes = {}
     rows = []
+    unread = []  # the plug-in bundles whose classes nothing said, with why
     for key, name, _ in products():
         art = os.path.join(build, name + "_artefacts", "*")
         binaries = {
@@ -585,10 +587,20 @@ def objc(args):
         plugin_classes[name] = set()
         standalone_classes[name] = set()
         for fmt, binary in binaries.items():
+            why = None
             if binary is None:
-                rows.append({"product": name, "format": fmt, "binary": None, "classes": None})
+                why = "missing"
+            else:
+                r = subprocess.run(["nm", "-U", "-j", binary], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   text=True)
+                if r.returncode != 0:
+                    why = "not read (nm: exit %d)" % r.returncode
+                    print("nm %s: exit %d\n%s" % (binary, r.returncode, r.stderr.strip()), file=sys.stderr)
+            if why is not None:
+                rows.append({"product": name, "format": fmt, "binary": binary, "classes": None, "why": why})
+                if fmt != "Standalone":
+                    unread.append("%s's %s (%s)" % (name, fmt, why))
                 continue
-            r = subprocess.run(["nm", "-U", "-j", binary], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             names = sorted({line.strip()[len("_OBJC_CLASS_$_"):] for line in r.stdout.splitlines()
                             if line.strip().startswith("_OBJC_CLASS_$_")})
             (standalone_classes if fmt == "Standalone" else plugin_classes)[name].update(names)
@@ -604,7 +616,7 @@ def objc(args):
 
     shared = across(plugin_classes)
     standalones = across(standalone_classes)
-    report = {"bundles": rows, "shared_by_plugins": shared, "shared_by_standalones": standalones}
+    report = {"bundles": rows, "shared_by_plugins": shared, "shared_by_standalones": standalones, "unread": unread}
     md = ["### Objective-C classes (macOS)", "",
           "Classes compiled into each binary (`nm`; JUCE makes its own at run time under random names). A host loads "
           "every product's VST3 and AU into one process, where a class name is process-wide: a name two products' "
@@ -613,7 +625,7 @@ def objc(args):
           "| Product | Bundle | Classes | Names |", "| --- | --- | ---: | --- |"]
     for r in rows:
         if r["classes"] is None:
-            md.append("| %s | %s | missing | |" % (r["product"], r["format"]))
+            md.append("| %s | %s | %s | |" % (r["product"], r["format"], r["why"]))
         else:
             shown = ", ".join(r["classes"][:12]) + (", ..." if len(r["classes"]) > 12 else "")
             md.append("| %s | %s | %d | %s |" % (r["product"], r["format"], len(r["classes"]), shown))
@@ -621,13 +633,15 @@ def objc(args):
     if shared:
         md.append("**Shared by the plug-in bundles of more than one product (a host would load both): "
                   + "; ".join("%s (%s)" % (c, ", ".join(ps)) for c, ps in shared.items()) + "**")
-    else:
+    if unread:
+        md.append("**Not compared: " + "; ".join(unread) + "**")
+    elif not shared:
         md.append("No class is defined by the plug-in bundles of more than one product.")
     if standalones:
         md.append("The Standalones share " + ", ".join(standalones)
                   + ": two apps, two processes, so they never meet (information, not a failure).")
     write(args, report, md)
-    return 1 if shared else 0
+    return 1 if shared or unread else 0
 
 
 def write(args, report, md):

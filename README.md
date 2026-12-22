@@ -3107,7 +3107,7 @@ Tools/wheel-dump/        wheel-dump, a developer's tool (outside `all`, never in
                          and live values beside WheelMap.h's table ("A racing wheel")
 Tools/editor-bench/      <Name>EditorBench, a developer's tool (outside `all`, never installed): editors opened one
                          after another, their time to the first frame and the memory, as JSON ("Measuring a build")
-scripts/                 plugin.py (the products' identities: info, add, rename, codesign, notarize), test.sh,
+scripts/                 plugin.py (the products' identities: info, add, rename), test.sh,
                          import-factory.py (factory projects from a projects folder and a name map, into a staging
                          folder of yours),
                          sync-dsp-core.sh, install.sh, package.sh (the installer .pkg; --installer: the installer
