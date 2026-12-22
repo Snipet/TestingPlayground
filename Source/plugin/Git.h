@@ -3,8 +3,10 @@
 // plugin/Run.h (an argument list, never a shell; no handle of the host's) with the fixed environment and options
 // CLAUDE.md's "Git" section gives (no prompt, ssh in batch mode, only https and ssh remotes, no `ext::`, no hook, no
 // fsmonitor, no automatic gc, C's messages), a timeout (kNetworkMs for what reaches a remote, kLocalMs for the rest)
-// and the caller's cancel flag. Nothing is thrown: a failure comes back as an Outcome whose `why` holds git's own last
-// lines, as they are. Calls block for as long as git runs: never on the audio or the message thread.
+// and the caller's cancel flag. Nothing is thrown: a failure comes back as an Outcome whose `why` holds git's own lines
+// (the last ones and the first that says what failed), as they are. A git that had to be ended by force (run::Result's
+// `forced`) leaves the lock it held on the index: it is taken away, unless it was there before that git ran. Calls block
+// for as long as git runs: never on the audio or the message thread.
 //
 // Finding git (find()): the path given (the user's, from Settings), else <PREFIX>GIT (the probes': CMake's
 // GIT_EXECUTABLE), else the platform's places: macOS /opt/homebrew/bin/git, /usr/local/bin/git, then /usr/bin/git only
@@ -43,7 +45,7 @@ namespace playground::git
     {
         std::string git;                               // its path (Found::path)
         std::string folder;                            // the working folder: git -C <folder>
-        const std::atomic<bool>* cancel = nullptr;     // set: the running git is killed
+        const std::atomic<bool>* cancel = nullptr;     // set: the running git is ended
         bool allowFile = false;                        // GIT_ALLOW_PROTOCOL gains file (the probes' file:// remotes)
         int localMs = kLocalMs, networkMs = kNetworkMs;
         std::size_t outLimit = std::size_t{ 1 } << 20; // git's stdout kept (show() reads a sample's bytes through it)
@@ -73,16 +75,30 @@ namespace playground::git
     // of the rest, for what they do not cover (the probes read commits' bodies through it).
     Outcome call(const Context& c, const std::vector<std::string>& args, bool network = false);
 
-    // `git init` in the folder (made when missing), its first branch `branch`.
+    // `git init` in the folder (made when missing), its first branch `branch`; ignoreSystemFiles too, as clone's.
     Outcome init(const Context& c, const std::string& branch);
 
-    // Everything in the folder added (`add -A`) and committed: `message`, then a blank line and each trailer as
-    // "Key: value" (a key of letters, digits and '-'; one line each); `whenMs` (ms since 1970, 0: now) its author's
-    // and committer's date. With nothing changed the commit is made all the same (`allowEmpty`) or refused. `sha`: the
-    // commit made. Git's own user.name and user.email commit; unset, it fails, and `why` says how to set them.
+    // The files a system's file manager leaves in a folder it shows (.DS_Store, Thumbs.db, desktop.ini) are no part of a
+    // repository: committed, each computer's own would stand in the way of every pull. ignoreSystemFiles names them, and
+    // a half-written file of the plugin's (ProjectTree.cpp's .part), in the folder's own .git/info/exclude, each line
+    // once and the user's lines kept, so that no `add -A` takes one and an untracked one never stops a fast-forward.
+    // systemFile: whether a path's last part is one; systemFiles(): pathspecs that match them in any folder.
+    void ignoreSystemFiles(const Context& c);
+    bool systemFile(const std::string& path);
+    const std::vector<std::string>& systemFiles();
+
+    // Everything in the folder added (`add -A`; the files `named` too, whatever the user's ignore rules say of them) and
+    // committed: `message`, then a blank line and each trailer as "Key: value" (a key of letters, digits and '-'; one
+    // line each); `whenMs` (ms since 1970, 0: now) its author's and committer's date. With nothing changed the commit is
+    // made all the same (`allowEmpty`) or refused. `sha`: the commit made. Git's own user.name and user.email commit;
+    // unset, it fails, and `why` says how to set them.
     Outcome commitAll(const Context& c, const std::string& message, std::int64_t whenMs,
                       const std::vector<std::pair<std::string, std::string>>& trailers, std::string* sha = nullptr,
-                      bool allowEmpty = true);
+                      bool allowEmpty = true, const std::vector<std::string>& named = {});
+
+    // Those of `paths` (relative, '/' between parts) that differ from HEAD's commit in the folder or the index: changed,
+    // new there and not committed, or gone.
+    Outcome changed(const Context& c, const std::vector<std::string>& paths, std::vector<std::string>& differ);
 
     // `git remote add <name> -- <address>` (the address checked first).
     Outcome addRemote(const Context& c, const std::string& name, const std::string& address);
@@ -99,7 +115,8 @@ namespace playground::git
     Outcome push(const Context& c, const std::string& remote, const std::string& branch, bool setUpstream = false);
 
     // Commits on HEAD the remote's branch (as last fetched) lacks, and the other way round. A side that is missing
-    // (no commit yet, never fetched) counts its commits against nothing.
+    // (no commit yet, never fetched) counts its commits against nothing; a git that was ended or failed is that failure,
+    // never a missing side.
     struct Counts
     {
         int ahead = 0, behind = 0;
@@ -110,7 +127,8 @@ namespace playground::git
     Outcome fastForward(const Context& c, const std::string& remote, const std::string& branch);
 
     // `git clone` of `address` into `folder` (its parent must exist; the folder must not, or be empty), its `branch`
-    // when one is given. The Context's own folder is not used.
+    // when one is given; the remote named origin, whatever the user's clone.defaultRemoteName. The Context's own folder
+    // is not used.
     Outcome clone(const Context& c, const std::string& address, const std::string& folder,
                   const std::string& branch = {});
 
@@ -133,7 +151,8 @@ namespace playground::git
     // `rev`'s commit ("" when it names none here); treeOf: its tree's id.
     std::string resolve(const Context& c, const std::string& rev);
     std::string treeOf(const Context& c, const std::string& rev);
-    // The branch HEAD is on ("" detached or none).
+    // The branch HEAD is on ("" detached or none; the first one tells that from a git that failed).
+    Outcome currentBranch(const Context& c, std::string& branch);
     std::string currentBranch(const Context& c);
 
     // HEAD's commit ("" none yet).

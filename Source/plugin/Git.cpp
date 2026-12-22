@@ -10,6 +10,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <mutex>
 #include <optional>
 #include <random>
@@ -74,7 +76,8 @@ namespace playground::git
             return {};
         }
 
-        // Git's last lines on stderr, the hints left out, as they are: at most four.
+        // Git's last lines on stderr, the hints left out, as they are: at most four, the first that says what failed
+        // among them (advice may follow it: a lock's names the file, five lines before the last).
         std::string lastLines(const std::string& err)
         {
             std::vector<std::string> lines;
@@ -86,8 +89,17 @@ namespace playground::git
                 if (!line.empty() && line.rfind("hint:", 0) != 0)
                     lines.push_back(line);
             }
+            std::size_t from = lines.size() > 4 ? lines.size() - 4 : 0;
             std::string out;
-            for (std::size_t i = lines.size() > 4 ? lines.size() - 4 : 0; i < lines.size(); ++i)
+            const auto said = std::find_if(lines.begin(), lines.end(), [](const std::string& l) {
+                return l.rfind("fatal:", 0) == 0 || l.rfind("error:", 0) == 0;
+            });
+            if (said != lines.end() && static_cast<std::size_t>(said - lines.begin()) < from)
+            {
+                out = *said;
+                ++from;
+            }
+            for (std::size_t i = from; i < lines.size(); ++i)
                 out += (out.empty() ? "" : "\n") + lines[i];
             return out;
         }
@@ -161,7 +173,14 @@ namespace playground::git
             r.timeoutMs = network ? c.networkMs : c.localMs;
             r.cancel = c.cancel;
             r.outLimit = c.outLimit;
-            return outcomeOf(run::run(r), args.empty() ? std::string() : args.front(), r.timeoutMs);
+            // The index's lock: one this git left behind, ended by force, would fail every later call there.
+            std::error_code ec;
+            const fs::path lock = c.folder.empty() ? fs::path() : files::pathOf(c.folder) / ".git" / "index.lock";
+            const bool lockedBefore = !lock.empty() && fs::exists(fs::symlink_status(lock, ec));
+            const run::Result res = run::run(r);
+            if (res.forced && !lock.empty() && !lockedBefore)
+                fs::remove(lock, ec);
+            return outcomeOf(res, args.empty() ? std::string() : args.front(), r.timeoutMs);
         }
 
         // A remote's name (origin): as a branch's, with no '/'.
@@ -177,14 +196,17 @@ namespace playground::git
             return "refs/remotes/" + remote + "/" + branch;
         }
 
-        // Whether `ref` names a commit here.
-        bool resolves(const Context& c, const std::string& ref, std::string* sha = nullptr)
+        // Whether `ref` names a commit here: ok when it does. Git saying that it names none (noSuch: rev-parse's quiet
+        // exit 1) is apart from a git that was ended, could not start or found no repository.
+        Outcome resolves(const Context& c, const std::string& ref, std::string* sha = nullptr)
         {
             const Outcome o = call(c, { "rev-parse", "--verify", "-q", ref + "^{commit}" });
             if (o.ok && sha != nullptr)
                 *sha = trimmed(o.out);
-            return o.ok;
+            return o;
         }
+
+        bool noSuch(const Outcome& o) { return o.ended == run::Ended::exited && o.code == 1; }
 
         // `version`'s first line: "git version 2.43.0" (Windows: "git version 2.43.0.windows.1"). "" when it is none.
         std::string versionOf(const std::string& out)
@@ -360,12 +382,77 @@ namespace playground::git
         fs::create_directories(files::pathOf(c.folder), ec);
         if (Outcome o = call(c, { "init", "-q" }); !o.ok)
             return o;
+        ignoreSystemFiles(c);
         // `init -b` needs git 2.28; HEAD pointed at the branch does the same on any.
         return call(c, { "symbolic-ref", "HEAD", "refs/heads/" + branch });
     }
 
+    void ignoreSystemFiles(const Context& c)
+    {
+        std::error_code ec;
+        const fs::path dir = files::pathOf(c.folder) / ".git" / "info", file = dir / "exclude";
+        // The folder's own repository alone: a .git that is a link or a file (a worktree's) names one elsewhere.
+        if (c.folder.empty() || !fs::is_directory(fs::symlink_status(dir.parent_path(), ec))
+            || fs::is_symlink(fs::symlink_status(dir, ec)) || fs::is_symlink(fs::symlink_status(file, ec)))
+            return;
+        std::string text;
+        if (std::ifstream in(file, std::ios::binary); in)
+            text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        std::string more;
+        for (const char* line : { ".DS_Store", "Thumbs.db", "desktop.ini", "*.????????????????.part" })
+        {
+            bool named = false;
+            std::istringstream lines(text);
+            for (std::string l; !named && std::getline(lines, l);)
+                named = trimmed(l) == line;
+            if (!named)
+                more += std::string(line) + "\n";
+        }
+        if (more.empty())
+            return;
+        fs::create_directories(dir, ec);
+        std::ofstream out(file, std::ios::binary | std::ios::app);
+        out << (text.empty() || text.back() == '\n' ? "" : "\n") << more;
+    }
+
+    bool systemFile(const std::string& path)
+    {
+        const std::string name = path.substr(path.find_last_of('/') + 1);
+        return name == ".DS_Store" || name == "Thumbs.db" || name == "desktop.ini";
+    }
+
+    const std::vector<std::string>& systemFiles()
+    {
+        static const std::vector<std::string> specs{ ":(glob)**/.DS_Store", ":(glob)**/Thumbs.db", ":(glob)**/desktop.ini" };
+        return specs;
+    }
+
+    Outcome changed(const Context& c, const std::vector<std::string>& paths, std::vector<std::string>& differ)
+    {
+        differ.clear();
+        std::vector<std::string> args{ "status", "--porcelain", "-z", "--untracked-files=all", "--" };
+        args.insert(args.end(), paths.begin(), paths.end());
+        Outcome o = call(c, args);
+        if (!o.ok || paths.empty())
+            return o;
+        // "XY path", each ending in NUL; a rename's or a copy's is followed by the path it came from.
+        for (std::size_t at = 0; at + 3 < o.out.size();)
+        {
+            const bool two = o.out.find_first_of("RC", at) < at + 2;
+            at += 3;
+            for (int k = 0; k < (two ? 2 : 1) && at < o.out.size(); ++k)
+            {
+                const std::size_t end = std::min(o.out.find('\0', at), o.out.size());
+                differ.push_back(o.out.substr(at, end - at));
+                at = end + 1;
+            }
+        }
+        return o;
+    }
+
     Outcome commitAll(const Context& c, const std::string& message, std::int64_t whenMs,
-                      const std::vector<std::pair<std::string, std::string>>& trailers, std::string* sha, bool allowEmpty)
+                      const std::vector<std::pair<std::string, std::string>>& trailers, std::string* sha, bool allowEmpty,
+                      const std::vector<std::string>& named)
     {
         std::string text = trimmed(message);
         if (text.empty())
@@ -384,6 +471,13 @@ namespace playground::git
             text += "\n" + lines;
         if (Outcome o = call(c, { "add", "-A" }); !o.ok)
             return o;
+        if (!named.empty())
+        {
+            std::vector<std::string> args{ "add", "-f", "--" };
+            args.insert(args.end(), named.begin(), named.end());
+            if (Outcome o = call(c, args); !o.ok)
+                return o;
+        }
         std::vector<std::pair<std::string, std::string>> env;
         if (whenMs > 0)
         {
@@ -408,7 +502,11 @@ namespace playground::git
             return o;
         }
         if (sha != nullptr)
-            resolves(c, "HEAD", sha);
+        {
+            Context made = c;
+            made.cancel = nullptr;                   // the commit is there: its id is read, whatever is cancelled next
+            (void)resolves(made, "HEAD", sha);
+        }
         return o;
     }
 
@@ -489,8 +587,13 @@ namespace playground::git
         if (const std::string why = branchRefusal(branch); !why.empty())
             return refused(why);
         const std::string theirs = trackingRef(remote, branch);
-        const bool mine = resolves(c, "HEAD");
-        const bool remoteHasIt = resolves(c, theirs);
+        const Outcome head = resolves(c, "HEAD");
+        if (!head.ok && !noSuch(head))
+            return head;
+        const Outcome tracked = resolves(c, theirs);
+        if (!tracked.ok && !noSuch(tracked))
+            return tracked;
+        const bool mine = head.ok, remoteHasIt = tracked.ok;
         const auto count = [&](const std::string& range, int& into) {
             Outcome o = call(c, { "rev-list", "--count", range });
             if (o.ok)
@@ -538,7 +641,7 @@ namespace playground::git
             return refused("A clone needs a folder.");
         Context at = c;
         at.folder.clear();
-        std::vector<std::string> args{ "clone", "-q", "--no-tags" };
+        std::vector<std::string> args{ "clone", "-q", "--no-tags", "--origin", "origin" };
         if (!branch.empty())
         {
             args.push_back("--branch");
@@ -547,17 +650,18 @@ namespace playground::git
         args.push_back("--");
         args.push_back(address);
         args.push_back(folder);
-        return call(at, args, true);
+        const Outcome o = call(at, args, true);
+        at.folder = folder;
+        if (o.ok)
+            ignoreSystemFiles(at);
+        return o;
     }
 
     Outcome log(const Context& c, int n, std::vector<Commit>& commits)
     {
         commits.clear();
-        if (!resolves(c, "HEAD"))
-        {
-            Outcome none = call(c, { "rev-parse", "--git-dir" });   // a repository with no commit yet: ok, nothing
-            return none;
-        }
+        if (const Outcome head = resolves(c, "HEAD"); !head.ok)     // a repository with no commit yet: ok, nothing
+            return noSuch(head) ? call(c, { "rev-parse", "--git-dir" }) : head;
         return log(c, n, commits, "HEAD");
     }
 
@@ -566,7 +670,9 @@ namespace playground::git
         commits.clear();
         if (range.empty() || range.front() == '-')
             return refused("A log needs a range.");
-        Outcome o = call(c, { "log", "-n", std::to_string(std::max(1, n)), "--format=%H%x1f%at%x1f%s%x1e", range, "--" });
+        // --no-show-signature: with log.showSignature on, gpg's lines would come before a signed commit's record.
+        Outcome o = call(c, { "log", "-n", std::to_string(std::max(1, n)), "--no-show-signature", "--format=%H%x1f%at%x1f%s%x1e",
+                              range, "--" });
         if (!o.ok)
             return o;
         std::size_t from = 0;
@@ -593,7 +699,8 @@ namespace playground::git
     Outcome show(const Context& c, const std::string& rev, const std::string& path, std::string& bytes)
     {
         bytes.clear();
-        if (rev.empty() || rev.front() == '-' || path.empty() || path.front() == '-' || path.find(':') != std::string::npos)
+        // The path is only ever the end of "<rev>:<path>", so one that starts with '-' is no option.
+        if (rev.empty() || rev.front() == '-' || path.empty() || path.find(':') != std::string::npos)
             return refused("A file \"" + path + "\" at \"" + rev + "\" cannot be read.");
         Outcome o = call(c, { "cat-file", "blob", rev + ":" + path });
         if (o.ok && o.outCut)
@@ -633,7 +740,7 @@ namespace playground::git
     std::string resolve(const Context& c, const std::string& rev)
     {
         std::string sha;
-        if (rev.empty() || rev.front() == '-' || !resolves(c, rev, &sha))
+        if (rev.empty() || rev.front() == '-' || !resolves(c, rev, &sha).ok)
             return {};
         return sha;
     }
@@ -646,24 +753,26 @@ namespace playground::git
         return o.ok ? trimmed(o.out) : std::string();
     }
 
+    Outcome currentBranch(const Context& c, std::string& branch)
+    {
+        Outcome o = call(c, { "symbolic-ref", "-q", "--short", "HEAD" });
+        branch = o.ok ? trimmed(o.out) : std::string();
+        o.ok = o.ok || noSuch(o);                    // -q: a detached HEAD is exit 1, saying nothing
+        return o;
+    }
+
     std::string currentBranch(const Context& c)
     {
-        const Outcome o = call(c, { "symbolic-ref", "-q", "--short", "HEAD" });
-        return o.ok ? trimmed(o.out) : std::string();
+        std::string branch;
+        (void)currentBranch(c, branch);
+        return branch;
     }
 
     Outcome head(const Context& c, std::string& sha)
     {
         sha.clear();
-        if (resolves(c, "HEAD", &sha))
-        {
-            Outcome o;
-            o.ok = true;
-            o.ended = run::Ended::exited;
-            o.code = 0;
-            return o;
-        }
-        return call(c, { "rev-parse", "--git-dir" });
+        const Outcome o = resolves(c, "HEAD", &sha);
+        return noSuch(o) ? call(c, { "rev-parse", "--git-dir" }) : o;
     }
 
     // ---- Package 05, part 3 ----------------------------------------------------------------------------------------------
@@ -754,7 +863,7 @@ namespace playground::git
 
     bool mergeUnderWay(const Context& c)
     {
-        return resolves(c, "MERGE_HEAD");
+        return resolves(c, "MERGE_HEAD").ok;
     }
 
     bool isAncestor(const Context& c, const std::string& ancestor, const std::string& of)

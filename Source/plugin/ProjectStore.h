@@ -487,13 +487,17 @@ namespace playground::projectstore
     //   { "format": "funk-playground-git-links", "version": 1, "git": "<an older build's chosen git: taken over>",
     //     "links": [ { "id", "folder": "Glass Bloom-8c1f4e2a", "remote", "branch", "committed": 12, "commit": "<sha>",
     //                  "syncedMs", "ahead": 0, "behind": 0, "checkedMs", "written": [ "project.json", ... ],
-    //                  "recent": [ { "sha", "subject", "ms" }, ... ], "theirs": "<sha>" }, ... ] }
+    //                  "recent": [ { "sha", "subject", "ms" }, ... ], "theirs": "<sha>",
+    //                  "uncommitted": [ { "path", "hash" }, ... ] }, ... ] }
     // "folder" is the working folder's name under gitFolder() (<projects folder>/Git); "committed" the store's version
     // number last made a commit; "ahead" and "behind" as of the last fetch (-1 unknown); "written" the files the
     // plugin's own last write of the tree listed (ProjectTree.h), the only ones a later write may remove; "recent" the
-    // last commits, newest first, for the card; "theirs" a diverged remote's commit, until it is settled. Nothing about
-    // git goes into the project's own file, so an export never carries a remote's address. The git the user chose is the
-    // machine's, both products' (plugin/GitRecord.h): an older build's "git" here is taken over by it, then dropped.
+    // last commits, newest first, for the card; "theirs" a diverged remote's commit, until it is settled; "uncommitted"
+    // what the plugin wrote into the folder for a commit that then failed, each file and its bytes' hash, so that the
+    // next look at the folder does not take it for an edit of the user's (none in an older file, or once committed).
+    // Nothing about git goes into the project's own file, so an export never carries a remote's address. The git the user
+    // chose is the machine's, both products' (plugin/GitRecord.h): an older build's "git" here is taken over by it, then
+    // dropped.
     inline constexpr const char* kLinksFile = ".git-links.json";
     inline constexpr const char* kGitFolderName = "Git";
     inline constexpr std::size_t kRecentCommits = 8;
@@ -503,6 +507,12 @@ namespace playground::projectstore
         std::string subject;
         int64_t ms = 0;
         friend bool operator==(const LinkCommit&, const LinkCommit&) = default;
+    };
+    struct LinkFile
+    {
+        std::string path;
+        std::string hash;                                // assets::hashOf
+        friend bool operator==(const LinkFile&, const LinkFile&) = default;
     };
     struct Link
     {
@@ -518,6 +528,7 @@ namespace playground::projectstore
         std::vector<std::string> written;
         std::vector<LinkCommit> recent;
         std::string theirs;
+        std::vector<LinkFile> uncommitted;
         friend bool operator==(const Link&, const Link&) = default;
     };
     juce::File gitFolder();                              // <the folder>/Git: the working folders' (made by Connect)

@@ -9,11 +9,14 @@
 // saying so.
 //   RUN      (POSIX: /bin/sh as the child) stdout and stderr captured apart and the exit code; the environment's
 //            changes and the working folder; stdout cut at its limit (its first bytes) and stderr (its last), the child
-//            drained to its end; a timeout and a cancel each kill it and what it started; a descriptor the process left
-//            inheritable never reaches the child; an argument holding $(...) reaches it as it is; a program not found
-//            said
+//            drained to its end; a timeout and a cancel each end it and what it started, told to first (what it does on
+//            SIGTERM done), by force when it takes no notice; a descriptor the process left inheritable never reaches the
+//            child; an argument holding $(...) reaches it as it is; a program not found said
 //   COMMIT   commits in order, each with its message, its date and its trailer; a message's body kept; nothing to
-//            commit refused when empty commits are not asked for; no identity: the words that say how to set it
+//            commit refused when empty commits are not asked for; no identity: the words that say how to set it; files
+//            named to it committed whatever the user's ignore rules say, a system's (.DS_Store) left out; a signed commit's
+//            id with log.showSignature on; (POSIX) a git ended by force leaves no lock on the index, and one that was there
+//            before stays, its file named in the words
 //   PUSH     the first push makes the remote's branch; what is new goes and nothing else (the remote's count);
 //            nothing new is fine; a push from behind is refused as `behind` and the remote keeps its commit
 //   PULL     fetch with nothing new: counts 0/0, the fast-forward changes nothing; something new: behind 1, the
@@ -31,20 +34,30 @@
 // Package 05's projects in git (plugin/ProjectTree.h, GitProjects.h, ProcessorGit.cpp; the store's links), with two store
 // folders standing for two machines (projectstore::setDirectoryForTests):
 //   TREE     a version's tree read back the same (files, the tab, dials with labels, presets, MIDI, answers, samples,
-//            info); README.md and .gitattributes written once; one item a line in project.json; a second write removes
+//            info); a file renamed in case alone there under its new name, and two whose names differ only in case refused,
+//            nothing written; README.md and .gitattributes written once; one item a line in project.json; a second write removes
 //            what the first listed and the second has not, never a file it did not write nor one the list leaves out;
 //            a path that is a link refused, nothing written
 //   LINKS    the links file round-trips; a project renamed on disk keeps its link (by its id)
 //   CONNECT  a commit a version, in order, with its note, its date and its trailer; the link; linked twice refused; a
 //            remote that is not empty refused and the folder it made gone; a folder there already left as it was (a
 //            new one beside it); a remote that cannot be reached and a cancel each leave nothing made; the Git folder
-//            a link: refused, nothing made through it
+//            a link: refused, nothing made through it; the user's ignore rules (*.wav, *.fm) leave no file out
 //   PROJECT_PUSH  only the new versions; nothing new is fine; a file in the working folder the plugin did not write left;
-//            a remote that moved: behind, nothing forced, the remote's head kept
+//            a remote that moved: behind, nothing forced, the remote's head kept; the version saved after the newest was
+//            deleted goes; a file renamed in case alone is in the commit under its new name; another branch checked out in
+//            the folder, or none: refused, nothing changed; an edit made there and not committed kept, and named, while
+//            what a failed commit left there is not taken for one; cancelled while git takes large samples in: the next
+//            press goes
 //   CLONE    Add from Git: a project of its own (its own id) with the remote's files, linked; the other kind's and a
-//            repository with no project refused, the folder each made gone; a clone that fails leaves no folder
+//            repository with no project refused, the folder each made gone; a clone that fails leaves no folder; the
+//            user's clone.defaultRemoteName changes nothing; a file "-lead.fm" comes through
+//   PROJECT_CHECK  cancelled as the fetch ends: said, the link as it was
 //   PROJECT_PULL  nothing new; a fast-forward saved as a new version ("Pulled ..."); both sides moved: diverged, nothing
-//            changed
+//            changed; a version saved while it fetches is merged and reaches the remote; a preset and the info changed
+//            here with no version since stay, what only the other side changed comes, and of a preset both changed yours
+//            keeps the name, theirs beside it; Cancel while the folder moves waits for it; a .DS_Store in both folders
+//            stops no pull and no merge, and is committed by none
 //   MERGE    (part 3) two machines on one remote: changes to different files merged clean into a new version
 //            ("Merged with ..."), pushed, pulled by the other; the same line changed on both: no merge, the link keeps
 //            their commit, the folder, the project and git's state as they were (no merge left under way), a push
@@ -52,7 +65,9 @@
 //            pushed and pulled by the other; Take theirs: theirs the newest, mine the one before; cut off between Keep
 //            mine's saves and its commit, pressing it again finishes, keeping yours, and Take theirs's, its words naming
 //            yours; a merge the user left under way in the folder: refused, left as it is; a git older than 2.38 (a
-//            stand-in): the pull diverged, saying so, and Keep mine and Take theirs settle it
+//            stand-in): the pull diverged, saying so, and Keep mine and Take theirs settle it; a version saved after the
+//            pull found the sides apart is yours to both; a preset both changed kept twice; a merge the user made and
+//            committed in the folder taken as a version by the next press, and under a version saved since
 //   UTF8     a store folder (and its remote) named in Greek and CJK, outside ASCII and Windows-1252: Connect, Push,
 //            the links file written and read back, Add from Git on a second store, Pull; each working folder and file
 //            where a UTF-8 path says (project and sample names are ASCII: validFileName, tidyName)
@@ -80,6 +95,7 @@
 
 #include <juce_core/juce_core.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -87,8 +103,11 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <optional>
+#include <random>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #if !defined(_WIN32)
@@ -135,6 +154,392 @@ namespace
             for (const auto& e : fs::directory_iterator(p, ec))
                 n += e.is_directory(ec) ? 1 : 0;
         return n;
+    }
+
+    // What a press keeps, whatever else moves meanwhile (rows of CONNECT, PROJECT_PUSH, CLONE, PROJECT_CHECK, PROJECT_PULL
+    // and MERGE): two machines, C and D, a remote and a project of its own for each case.
+    void keptRows(funkgui::test::Probe& P, const fs::path& root, const pg::git::Found& found)
+    {
+        namespace ps = pg::projectstore;
+        namespace gp = pg::gitprojects;
+        std::error_code ec;
+        const fs::path storeC = root / "store-c", storeD = root / "store-d", globalConfig = root / "gitconfig";
+        const auto use = [](const fs::path& store) { ps::setDirectoryForTests(juce::File(store.string())); };
+        const auto context = [&](const fs::path& folder) {
+            pg::git::Context c;
+            c.git = found.path;
+            c.folder = folder.string();
+            c.allowFile = true;
+            c.outLimit = pg::assets::kMaxFileBytes + 1;
+            return c;
+        };
+        gp::Env env;
+        env.git = found.path;
+        env.allowFile = true;
+        const std::vector<ps::Dial> dials{ { "cutoff", 900.5f, "" } };
+        const auto bright = [](float v) { return std::vector<ps::Dial>{ { "cutoff", v, "" } }; };
+        const auto bare = [&](const std::string& name) { return root / "remotes" / (name + ".git"); };
+        const auto urlOf = [&](const std::string& name) {
+            const std::string s = bare(name).generic_string();
+            fs::create_directories(bare(name), ec);
+            pg::git::call(context(bare(name)), { "init", "--bare", "-q" });
+            pg::git::call(context(bare(name)), { "symbolic-ref", "HEAD", "refs/heads/main" });
+            return "file://" + std::string(s.front() == '/' ? "" : "/") + s;
+        };
+        const auto linkOf = [](const std::string& project) { return ps::linkOf(ps::idOf(project)).value_or(ps::Link{}); };
+        const auto folderOf = [&](const std::string& project) { return pg::files::pathOf(gp::folderOf(linkOf(project))); };
+        const auto textOf = [&](const fs::path& repo, const std::string& rev, const std::string& path) {
+            std::string bytes;
+            return pg::git::show(context(repo), rev, path, bytes).ok ? bytes : std::string("(none)");
+        };
+        const auto latest = [](const std::string& project) {
+            const std::optional<ps::Project> p = ps::load(project);
+            ps::Version v = p ? p->latest() : ps::Version{};
+            v.files.resize(std::max<std::size_t>(v.files.size(), 2));          // a row reads its two files, there or not
+            return v;
+        };
+        const auto presetOf = [](const std::string& project, const char* name) {
+            const std::optional<ps::Project> p = ps::load(project);
+            const ps::Preset* pr = p ? p->preset(name) : nullptr;
+            return pr != nullptr && !pr->dials.empty() ? pr->dials[0].value : -1.0f;
+        };
+        const auto save = [&](const std::string& project, const std::string& program, const std::string& lib = "// lib\n") {
+            const auto r = ps::saveVersion(project, { { "program.fm", program }, { "lib.fm", lib } }, 0, dials);
+            return r ? r->number : -1;
+        };
+        // C's project of the name, one version, with a preset and a description, connected; D's from git: its name.
+        const auto pair = [&](const std::string& name) {
+            const std::string url = urlOf(name);
+            use(storeC);
+            save(name, "// one\n// two\n// three\n");
+            ps::savePreset(name, "Bright", bright(1000.0f), 1);
+            ps::setInfo(name, { "A pad.", "", "", {}, {} });
+            gp::connect(env, name, url, "main");
+            use(storeD);
+            return gp::add(env, url, "").project;
+        };
+        // Both change the same line and D's pull finds them apart.
+        const auto apart = [&](const std::string& name, const std::string& d) {
+            use(storeC);
+            save(name, "// C says\n// two\n// three\n");
+            gp::push(env, name);
+            use(storeD);
+            save(d, "// D says\n// two\n// three\n");
+            const gp::Outcome o = gp::pull(env, d);
+            return o.diverged;
+        };
+
+        // CONNECT: the user's own ignore rules leave no file of the project out. PROJECT_PUSH: cancelled as git takes large
+        // samples in, the next press goes. PROJECT_PULL: Cancel as the folder moves waits for it.
+        {
+            const std::string config = readFile(globalConfig);
+            writeFile(root / "ignore-audio", "*.wav\n*.fm\n");
+            writeFile(globalConfig, config + "[core]\n\texcludesFile = " + (root / "ignore-audio").generic_string() + "\n");
+            use(storeC);
+            const auto sampleOf = [](const std::string& name, std::size_t bytes, unsigned seed) {
+                std::string s(bytes, '\0');
+                std::mt19937 rng(seed);
+                for (char& ch : s)
+                    ch = static_cast<char>(rng());
+                return std::pair<ps::SampleRef, ps::SampleFile>{ { name, pg::assets::hashOf(s) }, { pg::assets::hashOf(s), s } };
+            };
+            const auto addSamples = [&](const std::string& text, std::size_t bytes, unsigned seed) {
+                ps::Version v;
+                v.files = { { "program.fm", text }, { "-lead.fm", "// a name that starts with a dash\n" } };
+                v.dials = dials;
+                std::vector<ps::SampleFile> files;
+                for (unsigned k = 0; k < 3; ++k)
+                {
+                    auto [ref, file] = sampleOf("s" + std::to_string(k) + ".wav", bytes, seed + k);
+                    v.samples.push_back(ref);
+                    files.push_back(std::move(file));
+                }
+                return ps::addVersion("Drums", v, files, 0, "", {}, nullptr).has_value();
+            };
+            save("Drums", "// drums\n");
+            addSamples("// drums 2\n", 100, 1);
+            const std::string url = urlOf("Drums");
+            const gp::Outcome linked = gp::connect(env, "Drums", url, "main");
+            std::vector<std::string> in;
+            pg::git::files(context(bare("Drums")), "main", in);
+            const std::vector<std::string> written = linkOf("Drums").written;
+            const bool all = std::all_of(written.begin(), written.end(),
+                                         [&](const std::string& f) { return std::find(in.begin(), in.end(), f) != in.end(); });
+            use(storeD);
+            const gp::Outcome added = gp::add(env, url, "");
+            std::printf("kept: ignored files, %zu in the commit; \"%s\"\n", in.size(), added.words.c_str());
+            P.eq("connect.ignore_rules", linked.ok && linkOf(added.project).committed == 1 && all && in.size() == 8 ? 1 : 0, 1);
+            P.eq("clone.dash_name", added.ok && latest(added.project).files[1].name == "-lead.fm" ? 1 : 0, 1);
+            writeFile(globalConfig, config);
+
+            use(storeC);
+            addSamples("// drums 3\n", std::size_t{ 6 } << 20, 10);
+            std::atomic<bool> stop{ false }, over{ false };
+            gp::Env stopped = env;
+            stopped.cancel = &stop;
+            const fs::path lock = folderOf("Drums") / ".git" / "index.lock";
+            std::thread watcher([&] {
+                while (!there(lock) && !over)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                stop = true;
+            });
+            const gp::Outcome cut = gp::push(stopped, "Drums");
+            over = true;
+            watcher.join();
+            const bool left = there(lock);
+            const gp::Outcome again = gp::push(env, "Drums");
+            std::printf("kept: a push cut off \"%s\", its lock left %d; again \"%s\"\n", cut.words.c_str(), left ? 1 : 0, again.words.c_str());
+            P.eq("project_push.cancel_then_goes", cut.cancelled && !left && again.ok && textOf(bare("Drums"), "main", "program.fm") == "// drums 3\n" ? 1 : 0, 1);
+
+            use(storeD);
+            stop = false;
+            stopped.doing = [&](const std::string& words) { stop = stop || words.rfind("Moving the folder", 0) == 0; };
+            const gp::Outcome moved = gp::pull(stopped, added.project);
+            const gp::Outcome nothing = gp::pull(env, added.project);
+            std::printf("kept: Cancel as the folder moves \"%s\"; again \"%s\"\n", moved.words.c_str(), nothing.words.c_str());
+            P.eq("project_pull.moves_whole", stop && moved.ok && latest(added.project).samples.size() == 3
+                                                 && readFile(folderOf(added.project) / "program.fm") == "// drums 3\n" && nothing.ok
+                                                 && nothing.version == 0 ? 1 : 0, 1);
+        }
+
+        // PROJECT_PUSH: the newest version deleted, the next one goes; a rename in case alone.
+        {
+            const std::string d = pair("Numbers");
+            use(storeC);
+            save("Numbers", "// two\n");
+            gp::push(env, "Numbers");
+            ps::removeVersion("Numbers", 2);
+            const int next = save("Numbers", "// three, new work\n");
+            const gp::Outcome o = gp::push(env, "Numbers");
+            std::printf("kept: after v2 went the next is v%d; \"%s\"\n", next, o.words.c_str());
+            P.eq("project_push.after_a_delete", o.ok && next == 3 && textOf(bare("Numbers"), "main", "program.fm") == "// three, new work\n" ? 1 : 0, 1);
+            ps::saveVersion("Numbers", { { "program.fm", "// x\n" }, { "Lib.fm", "// lib\n" } }, 0, dials);
+            gp::push(env, "Numbers");
+            ps::saveVersion("Numbers", { { "program.fm", "// x\n" }, { "lib.fm", "// lib, renamed\n" } }, 0, dials);
+            gp::push(env, "Numbers");
+            use(storeD);
+            const gp::Outcome read = gp::pull(env, d);
+            P.eq("project_push.case_rename", textOf(bare("Numbers"), "main", "lib.fm") == "// lib, renamed\n"
+                                                 && textOf(bare("Numbers"), "main", "Lib.fm") == "(none)" && read.ok
+                                                 && latest(d).files[1].name == "lib.fm" ? 1 : 0, 1);
+        }
+
+        // PROJECT_PUSH: another branch in the folder, and none; an edit made there; a commit that failed.
+        {
+            pair("Branches");
+            use(storeC);
+            const pg::git::Context c = context(folderOf("Branches"));
+            save("Branches", "// two\n");
+            pg::git::call(c, { "checkout", "-q", "-b", "experiment" });
+            const gp::Outcome other = gp::push(env, "Branches"), otherPull = gp::pull(env, "Branches");
+            pg::git::call(c, { "checkout", "-q", "--detach" });
+            const gp::Outcome none = gp::push(env, "Branches");
+            std::printf("kept: \"%s\" / \"%s\"\n", other.words.c_str(), none.words.c_str());
+            P.eq("project_push.other_branch", !other.ok && !otherPull.ok && !none.ok && other.words.find("experiment") != std::string::npos
+                                                  && none.words.find("no branch") != std::string::npos && linkOf("Branches").committed == 1
+                                                  && readFile(folderOf("Branches") / "program.fm") == "// one\n// two\n// three\n" ? 1 : 0, 1);
+            pg::git::call(c, { "checkout", "-q", "main" });
+
+            writeFile(folderOf("Branches") / "program.fm", "// typed in the folder\n");
+            const gp::Outcome edited = gp::push(env, "Branches");
+            std::printf("kept: \"%s\"\n", edited.words.c_str());
+            P.eq("project_push.edit_kept", !edited.ok && edited.words.find("program.fm") != std::string::npos
+                                               && readFile(folderOf("Branches") / "program.fm") == "// typed in the folder\n"
+                                               && linkOf("Branches").committed == 1 ? 1 : 0, 1);
+            pg::git::call(c, { "checkout", "-q", "--", "program.fm" });
+            // No identity: what the plugin wrote stays there uncommitted, and is no edit, though a preset changes since.
+            for (const char* v : { "GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL" })
+                unsetenv(v);
+            const gp::Outcome nobody = gp::push(env, "Branches");
+            for (const char* v : { "GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME" })
+                setenv(v, "Probe", 1);
+            for (const char* v : { "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL" })
+                setenv(v, "probe@example.invalid", 1);
+            const bool wrote = readFile(folderOf("Branches") / "program.fm") == "// two\n";
+            ps::savePreset("Branches", "Bright", bright(1500.0f), 2);
+            const gp::Outcome goes = gp::push(env, "Branches");
+            std::printf("kept: no identity \"%s\", then \"%s\"\n", nobody.words.c_str(), goes.words.c_str());
+            P.eq("project_push.after_failed_commit", !nobody.ok && wrote && goes.ok && linkOf("Branches").uncommitted.empty()
+                                                         && textOf(bare("Branches"), "main", "program.fm") == "// two\n" ? 1 : 0, 1);
+        }
+
+        // CLONE: clone.defaultRemoteName. PROJECT_CHECK: cancelled as the fetch ends.
+        {
+            const std::string config = readFile(globalConfig);
+            writeFile(globalConfig, config + "[clone]\n\tdefaultRemoteName = upstream\n");
+            const std::string d = pair("Origin");
+            const gp::Outcome checked = gp::check(env, d);
+            writeFile(globalConfig, config);
+            P.eq("clone.remote_name", !d.empty() && checked.ok ? 1 : 0, 1);
+#if !defined(_WIN32)
+            use(storeC);
+            save("Origin", "// two\n");
+            gp::push(env, "Origin");
+            use(storeD);
+            // A git whose rev-parse (what follows the fetch) takes its time: cancelled in it.
+            const fs::path slow = root / "slow-git", marker = root / "slow-ran";
+            writeFile(slow, "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = rev-parse ] && { touch '" + marker.string() + "'; exec sleep 20; }; done\nexec '"
+                                + found.path + "' \"$@\"\n");
+            fs::permissions(slow, fs::perms::owner_all, ec);
+            const ps::Link before = linkOf(d);
+            std::atomic<bool> stop{ false }, over{ false };
+            gp::Env cut = env;
+            cut.git = slow.string();
+            cut.cancel = &stop;
+            std::thread watcher([&] {
+                while (!there(marker) && !over)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                stop = true;
+            });
+            const gp::Outcome o = gp::check(cut, d);
+            over = true;
+            watcher.join();
+            std::printf("kept: a check cut off \"%s\"\n", o.words.c_str());
+            P.eq("project_check.cancelled", o.cancelled && !o.ok && linkOf(d) == before && gp::check(env, d).words.find("1 commit to pull") == 0 ? 1 : 0, 1);
+#else
+            probe::skip(P, "project_check.cancelled", "the slow git is a shell script (POSIX)");
+#endif
+        }
+
+        // PROJECT_PULL: a version saved while it fetches.
+        {
+            const std::string d = pair("During");
+            use(storeC);
+            save("During", "// C says\n// two\n// three\n");
+            gp::push(env, "During");
+            use(storeD);
+            gp::Env during = env;
+            bool once = false;
+            during.doing = [&](const std::string& words) {
+                if (!once && words.rfind("Fetching", 0) == 0)
+                {
+                    once = true;
+                    save(d, "// one\n// two\n// three\n", "// lib, by D\n");
+                }
+            };
+            const gp::Outcome o = gp::pull(during, d);
+            const ps::Version now = latest(d);
+            gp::push(env, d);
+            std::printf("kept: saved while it fetched \"%s\"\n", o.words.c_str());
+            P.eq("project_pull.saved_meanwhile", once && o.ok && now.files.size() == 2 && now.files[0].text == "// C says\n// two\n// three\n"
+                                                     && now.files[1].text == "// lib, by D\n"
+                                                     && textOf(bare("During"), "main", "lib.fm") == "// lib, by D\n" ? 1 : 0, 1);
+        }
+
+        // PROJECT_PULL: the presets and the info, three ways.
+        {
+            const std::string d = pair("Shared");
+            ps::savePreset(d, "Bright", bright(222.0f), 1);                    // here, with no version
+            ps::setInfo(d, { "Mine now.", "", "", {}, {} });
+            use(storeC);
+            ps::savePreset("Shared", "Dark", bright(100.0f), 1);
+            ps::setInfo("Shared", { "A pad.", "C", "", {}, {} });
+            save("Shared", "// two\n");
+            gp::push(env, "Shared");
+            use(storeD);
+            const gp::Outcome o = gp::pull(env, d);
+            const std::optional<ps::Project> p = ps::load(d);
+            std::printf("kept: Bright %g, Dark %g, \"%s\" by \"%s\"\n", static_cast<double>(presetOf(d, "Bright")),
+                        static_cast<double>(presetOf(d, "Dark")), p ? p->info.description.c_str() : "", p ? p->info.author.c_str() : "");
+            P.eq("project_pull.presets_kept", o.ok && presetOf(d, "Bright") == 222.0f && presetOf(d, "Dark") == 100.0f && p->presets.size() == 2
+                                                  && p->info.description == "Mine now." && p->info.author == "C" ? 1 : 0, 1);
+            use(storeC);
+            ps::savePreset("Shared", "Bright", bright(5000.0f), 2);
+            save("Shared", "// three\n");
+            gp::push(env, "Shared");
+            use(storeD);
+            const gp::Outcome both = gp::pull(env, d);
+            std::printf("kept: \"%s\"\n", both.words.c_str());
+            P.eq("project_pull.preset_both", both.ok && presetOf(d, "Bright") == 222.0f && presetOf(d, "Bright 2") == 5000.0f
+                                                 && both.words.find("Bright 2") != std::string::npos ? 1 : 0, 1);
+        }
+
+        // PROJECT_PULL and MERGE: what Finder leaves, untracked in both folders, then committed by an earlier build on both.
+        {
+            const std::string d = pair("Finder");
+            writeFile(folderOf(d) / ".DS_Store", "D's\n");
+            use(storeC);
+            writeFile(folderOf("Finder") / ".DS_Store", "C's\n");
+            save("Finder", "// two\n");
+            gp::push(env, "Finder");
+            const bool left = textOf(bare("Finder"), "main", ".DS_Store") == "(none)";
+            use(storeD);
+            const bool pulled = gp::pull(env, d).ok;
+            const auto take = [&](const std::string& project) {                // as a build before the ignore lines did
+                pg::git::call(context(folderOf(project)), { "add", "-f", ".DS_Store" });
+                pg::git::call(context(folderOf(project)), { "commit", "-q", "-m", "Taken" });
+            };
+            use(storeC);
+            take("Finder");
+            pg::git::push(context(folderOf("Finder")), "origin", "main");
+            writeFile(folderOf("Finder") / ".DS_Store", "C's, moved on\n");
+            use(storeD);
+            take(d);
+            writeFile(folderOf(d) / ".DS_Store", "D's, moved on\n");
+            const gp::Outcome merged = gp::pull(env, d);
+            save(d, "// three\n");
+            const bool pushed = gp::push(env, d).ok;
+            const bool gone = textOf(bare("Finder"), "main", ".DS_Store") == "(none)";
+            use(storeC);
+            const gp::Outcome back = gp::pull(env, "Finder");
+            std::printf("kept: Finder's file: left out %d, pulled %d, merged \"%s\", gone %d, back \"%s\"\n", left ? 1 : 0, pulled ? 1 : 0,
+                        merged.words.c_str(), gone ? 1 : 0, back.words.c_str());
+            P.eq("project_pull.system_files", left && pulled && merged.ok && pushed && gone && back.ok && latest("Finder").files[0].text == "// three\n" ? 1 : 0, 1);
+        }
+
+        // MERGE: a version saved once the two sides were found apart, and a preset both changed, with each way.
+        for (const bool mine : { true, false })
+        {
+            const std::string name = mine ? "LateMine" : "LateTheirs";
+            const std::string d = pair(name);
+            ps::savePreset(d, "Bright", bright(222.0f), 1);
+            use(storeC);
+            ps::savePreset(name, "Bright", bright(5000.0f), 1);
+            const bool diverged = apart(name, d);
+            const int late = save(d, "// D says more\n// two\n// three\n");
+            const gp::Outcome o = mine ? gp::keepMine(env, d) : gp::takeTheirs(env, d);
+            const ps::Version now = latest(d);
+            const bool sent = gp::push(env, d).ok;
+            const pg::git::Outcome held = pg::git::call(context(bare(name)), { "log", "--format=%s", "main" });
+            std::printf("kept: saved late as v%d: \"%s\"\n", late, o.words.c_str());
+            const std::string tip = textOf(bare(name), "main", "program.fm");
+            const bool inHistory = held.out.find("Version " + std::to_string(late)) != std::string::npos;
+            const bool newest = now.files[0].text == (mine ? "// D says more\n// two\n// three\n" : "// C says\n// two\n// three\n");
+            P.eq(mine ? "merge.late_version_kept" : "merge.late_version_under_theirs",
+                 diverged && o.ok && sent && inHistory && newest && tip == now.files[0].text
+                         && (mine || o.words.find("yours stays version " + std::to_string(late) + ".") != std::string::npos) ? 1 : 0, 1);
+            P.eq(mine ? "merge.keep_mine_presets" : "merge.take_theirs_presets",
+                 presetOf(d, "Bright") == (mine ? 222.0f : 5000.0f) && presetOf(d, "Bright 2") == (mine ? 5000.0f : 222.0f) ? 1 : 0, 1);
+        }
+
+        // MERGE: merged by hand in the folder and committed there, with nothing saved since, then with a version since.
+        for (const bool since : { false, true })
+        {
+            const std::string name = since ? "HandSince" : "ByHand";
+            const std::string d = pair(name);
+            const bool diverged = apart(name, d);
+            const pg::git::Context c = context(folderOf(d));
+            pg::git::call(c, { "merge", "-q", "refs/remotes/origin/main" });   // stops at the conflict
+            const std::string text = "// C and D say\n// two\n// three\n";
+            writeFile(folderOf(d) / "program.fm", text);
+            pg::git::commitAll(c, "Merged by hand", 0, {});
+            const int late = since ? save(d, "// D goes on\n// two\n// three\n") : 0;
+            const gp::Outcome o = gp::push(env, d);
+            const std::optional<ps::Project> p = ps::load(d);
+            std::printf("kept: by hand \"%s\"\n", o.words.c_str());
+            const auto holds = [&](const std::string& t) {
+                return p && std::any_of(p->versions.begin(), p->versions.end(), [&](const ps::Version& v) { return v.files[0].text == t; });
+            };
+            if (!since)
+                P.eq("merge.by_hand", diverged && o.ok && o.version == p->latest().number && p->latest().files[0].text == text
+                                          && linkOf(d).theirs.empty() && textOf(bare(name), "main", "program.fm") == text ? 1 : 0, 1);
+            else
+                P.eq("merge.by_hand_then_saved", diverged && !o.ok && o.words.find("Version " + std::to_string(late)) != std::string::npos
+                                                     && holds(text) && p->latest().files[0].text == "// D goes on\n// two\n// three\n"
+                                                     && linkOf(d).theirs.empty() && gp::push(env, d).ok
+                                                     && textOf(bare(name), "main", "program.fm") == p->latest().files[0].text ? 1 : 0, 1);
+        }
+        ps::setDirectoryForTests({});
     }
 
     void projectRows(funkgui::test::Probe& P, const fs::path& root, const pg::git::Found& found)
@@ -219,6 +624,35 @@ namespace
             pt::write(p, v, folder.string(), written2, written, &why);
             pt::write(p, v2, folder.string(), { "project.json", "program.fm" }, written2, &why);
             P.eq("tree.only_listed", there(folder / "panel.gui") ? 1 : 0, 1);
+            // A file and a sample renamed in case alone: each there under its new name (one file where the disk ignores case).
+            const auto namesIn = [&](const fs::path& at) {
+                std::vector<std::string> names;
+                for (const auto& f : fs::directory_iterator(at, ec))
+                    names.push_back(f.path().filename().string());
+                return names;
+            };
+            const auto named = [](const std::vector<std::string>& names, const char* wanted) {
+                return std::find(names.begin(), names.end(), wanted) != names.end();
+            };
+            const fs::path cased = root / "tree-case";
+            fs::create_directories(cased, ec);
+            ps::Version upper = v, lower = v;
+            upper.files = { v.files[0], { "Lib.fm", "// 1\n" } };
+            upper.samples = { { "Kick.wav", pg::assets::hashOf(kick) } };
+            lower.files = { v.files[0], { "lib.fm", "// 2\n" } };
+            std::vector<std::string> wu, wl;
+            const bool renamed = pt::write(p, upper, cased.string(), {}, wu, &why) && pt::write(p, lower, cased.string(), wu, wl, &why);
+            const std::vector<std::string> top = namesIn(cased), below = namesIn(cased / "samples");
+            P.eq("tree.case_rename", renamed && named(top, "lib.fm") && !named(top, "Lib.fm") && readFile(cased / "lib.fm") == "// 2\n"
+                                         && below == std::vector<std::string>{ "kick.wav" } ? 1 : 0, 1);
+            // Two files whose names differ only in case: refused, nothing written.
+            ps::Version twins = v;
+            twins.files = { v.files[0], { "Lib.fm", "// 1\n" }, { "lib.fm", "// 2\n" } };
+            const fs::path twinned = root / "tree-twins";
+            fs::create_directories(twinned, ec);
+            const bool both = pt::write(p, twins, twinned.string(), {}, wu, &why);
+            std::printf("tree: two names in one: %d (%s)\n", both ? 1 : 0, why.c_str());
+            P.eq("tree.case_twins_refused", !both && why.find("Lib.fm and lib.fm") != std::string::npos && fs::is_empty(twinned, ec) ? 1 : 0, 1);
 #if !defined(_WIN32)
             const fs::path outside = root / "outside.txt";
             writeFile(outside, "outside\n");
@@ -249,7 +683,11 @@ namespace
             l.behind = 2;
             l.written = { "project.json", "program.fm" };
             l.recent = { { "0123456", "Version 1: first save", 1700000000000 } };
+            l.uncommitted = { { "program.fm", pg::assets::hashOf("// one\n") } };
             const bool set = ps::setLink(l);
+            use(storeB);                                 // read back from the file: another store's is held meanwhile
+            (void)ps::links();
+            use(storeA);
             const std::optional<ps::Link> back = ps::linkOf(id);
             P.eq("links.round_trip", set && back && *back == l && there(storeA / ps::kLinksFile) ? 1 : 0, 1);
             fs::rename(storeA / "Linked One.fmproject", storeA / "Renamed.fmproject", ec);
@@ -593,6 +1031,8 @@ namespace
                 probe::skip(P, r, "the old git's stand-in is a shell script (POSIX)");
 #endif
         }
+
+        keptRows(P, root, found);
 
         // ---- UTF8: a store folder named outside ASCII and outside Windows-1252 (Greek and CJK: as a Documents folder
         // under a Windows account's own name), its remotes there too. Every path here is made from UTF-8 text and given
@@ -1065,6 +1505,29 @@ PROBE(plugin, git)
         std::printf("run: cancel ended %d after %.0f ms\n", static_cast<int>(res.ended), res.ms);
         P.eq("run.cancel", res.ended == pg::run::Ended::cancelled && res.ms < 3000 ? 1 : 0, 1);
 
+        // Told to end first: what a program does on SIGTERM (git: its locks) is done; one that takes no notice is made to.
+        const auto cancelledOnce = [&](const std::string& script, const fs::path& ready) {
+            std::atomic<bool> stop{ false };
+            std::thread watcher([&] {
+                const auto until = std::chrono::steady_clock::now() + probe::kWorkWait;
+                while (!there(ready) && std::chrono::steady_clock::now() < until)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                stop = true;
+            });
+            pg::run::Request q;
+            q.args = { "/bin/sh", "-c", script };
+            q.cancel = &stop;
+            const pg::run::Result out = pg::run::run(q);
+            watcher.join();
+            return out;
+        };
+        const fs::path held = runDir / "held.lock", deaf = runDir / "deaf";
+        res = cancelledOnce("trap 'rm -f \"" + held.string() + "\"; exit 1' TERM; touch '" + held.string() + "'; while :; do sleep 0.05; done", held);
+        P.eq("run.told_to_end", res.ended == pg::run::Ended::cancelled && !res.forced && !there(held) ? 1 : 0, 1);
+        res = cancelledOnce("trap '' TERM; touch '" + deaf.string() + "'; while :; do sleep 0.05; done", deaf);
+        std::printf("run: deaf to SIGTERM, ended %d by force %d after %.0f ms\n", static_cast<int>(res.ended), res.forced ? 1 : 0, res.ms);
+        P.eq("run.made_to_end", res.ended == pg::run::Ended::cancelled && res.forced ? 1 : 0, 1);
+
         // A descriptor left inheritable (no close-on-exec) at 57: the child holds 1 (the control) and not 57.
         const int opened = ::open(globalConfig.string().c_str(), O_RDONLY);
         const int leaked = opened >= 0 ? ::fcntl(opened, F_DUPFD, 57) : -1;
@@ -1096,7 +1559,8 @@ PROBE(plugin, git)
     }
 #else
     for (const char* row : { "run.captured", "run.env_folder", "run.out_cut", "run.err_tail", "run.timeout",
-                             "run.timeout_group", "run.cancel", "run.no_handle", "run.no_shell", "run.not_found" })
+                             "run.timeout_group", "run.cancel", "run.told_to_end", "run.made_to_end", "run.no_handle", "run.no_shell",
+                             "run.not_found" })
         probe::skip(P, row, "the rows run /bin/sh as their child (POSIX)");
 #endif
 
@@ -1189,6 +1653,71 @@ PROBE(plugin, git)
         P.eq("commit.identity_words", !nobody.ok && headOf(a) == before && nobody.why.find("user.email") != std::string::npos ? 1 : 0, 1);
         fs::remove(a / "other.fm", ec);
         pg::git::call(c, { "reset", "-q" });
+
+        // The user's ignore rules leave a named file out of no commit; what a file manager left is in none.
+        const fs::path e = root / "excluded";
+        const pg::git::Context ce = context(e);
+        pg::git::init(ce, "main");
+        writeFile(root / "ignore-most", "*.fm\n*.txt\n");
+        pg::git::call(ce, { "config", "core.excludesFile", (root / "ignore-most").string() });
+        writeFile(e / "program.fm", "// ignored by rule\n");
+        writeFile(e / "mine.txt", "ignored, and not named\n");
+        writeFile(e / ".DS_Store", "Finder's\n");
+        writeFile(e / "samples" / ".DS_Store", "Finder's\n");
+        const pg::git::Outcome ignored = pg::git::commitAll(ce, "Named", 0, {}, nullptr, true, { "program.fm" });
+        std::vector<std::string> in;
+        pg::git::files(ce, "HEAD", in);
+        P.eq("commit.named_despite_ignore", ignored.ok && in == std::vector<std::string>{ "program.fm" } ? 1 : 0, 1);
+
+#if !defined(_WIN32)
+        // A signed commit with log.showSignature on, gpg a stand-in that signs and verifies as gpg's words go.
+        const fs::path gpg = root / "gpg";
+        writeFile(gpg, "#!/bin/sh\ncase \"$*\" in\n*--verify*) echo 'gpg: Signature made today' >&2; echo '[GNUPG:] GOODSIG 0 Probe' ;;\n"
+                       "*) cat > /dev/null; printf '\\n[GNUPG:] SIG_CREATED D\\n' >&2; printf -- "
+                       "'-----BEGIN PGP SIGNATURE-----\\n\\nprobe\\n-----END PGP SIGNATURE-----\\n' ;;\nesac\n");
+        fs::permissions(gpg, fs::perms::owner_all, ec);
+        pg::git::call(ce, { "config", "gpg.program", gpg.string() });
+        pg::git::call(ce, { "config", "commit.gpgSign", "true" });
+        pg::git::call(ce, { "config", "log.showSignature", "true" });
+        writeFile(e / "program.fm", "// signed\n");
+        std::string signedSha;
+        const pg::git::Outcome sealed = pg::git::commitAll(ce, "Signed", 0, {}, &signedSha, true, { "program.fm" });
+        std::vector<pg::git::Commit> one;
+        pg::git::log(ce, 1, one);
+        const pg::git::Outcome raw = pg::git::call(ce, { "log", "-n", "1", "--format=%H" });
+        std::printf("commit: signed ok %d (%s), git's own log says \"%s\", the id read \"%s\"\n", sealed.ok ? 1 : 0, sealed.why.c_str(),
+                    raw.out.c_str(), one.empty() ? "" : one[0].sha.c_str());
+        P.eq("commit.signed_id", sealed.ok && raw.out.find("gpg:") == 0 && one.size() == 1 && one[0].sha == signedSha
+                                     && signedSha.size() == 40 ? 1 : 0, 1);
+
+        // A git that had to be ended by force while it held the index: the lock it left is taken away, so the next commit
+        // goes; a lock that was there before is another git's.
+        const fs::path lock = a / ".git" / "index.lock", stubborn = root / "stubborn-git";
+        writeFile(stubborn, "#!/bin/sh\ntrap '' TERM\ntouch '" + lock.string() + "'\nwhile :; do sleep 0.05; done\n");
+        fs::permissions(stubborn, fs::perms::owner_all, ec);
+        std::atomic<bool> stop{ false };
+        pg::git::Context cs = c;
+        cs.git = stubborn.string();
+        cs.cancel = &stop;
+        std::thread watcher([&] {
+            const auto until = std::chrono::steady_clock::now() + probe::kWorkWait;
+            while (!there(lock) && std::chrono::steady_clock::now() < until)
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            stop = true;
+        });
+        const pg::git::Outcome forced = pg::git::call(cs, { "add", "-A" });
+        watcher.join();
+        P.eq("commit.no_lock_left", forced.ended == pg::run::Ended::cancelled && !there(lock) ? 1 : 0, 1);
+        writeFile(lock, "");
+        pg::git::call(cs, { "add", "-A" });
+        const pg::git::Outcome locked = pg::git::commitAll(c, "Locked", 0, {});
+        std::printf("commit: locked says \"%s\"\n", locked.why.c_str());
+        P.eq("commit.others_lock_kept", there(lock) && !locked.ok && locked.why.find("index.lock") != std::string::npos ? 1 : 0, 1);
+        fs::remove(lock, ec);
+#else
+        for (const char* r : { "commit.signed_id", "commit.no_lock_left", "commit.others_lock_kept" })
+            probe::skip(P, r, "the stand-ins for gpg and git are shell scripts (POSIX)");
+#endif
     }
 
     // ---- PUSH -------------------------------------------------------------------------------------------------------------

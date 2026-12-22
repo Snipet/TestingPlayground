@@ -237,7 +237,8 @@ namespace playground
                     }
                     case GitOp::find: break;
                 }
-                if (o.cancelled || gitCancel_.load())
+                // Cancel pressed as the work was done already (a pull's folder is moved whole, then saved) changes nothing.
+                if (o.cancelled || (gitCancel_.load() && !o.ok))
                 {
                     o.ok = false;
                     o.cancelled = true;
@@ -253,7 +254,7 @@ namespace playground
             ended.diverged = o.diverged;
             ended.words = o.words;
             ended.added = o.project;
-            if ((job.op == GitOp::pull || job.op == GitOp::takeTheirs) && o.ok && o.version > 0)
+            if (job.op != GitOp::add && o.version > 0)       // a pull's, or a merge made in the folder that any press took in
                 open = { job.project, o.version };
         }
         catch (...)

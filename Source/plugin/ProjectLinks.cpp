@@ -83,6 +83,9 @@ namespace playground::projectstore
                                 l.recent.push_back({ c["sha"].toString().toStdString(), c["subject"].toString().toStdString(),
                                                      static_cast<juce::int64>(c["ms"]) });
                     l.theirs = v["theirs"].toString().toStdString();
+                    if (const juce::Array<juce::var>* u = v["uncommitted"].getArray())
+                        for (const juce::var& f : *u)
+                            l.uncommitted.push_back({ f["path"].toString().toStdString(), f["hash"].toString().toStdString() });
                     if (!validProjectId(l.id) || !validFolder(l.folder) || l.branch.empty()
                         || std::any_of(out.links.begin(), out.links.end(), [&](const Link& o) { return o.id == l.id; }))
                         continue;
@@ -125,6 +128,18 @@ namespace playground::projectstore
                 o->setProperty("recent", recent);
                 if (!l.theirs.empty())
                     o->setProperty("theirs", str(l.theirs));
+                if (!l.uncommitted.empty())
+                {
+                    juce::Array<juce::var> files;
+                    for (const LinkFile& w : l.uncommitted)
+                    {
+                        auto* u = new juce::DynamicObject();
+                        u->setProperty("path", str(w.path));
+                        u->setProperty("hash", str(w.hash));
+                        files.add(juce::var(u));
+                    }
+                    o->setProperty("uncommitted", files);
+                }
                 links.add(juce::var(o));
             }
             root->setProperty("links", links);

@@ -49,7 +49,8 @@ namespace playground::projecttree
     std::vector<std::string> filesOf(const projectstore::Version& v);
 
     // The tree's files and their bytes, in filesOf's order. False, with why, when a sample the version names is not in
-    // the project, or a name cannot be a path.
+    // the project, a name cannot be a path, or two differ only in case (one file where a disk ignores case, as macOS's
+    // and Windows' do, so the repository could not be checked out there whole).
     struct File
     {
         std::string path;
@@ -62,7 +63,9 @@ namespace playground::projecttree
     // README.md and .gitattributes made when they are not there. Then each file `before` lists (what the plugin's own
     // last write of this project wrote, or read back as its tree) that this tree has not is removed, and nothing else:
     // never by a pattern, never a file the plugin did not write, never a link (a path that is one, or passes through
-    // one, is refused before anything is written). `written` gets filesOf(v). False, with why, when it cannot be.
+    // one, is refused before anything is written). A listed file whose name this tree has in another case is, on a disk
+    // that ignores case, this tree's file: it goes before the new one is written, which so has the new spelling, and never
+    // after. `written` gets filesOf(v). False, with why, when it cannot be.
     bool write(const projectstore::Project& p, const projectstore::Version& v, const std::string& folder,
                const std::vector<std::string>& before, std::vector<std::string>& written, std::string* why = nullptr);
 

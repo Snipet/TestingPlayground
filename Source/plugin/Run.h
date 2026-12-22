@@ -9,9 +9,11 @@
 // stdin is the null device; its stdout and stderr are read into strings as it writes them, each kept to a limit (the
 // rest read and dropped, so the child never blocks on a full pipe).
 //
-// A timeout and a cancel flag (looked at every 20 ms or so) kill it, and with it what it started: on POSIX the child
-// leads a process group of its own and the group gets SIGKILL; on Windows it runs in a job object that is terminated.
-// After the child exits, what it started and left holding its output is waited for at most kDrainMs, then left.
+// A timeout and a cancel flag (looked at every 20 ms or so) end it, and with it what it started: on POSIX the child
+// leads a process group of its own, and the group gets SIGTERM, so that a program that cleans up when told to end does
+// (git takes its lock files away), then SIGKILL kEndMs later if it still runs; on Windows it runs in a job object that is
+// terminated at once. Result::forced says that it was ended with no chance to clean up. After the child exits, what it
+// started and left holding its output is waited for at most kDrainMs, then left.
 // Calls may run on any thread, several at once; none touches the audio thread.
 #pragma once
 
@@ -25,6 +27,8 @@ namespace playground::run
 {
     // How long the output is still read after the child exits, for what it started that still holds the pipes.
     inline constexpr int kDrainMs = 500;
+    // How long a program told to end (SIGTERM) has before it is made to (SIGKILL).
+    inline constexpr int kEndMs = 2000;
 
     struct Request
     {
@@ -36,15 +40,15 @@ namespace playground::run
         std::size_t outLimit = 1 << 20;                              // stdout: its first bytes kept
         std::size_t errLimit = 64 << 10;                             // stderr: its last bytes kept (an error is last)
         int timeoutMs = 30000;                                       // <= 0: none
-        const std::atomic<bool>* cancel = nullptr;                   // true: killed
+        const std::atomic<bool>* cancel = nullptr;                   // true: ended
     };
 
     enum class Ended
     {
         exited,       // it ended by itself: `code` is its exit code
         signalled,    // POSIX: a signal ended it (not ours); `code` is the signal's number
-        timedOut,     // killed: the timeout passed
-        cancelled,    // killed: the cancel flag was set
+        timedOut,     // ended by this code: the timeout passed
+        cancelled,    // ended by this code: the cancel flag was set
         notStarted    // it never ran (not found, not a program, no pipe): `why` says
     };
 
@@ -54,6 +58,8 @@ namespace playground::run
         int code = -1;
         std::string out, err;
         bool outCut = false, errCut = false;                         // more was written than its limit kept
+        bool forced = false;                                         // timedOut, cancelled: ended by force, so what it
+                                                                     // would have cleaned up (a lock file) is still there
         std::string why;                                             // notStarted: why, in words
         double ms = 0.0;                                             // from the start to the end, wall clock
 

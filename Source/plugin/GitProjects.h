@@ -10,7 +10,19 @@
 // tree is ProjectTree.h's. Nothing is deleted that this call did not make: Connect and Add from Git remove their folder
 // only when this very call made it and then failed (a refused remote, a clone that is no project); the Git folder that
 // is a link, or a working folder that is one, is refused, never followed. A write of the tree removes only what the
-// plugin's own last write of that project listed (Link::written).
+// plugin's own last write of that project listed (Link::written), and nothing is written over a file of the project's that
+// was changed or made in the folder and not committed there: it is named, and the press refused (Link::uncommitted keeps
+// what the plugin wrote for a commit that failed, which is no such change). Every operation of a linked project's begins
+// with the folder on the link's branch, else it is refused with nothing changed; and with a merge of two sides found
+// apart that the user made and committed there: saved as a version ("Merged in the folder, <sha7>"), the link settled,
+// and any version saved since committed over it, the press then ending so that both are looked at before a push.
+//
+// The project is read again after what takes git its time, and a version the user saved meanwhile is committed, merged or
+// left to push, never passed over. Its presets and info are no version's, so what a tree brings of them is decided three
+// ways against the commit both sides had last: a preset or an info field changed here alone stays, one changed there alone
+// comes, and of a preset changed on both sides one goes beside the other under a free name ("Bright 2"), the words saying
+// which (Take theirs gives theirs the name, everything else yours). Cancel ends git, but for the moment the folder moves
+// to another commit: that is waited for, so that the folder is never left half-moved.
 //
 //   connect  a commit a kept version, oldest first (its note the message, its save the date, a Playground-Version
 //            trailer), the remote added, its branch looked at (one with commits refused: not empty), then pushed
@@ -53,7 +65,7 @@ namespace playground::gitprojects
         std::string words;                                // what happened ("Pushed 3 versions to github.com/me/pad."),
                                                           // or why not (git's own last lines, with advice)
         std::string project;                              // add: the new project's name
-        int version = 0;                                  // pull: the version it saved (0: none)
+        int version = 0;                                  // the version brought in from git to open (0: none)
         bool behind = false;                              // push: refused, the remote moved
         bool diverged = false;                            // pull: both sides have commits
     };
@@ -76,6 +88,7 @@ namespace playground::gitprojects
     Outcome add(const Env& env, const std::string& remote, const std::string& branch);
 
     // ---- Part 3: a diverged project (Link::theirs set by a pull that could not merge) ----------------------------------
+    // Each first commits the versions saved since the two sides were found apart, so yours is the newest of them.
     // keepMine: their side saved as a version ("Theirs, <sha7>"), yours saved on top again ("Mine, kept over <sha7>"), and
     // a merge commit of your tree over both. takeTheirs: their side saved as the newest version ("Took theirs, <sha7>"),
     // yours staying the version before, and a merge commit of their tree. Each saves first, then makes the commit in the
