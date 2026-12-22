@@ -88,7 +88,8 @@
 //   VIEW     the conversation alone, over a made-up state: the user's words as typed (no markdown); a Copy copies the
 //            entry's own UTF-8; inline code in small text runs over no word; a tool row is drawn failed by its outcome,
 //            not its words; an answered question marks the option chosen alone; a thinking row opened stays open while
-//            the conversation is the same, and another one's starts closed
+//            the conversation is the same, and another one's starts closed, at its end wherever the last one was scrolled
+//            to; a line break in a question, an option, an error and a note is one
 //   COLLAPSE the header's chevron folds the chat into a rail (the processor keeps it, its state too): the editor takes
 //            the room, the chat's items go (the message box among them); an answer while folded lights the rail's dot;
 //            a Panel made while it is folded asks for no frame (but the safety net's) and no layout while idle (two
@@ -1491,6 +1492,32 @@ PROBE(gui, chat)
         other.entries[1].text = "Another conversation's thinking.";
         view.show(other, {});
         P.eq("view.other_conversation_closed", view.thinkingOpen(0) ? 0 : 1, 1);
+        // ... and it opens at its end, wherever the last one was scrolled to; the same one shown again stays there.
+        pg::ui::ChatView small(0x31000000u, {});
+        small.attach(&host);
+        small.setBounds({ 0.0f, 0.0f, 520.0f, 160.0f });
+        small.show(st, {});
+        small.scrollTo(20.0f);
+        small.show(st, {});
+        P.near("view.same_conversation_scroll", static_cast<double>(small.scroll()), 20.0, 0.01);
+        small.show(other, {});
+        P.eq("view.other_conversation_at_end", small.atEnd() && small.scroll() > 20.0f ? 1 : 0, 1);
+        // A line break in a question, an option, an error and a note is kept (an empty line one line high): the card is
+        // as much taller than the same words in a row.
+        const auto height = [&](const std::string& lineBreak) {
+            pg::ChatState s;
+            s.hasKey = true;
+            s.conversation = 9;
+            pg::ChatEntry ask = entry(K::question, "Which one?" + lineBreak + "The first.");
+            ask.open = true;
+            ask.questions.push_back({ "", "Which one?" + lineBreak + "The first.", { { "Warm", "a" + lineBreak + "b" }, { "Cold", "" } }, false });
+            s.entries = { ask, entry(K::error, "Quota." + lineBreak + lineBreak + "Retry."), entry(K::note, "One." + lineBreak + "Two.") };
+            view.show(s, {});
+            return static_cast<double>(view.contentHeight());
+        };
+        namespace look = pg::ui::chat;
+        const double more = static_cast<double>(look::kBodyLine + (look::kSmallLine + 1.0f) + 2.0f * look::kBodyLine + look::kSmallLine);
+        P.near("view.line_breaks_kept", height("\n") - height(" "), more, 0.01);
     }
 
     // ---- COLLAPSE ------------------------------------------------------------------------------------------------------

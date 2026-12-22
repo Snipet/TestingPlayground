@@ -543,11 +543,14 @@ namespace playground::ui
     {
         ++shows_;
         const float w = contentWidth();
-        const bool wasAtEnd = follow_ || atEnd();
+        const bool another = state.conversation != conversation_;   // it opens at its end, wherever the last one was
+        if (another)
+            bar_.release();
+        const bool wasAtEnd = another || follow_ || atEnd();
         ready_ = state.ready();
         busy_ = state.busy;
         activity_ = asciiText(state.activity);
-        if (state.entries.size() < entryCount_ || state.conversation != conversation_)
+        if (state.entries.size() < entryCount_ || another)
         {
             open_.clear();                           // another conversation: what was opened, folded or picked in the
             planClosed_.clear();                     // last one (by entry) is not this one's

@@ -297,11 +297,12 @@ namespace playground::ui::markdown
     {
         const std::vector<Piece> pieces = markdown ? inlinePieces(paragraph, base, options.links)
                                                    : std::vector<Piece>{ { paragraph, base, {} } };
-        // Words: runs of pieces between spaces.
+        // Words: runs of pieces between spaces and line breaks.
         struct Word
         {
             std::vector<Piece> parts;
             std::size_t chars = 0;
+            int breaks = 0;                          // the line breaks before it
         };
         std::vector<Word> words;
         Word cur;
@@ -310,7 +311,7 @@ namespace playground::ui::markdown
             std::string run;
             for (const char ch : p.text)
             {
-                if (ch == ' ')
+                if (ch == ' ' || ch == '\n')
                 {
                     if (!run.empty())
                     {
@@ -323,6 +324,7 @@ namespace playground::ui::markdown
                         words.push_back(cur);
                         cur = Word{};
                     }
+                    cur.breaks += ch == '\n' ? 1 : 0;
                 }
                 else
                     run += ch;
@@ -378,6 +380,12 @@ namespace playground::ui::markdown
         };
         for (const Word& word : words)
         {
+            if (word.breaks > 0)
+            {
+                y += lineH * static_cast<float>(word.breaks);
+                col = 0;
+                lineHasText = false;
+            }
             const bool needSpace = lineHasText;
             if (lineHasText && col + 1 + word.chars > cols)
             {

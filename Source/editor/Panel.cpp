@@ -25,6 +25,7 @@
 #include "dsp/Compiler.h"
 #include "dsp/Controls.h"
 #include "dsp/Engine.h"
+#include "dsp/TextDiff.h"
 #include "fminus/CirDoc.h"
 #include "fminus/CirTemplates.h"
 #include "fminus/Lang.h"
@@ -1007,6 +1008,7 @@ namespace playground::ui
                 tabs_.push_back(makeTab(kProgramName, ""));
             active_ = std::clamp(d.active, 0, count() - 1);
             show();
+            assist_.tabShown();
             structure_ += kStructureStep;
             syncSchematic();
         }
@@ -1025,6 +1027,7 @@ namespace playground::ui
             // a name being typed (a new tab's) goes on when its tab stays under that name (the Panel's merge keeps a tab
             // added since the editor last gave its files)
             const std::string naming = renaming_ >= 0 && renaming_ < count() && !fresh ? name(renaming_) : std::string();
+            const uint64_t shown = tabs_[static_cast<std::size_t>(active_)].serial;
             renaming_ = -1;
             why_.clear();
             editor().setFocused(false);
@@ -1095,6 +1098,8 @@ namespace playground::ui
             if (!naming.empty())
                 renaming_ = find(naming);                // -1 when it went: the edit ends
             show();
+            if (!irShown() && tabs_[static_cast<std::size_t>(active_)].serial != shown)
+                assist_.tabShown();                      // the same tab keeps its bars (a line number being typed)
             structure_ += kStructureStep;
             syncSchematic();
         }
@@ -1324,6 +1329,8 @@ namespace playground::ui
             if (active_ >= i)
                 active_ = std::max(0, active_ - 1);
             show();
+            if (!irShown())
+                assist_.tabShown();
             editor().setFocused(focused && !schematicShown());
             structure_ += kStructureStep;
             syncSchematic();
@@ -1902,7 +1909,8 @@ namespace playground::ui
                         schematic_.doubleClick(e);
                     return;
                 }
-                editor().doubleClick(e);
+                if (!assist_.over(p))                    // the find bar's, a list's: never the word under them
+                    editor().doubleClick(e);
                 return;
             }
             const int i = tabAt(p);
@@ -2741,18 +2749,76 @@ namespace playground::ui
             return played_;
         }
 
-        // `text` in place of the editor's, as one undoable edit; the caret and the scroll stay where they can.
+        // `text` in place of the editor's, as one undoable edit of the lines that differ (so undo gives back the caret and
+        // the selection from before it, and what the lines between carry stays). The caret goes with its line wherever
+        // the lines around it moved, and to the line in its place when its own went or changed; the selection stays
+        // while its text does; the scroll stays, unless it would leave a caret that was in view.
         static void replaceText(funkgui::TextEditor& ed, const std::string& text)
         {
-            if (ed.text() == funkgui::TextEditor::sanitise(text))
+            constexpr std::size_t kMaxEdits = 400;       // lines: a text that differs in more is one edit of its middle
+            const std::string was = ed.text(), now = funkgui::TextEditor::sanitise(text);
+            if (was == now)
                 return;
-            const funkgui::TextPos caret = ed.caret();
+            // The lines as the editor has them: a text that ends with a line break has an empty last one.
+            const auto linesOf = [](const std::string& s) {
+                std::vector<std::string_view> out = textdiff::lines(s);
+                if (s.empty() || s.back() == '\n')
+                    out.push_back(std::string_view(s).substr(s.size()));
+                return out;
+            };
+            const std::vector<std::string_view> a = linesOf(was), b = linesOf(now);
+            const std::vector<textdiff::Edit> script = textdiff::diff(a, b, nullptr, kMaxEdits);
+            const auto endOf = [&a](std::size_t line) {
+                return funkgui::TextPos{ static_cast<int>(line), static_cast<int>(a[line].size()) };
+            };
+            std::vector<int> line(a.size(), 0);          // each old line's place in the new text
+            std::vector<funkgui::TextEdit> edits;
+            for (std::size_t k = 0; k < script.size();)
+            {
+                if (script[k].op == textdiff::Op::same)
+                {
+                    line[script[k].a] = static_cast<int>(script[k].b);
+                    ++k;
+                    continue;
+                }
+                // The old lines a0 to a1 (not a1 itself) became the new ones b0 to b1.
+                const std::size_t a0 = script[k].a, b0 = script[k].b;
+                std::size_t a1 = a0, b1 = b0;
+                for (; k < script.size() && script[k].op != textdiff::Op::same; ++k)
+                    ++(script[k].op == textdiff::Op::removed ? a1 : b1);
+                for (std::size_t l = a0; l < a1; ++l)
+                    line[l] = static_cast<int>(std::min({ b0 + (l - a0), b1 > b0 ? b1 - 1 : b0, b.size() - 1 }));
+                std::string in;                          // ... joined as they stand in the new text
+                if (b1 > b0)
+                    in.assign(b[b0].data(), static_cast<std::size_t>(b[b1 - 1].data() - b[b0].data()) + b[b1 - 1].size());
+                const funkgui::TextPos from{ static_cast<int>(a0), 0 };
+                if (a1 > a0 && b1 > b0)
+                    edits.push_back({ from, endOf(a1 - 1), in });
+                else if (b1 > b0)                        // new lines alone: before the line there, else after the last
+                    edits.push_back(a0 < a.size() ? funkgui::TextEdit{ from, from, in + "\n" }
+                                                  : funkgui::TextEdit{ endOf(a0 - 1), endOf(a0 - 1), "\n" + in });
+                else                                     // lines gone: with their line breaks (the last: the one before)
+                    edits.push_back(a1 < a.size() ? funkgui::TextEdit{ from, { static_cast<int>(a1), 0 }, {} }
+                                                  : funkgui::TextEdit{ endOf(a0 - 1), endOf(a1 - 1), {} });
+            }
+            const auto follow = [&line](funkgui::TextPos p) {
+                return funkgui::TextPos{ line[static_cast<std::size_t>(p.line)], p.col };
+            };
+            const auto caretInView = [&ed] {
+                const auto rows = ed.visibleLineRange();
+                return rows.first <= ed.caret().line && ed.caret().line <= rows.last;
+            };
+            const funkgui::TextPos caret = follow(ed.caret()), anchor = follow(ed.anchor());
+            const std::string selected = ed.selectedText();
             const funkgui::Point scroll = ed.scroll();
-            ed.selectAll();
-            if (!ed.insert(text))
-                ed.deleteSelection();                    // the new text is empty
-            ed.setCaret(caret);
+            const bool inView = caretInView();
+            (void)ed.applyEdits(std::move(edits));
+            ed.select(anchor, caret);
+            if (ed.selectedText() != selected)
+                ed.setCaret(caret);
             ed.setScroll(scroll.x, scroll.y);
+            if (inView && !caretInView())
+                ed.scrollToCaret();
         }
 
         // A tab as wide as its name, kTabMinW to kTabMaxW (its close box's room kept on every tab but the program's).
@@ -9816,12 +9882,17 @@ namespace playground::ui
         {
             touched_ = pressed_;
             const uint32_t sent = sends_;
+            const bool overlay = pressed_ == editorItem_ && files().overlayAt(pointer_);
             items_[static_cast<std::size_t>(pressed_)]->pointerDown(e, *gestures_, *host_);
             if (pressed_ == chatViewItem_)
                 reshowChat();                            // a thinking row opened or closed
             // The press that sent made the button Stop under the pointer: the rest of its click (a double-click's
             // second press) stops nothing. A later click of its own (one click) stops at once.
             if (pressed_ == sendItem_ && sends_ != sent)
+                closingPress_ = true;
+            // The press that took away what the code editor drew there (a row of the completion list, the find bar's
+            // close box): as a card's, its double-click's second press would act on what lay under it.
+            if (overlay && !files().overlayAt(pointer_))
                 closingPress_ = true;
         }
         dirty_ = true;

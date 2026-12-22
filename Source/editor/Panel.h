@@ -686,9 +686,11 @@ namespace playground::ui
         bool windowPress_ = false;                       // the last press went to the window (dragWindow): its
                                                          // double-click is none of the panel's
         bool closingPress_ = false;                      // the last press closed a card (outside it, or its Done),
-                                                         // or sent the message (send is stop under it now): the
-                                                         // rest of its click (a double-click's second press, its
-                                                         // doubleClick) reaches nothing under it
+                                                         // took away what the code editor drew there (a row of the
+                                                         // completion list, the find bar), or sent the message (send
+                                                         // is stop under it now): the rest of its click (a
+                                                         // double-click's second press, its doubleClick) reaches
+                                                         // nothing under it
         // A press on the card on top (pointerDown, "A card's press"): the card takes it (`press`), then the Panel's
         // after-hook for it (`after`: its notice, the focus back). When the card that took it is no longer open, the
         // press closed it (a click outside its box, its Close, Done or Cancel): the press goes no further, and

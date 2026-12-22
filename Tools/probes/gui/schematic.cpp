@@ -651,9 +651,20 @@ PROBE(gui, schematic)
         host.tick(1);
         P.near("zoom.ceiling", v.zoom(), 4.0, 1e-6);
         writePng(P, host, "gui.schematic.zoom400.png", "zoom400");
-        // the find bar open over screamer.cir's text, then the tab of a netlist shown in its Schematic view: closed
+        // the selected part's line marked in the Netlist view, and still marked once the caret has rested there
+        v.selectPart("R1", false);
         host.keys("cmd+shift+d");
         host.tick(1);
+        const auto lineMarks = [&] {
+            int n = 0;
+            for (const funkgui::Decoration& d : panel.editor().decorations())
+                n += d.kind == funkgui::DecorationKind::highlight ? 1 : 0;
+            return n;
+        };
+        P.eq("view.selected_line_marked", lineMarks(), 1);
+        host.tick(45);
+        P.eq("view.selected_line_stays_marked", lineMarks(), 1);
+        // the find bar open over screamer.cir's text, then the tab of a netlist shown in its Schematic view: closed
         host.keys("cmd+f");
         const funkgui::Point tab1 = panel.centreOfTab(1);
         host.click(tab1.x, tab1.y);

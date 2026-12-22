@@ -258,6 +258,13 @@ namespace playground::ui
             return out;
         }
 
+        // JUCE's command key is Ctrl off the Mac: a host gives a Ctrl key both cmd and ctrl there.
+#if defined(__APPLE__)
+        constexpr bool kCtrlIsCmd = false;
+#else
+        constexpr bool kCtrlIsCmd = true;
+#endif
+
         // A key that would change the text: typing (Alt's symbols, Shift-Alt-F's Format too), Return, Space, Backspace,
         // Delete, cut, paste, undo and redo, and the line commands (Cmd-/, Cmd-] and Cmd-[, Shift-Cmd-K, Alt-Up and
         // Alt-Down). Cmd-Return is RUN's, which the Panel takes first; Tab moves the focus on from a read-only text.
@@ -923,8 +930,10 @@ namespace playground::ui
             return E.key(e);
         const bool cmd = e.mods.cmd;
         hover_.reset();
-        // Ctrl-G: go to a line, in any tab.
-        if (e.key == funkgui::Key::character && e.mods.ctrl && !cmd && !e.mods.alt && (e.ch == U'g' || e.ch == U'G'))
+        dropStaleCompletion();
+        // Ctrl-G: go to a line, in any tab. Where it is Cmd-G too, find keeps it while its bar is open, and with Shift.
+        if (e.key == funkgui::Key::character && (e.ch == U'g' || e.ch == U'G') && e.mods.ctrl && !e.mods.alt
+            && (!cmd || (kCtrlIsCmd && !findOpen_ && !e.mods.shift)))
         {
             openGoTo();
             return true;
@@ -990,14 +999,14 @@ namespace playground::ui
             }
             return false;                                // the Panel's: the caret leaves the text
         }
-        if (e.key == funkgui::Key::space && e.mods.ctrl && !cmd)
-        {
-            openCompletion(true);
-            return true;
-        }
         if (e.key == funkgui::Key::space && cmd && e.mods.shift)
         {
             openSignature();
+            return true;
+        }
+        if (e.key == funkgui::Key::space && e.mods.ctrl && (!cmd || (kCtrlIsCmd && !e.mods.alt)))   // not AltGr's
+        {
+            openCompletion(true);
             return true;
         }
         if (e.key == funkgui::Key::character)
@@ -1094,9 +1103,12 @@ namespace playground::ui
                     }
                     else
                     {
-                        int k = 0;
-                        while (k < 4 && k < static_cast<int>(text.size()) && text[static_cast<std::size_t>(k)] == ' ')
-                            ++k;
+                        int k = 0;                       // a tab, else four spaces at most
+                        if (!text.empty() && text[0] == '\t')
+                            k = 1;
+                        else
+                            while (k < 4 && k < static_cast<int>(text.size()) && text[static_cast<std::size_t>(k)] == ' ')
+                                ++k;
                         if (k > 0)
                             edits.push_back({ { l, 0 }, { l, k }, "" });
                     }
@@ -1173,7 +1185,10 @@ namespace playground::ui
     {
         funkgui::TextEditor& E = ed();
         if (!fmFile(activeTab()) || E.hasSelection())
+        {
+            completion_.reset();
             return;
+        }
         sync();
         lang::CompletionList list = service_.complete(activeTab(), pos(E.caret()));
         explicit_ = explicitly;
@@ -1192,8 +1207,13 @@ namespace playground::ui
                                    ? completion_->items[static_cast<std::size_t>(choice_)].label
                                    : std::string();
         completion_ = std::move(list);
+        completionIn_ = &E;
+        completionRev_ = E.revision();
+        completionCaret_ = E.caret();
         choice_ = 0;
         scrollRow_ = 0;
+        revealed_ = -1;
+        wheelRows_ = 0.0f;
         if (!keep.empty())
             for (std::size_t i = 0; i < completion_->items.size(); ++i)
                 if (completion_->items[i].label == keep && completion_->items[i].rank < 100)
@@ -1201,6 +1221,13 @@ namespace playground::ui
                     choice_ = static_cast<int>(i);
                     break;
                 }
+    }
+
+    void CodeAssist::dropStaleCompletion()
+    {
+        const funkgui::TextEditor& E = ed();
+        if (completion_ && (completionIn_ != &E || completionRev_ != E.revision() || completionCaret_ != E.caret() || E.hasSelection()))
+            completion_.reset();
     }
 
     void CodeAssist::refreshCompletion()
@@ -1333,6 +1360,8 @@ namespace playground::ui
         }
         if (findOpen_)
             updateMatches();
+        else
+            ed().setDecorations({}, funkgui::kFindDecorations);   // a view's, from before the bar closed over a file
     }
 
     void CodeAssist::focusChanged(bool focused)
@@ -1388,6 +1417,7 @@ namespace playground::ui
     {
         const funkgui::Point p{ e.x, e.y };
         hover_.reset();
+        dropStaleCompletion();
         if (completion_)
         {
             const Popup g = popupGeometry(panelW_, panelH_);
@@ -1479,7 +1509,11 @@ namespace playground::ui
             findFocus_ = true;
             ed().setFocused(false);
             if (f.toggle.contains(p))
+            {
                 replaceOpen_ = !replaceOpen_ && !ed().options().readOnly;
+                if (!replaceOpen_)
+                    findField_ = 0;                      // the keys never go to a field that is away
+            }
             else if (f.caseBtn.contains(p))
             {
                 matchCase_ = !matchCase_;
@@ -1587,10 +1621,13 @@ namespace playground::ui
         const Popup g = popupGeometry(panelW_, panelH_);
         if (!g.box.contains({ e.x, e.y }))
             return false;
+        // The list scrolls by whole rows as far as the code would (the delta as JUCE gave it), a pad's deltas gathered to
+        // a row; a notch is three rows whatever the last bit of its arithmetic.
         const int n = static_cast<int>(completion_->items.size());
-        const float dy = e.reversed ? -e.dy : e.dy;
-        const int step = dy > 0.0f ? -1 : (dy < 0.0f ? 1 : 0);
-        scrollRow_ = std::clamp(scrollRow_ + step * (e.smooth ? 1 : 3), 0, std::max(0, n - g.rows));
+        wheelRows_ -= funkgui::scroll::wheelPx(e.dy, e.smooth, rowH()) / rowH();
+        const float rows = std::trunc(wheelRows_ + std::copysign(1.0e-3f, wheelRows_));
+        wheelRows_ -= rows;
+        scrollRow_ = std::clamp(scrollRow_ + static_cast<int>(rows), 0, std::max(0, n - g.rows));
         return true;
     }
 
@@ -1599,6 +1636,7 @@ namespace playground::ui
     {
         focused_ = focused;
         funkgui::TextEditor& E = ed();
+        dropStaleCompletion();
         // The check: the files changed, and have rested. The groups a conditional skips, at once (a RUN cancels the
         // check, never this).
         const uint64_t revision = filesRevision();
@@ -1757,8 +1795,10 @@ namespace playground::ui
     {
         funkgui::TextEditor& E = ed();
         occurrencesAt_ = E.caret();
+        if (!fmFile(activeTab()))
+            return;                                      // a netlist's highlights are its drawing's selected parts' lines
         std::vector<funkgui::Decoration> list;
-        if (focused_ && E.focused() && !E.hasSelection() && fmFile(activeTab()))
+        if (focused_ && E.focused() && !E.hasSelection())
         {
             sync();
             for (const lang::Range& r : service_.occurrences(activeTab(), pos(E.caret())))
@@ -2114,7 +2154,9 @@ namespace playground::ui
         funkgui::TextEditor& E = ed();
         int first = 0, last = 0;
         selectedLines(first, last);
-        if ((down && last + 1 >= E.lineCount()) || (!down && first == 0))
+        // Whole lines selected to the file's end are its last already: the empty line after its last newline is none to
+        // move them over.
+        if ((down && (last + 1 >= E.lineCount() || E.selectionEnd() == E.endPos())) || (!down && first == 0))
             return false;
         const TextPos caret = E.caret(), anchor = E.anchor();
         std::string block;
@@ -2125,8 +2167,12 @@ namespace playground::ui
         const int from = down ? first : other, to = down ? other : last;
         if (!E.replaceRange({ from, 0 }, { to, static_cast<int>(E.line(to).size()) }, text))
             return false;
-        const int d = down ? 1 : -1;
-        E.select({ anchor.line + d, anchor.col }, { caret.line + d, caret.col });
+        // An end past the last line (whole lines moved to the end of a file with no last newline) is that line's end.
+        const auto moved = [&](TextPos p) {
+            p.line += down ? 1 : -1;
+            return p.line < E.lineCount() ? p : E.endPos();
+        };
+        E.select(moved(anchor), moved(caret));
         E.scrollToCaret();
         return true;
     }
@@ -2212,7 +2258,7 @@ namespace playground::ui
         if (allFiles)
             allFiles_ = *allFiles;
         findFocus_ = true;
-        findField_ = replace && !findEdit_.buffer.empty() && !E.hasSelection() ? 1 : 0;
+        findField_ = replace && replaceOpen_ && !findEdit_.buffer.empty() && !E.hasSelection() ? 1 : 0;
         const std::string sel = E.selectedText();
         if (!sel.empty() && sel.find('\n') == std::string::npos)
             findEdit_.set(sel, kMaxFind);
@@ -2233,6 +2279,7 @@ namespace playground::ui
         matchFiles_ = 0;
         capped_ = false;
         current_ = -1;
+        matchesTab_ = -1;                                // none are up to date: Cmd-G from the text finds them again
         listDrag_ = false;
         list_.release();
         // Every tab's: one shown while the bar was open keeps its matches (one shown again with the bar open has its
@@ -2319,6 +2366,8 @@ namespace playground::ui
                                      && all_[static_cast<std::size_t>(current_)].range.from == found[k].from;
                     decos.push_back({ found[k].from, found[k].to, cur ? funkgui::DecorationKind::findCurrent : funkgui::DecorationKind::findMatch });
                 }
+                if (!findOpen_)
+                    decos.clear();                       // Cmd-G with the bar closed: walked, not marked
                 T.setDecorations(std::move(decos), funkgui::kFindDecorations);
             }
             if (matchesTab_ >= files)                    // a view shown: none of its text is found
@@ -2336,6 +2385,8 @@ namespace playground::ui
         for (std::size_t k = 0; k < matches_.size(); ++k)
             decos.push_back({ matches_[k].from, matches_[k].to,
                               static_cast<int>(k) == current_ ? funkgui::DecorationKind::findCurrent : funkgui::DecorationKind::findMatch });
+        if (!findOpen_)
+            decos.clear();
         E.setDecorations(std::move(decos), funkgui::kFindDecorations);
     }
 
@@ -2362,11 +2413,12 @@ namespace playground::ui
         if (m.tab != activeTab())
         {
             // Its tab shown as the user's click shows it (the strip brings it into view), a netlist in its Netlist view.
+            const bool open = findOpen_;
             if (tabs_.showText)
                 tabs_.showText(m.tab);
             else
                 tabs_.show(m.tab);
-            if (activeTab() != m.tab || !findOpen_)
+            if (activeTab() != m.tab || findOpen_ != open)
                 return;
         }
         funkgui::TextEditor& E = ed();
@@ -2398,6 +2450,13 @@ namespace playground::ui
         return true;
     }
 
+    void CodeAssist::freshMatches()
+    {
+        if (matchesRev_ != ed().revision() || matchesTab_ != activeTab() || matchesNeedle_ != findEdit_.buffer
+            || (allFiles_ && allRev_ != filesRevision()))
+            updateMatches();
+    }
+
     bool CodeAssist::findNext(bool forward)
     {
         if (findEdit_.buffer.empty())
@@ -2406,9 +2465,7 @@ namespace playground::ui
                 openFind(false);
             return false;
         }
-        if (matchesRev_ != ed().revision() || matchesTab_ != activeTab() || matchesNeedle_ != findEdit_.buffer
-            || (allFiles_ && allRev_ != filesRevision()))
-            updateMatches();
+        freshMatches();
         funkgui::TextEditor& E = ed();
         if (allFiles_)
         {
@@ -2476,11 +2533,13 @@ namespace playground::ui
     bool CodeAssist::replaceOne()
     {
         funkgui::TextEditor& E = ed();
+        if (E.options().readOnly)
+            return false;
+        freshMatches();                                  // the text may have moved since (a draft merged by this very key)
         funkgui::TextRange m;
         if (!currentRange(m))
             return findNext(true);
-        if (!E.replaceRange(m.from, m.to, replaceEdit_.buffer))
-            return false;
+        (void)E.replaceRange(m.from, m.to, replaceEdit_.buffer);   // false for one that is the replacement already: go on
         updateMatches();
         findNext(true);
         return true;
@@ -2639,6 +2698,13 @@ namespace playground::ui
                         replaceOpen_ = true;
                         findField_ = 1;
                     }
+#if !defined(__APPLE__)
+                    else if ((c == 'h' || c == 'H') && !e.mods.alt && !e.mods.shift && !ed().options().readOnly)
+                    {
+                        replaceOpen_ = true;             // Ctrl-H: the replace row, as from the text
+                        findField_ = 1;
+                    }
+#endif
                     else if ((c == 'f' || c == 'F') && e.mods.shift)
                         setAllFiles(true);               // Shift-Cmd-F: find in all files
                     else if (c == 'f' || c == 'F' || c == 'a' || c == 'A')
@@ -2761,6 +2827,11 @@ namespace playground::ui
                     gotoBad_ = true;
                 return true;
             case funkgui::Key::character:
+                if (e.mods.ctrl && (!e.mods.cmd || kCtrlIsCmd) && (e.ch == U'g' || e.ch == U'G'))
+                {
+                    closeGoTo();                         // Ctrl-G again
+                    return true;
+                }
                 if (e.mods.cmd)
                 {
                     if ((e.ch == U'v' || e.ch == U'V') && host_ != nullptr)
@@ -2771,11 +2842,7 @@ namespace playground::ui
                     return true;
                 }
                 if (e.mods.ctrl)
-                {
-                    if (e.ch == U'g' || e.ch == U'G')
-                        closeGoTo();                     // Ctrl-G again
                     return true;
-                }
                 if (!(e.ch >= U'0' && e.ch <= U'9') && e.ch != U':')
                     return true;                         // a line's number only
                 break;
@@ -3291,10 +3358,14 @@ namespace playground::ui
             card(g.box);
             const int n = static_cast<int>(completion_->items.size());
             int first = std::clamp(scrollRow_, 0, std::max(0, n - g.rows));
-            if (choice_ < first)
-                first = choice_;
-            if (choice_ >= first + g.rows)
-                first = choice_ - g.rows + 1;
+            if (choice_ != revealed_)
+            {
+                if (choice_ < first)
+                    first = choice_;
+                if (choice_ >= first + g.rows)
+                    first = choice_ - g.rows + 1;
+                revealed_ = choice_;
+            }
             scrollRow_ = first;
             c.pushClip(g.list);
             for (int k = 0; k < g.rows && first + k < n; ++k)

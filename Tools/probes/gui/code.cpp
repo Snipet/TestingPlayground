@@ -117,6 +117,24 @@
 //     SIZE       at 18 px the list's rows are the completion rows' (22 at 12 px scaled) and the bar wider
 //     STRIP      sixteen files at the least window: a walk to a match in the last tab (scrolled out of the strip) shows
 //                it and brings it into view
+//   STALE     the completion list goes with what it was made for: its tab closed, Shift-Left, Cmd-D (the word selected,
+//             the caret where it was), Cmd-], a draft that moves its lines or shows another file (merged at a tick, or
+//             by the Return that would have accepted): Return then breaks a line and changes nothing else; the go-to
+//             bar's number goes on across a merge
+//   MERGED    a draft that changes lines above and below the caret: the caret stays in its line, the text the draft's;
+//             Cmd-Z gives the text, the caret and a selection back, and the next key adds itself alone
+//   LIST      the completion list under the pointer: a notch of the wheel moves it three rows and stays so (a wheel
+//             "reversed" the same way), a key brings the choice back into view; a double-click on a row accepts it, the
+//             caret after the word and nothing selected
+//   FINDBAR   a double-click on Next and on a results row keeps the match selected; the replace row folded, the keys go
+//             to the find field; Return in the replace field steps past a match that is the replacement already, and
+//             over a draft merged by that key changes no other text; with the bar closed Cmd-G and Shift-Cmd-G walk the
+//             matches (in all files too), none marked
+//   BLOCK     whole lines moved to the end of the file, and held there, stay one block, a blank line at its end with
+//             them, the file's last newline where it was; Cmd-[ takes a leading tab
+//   CTRL      off the Mac, where a host gives Ctrl both cmd and ctrl: Ctrl-Space completes, Ctrl-Shift-Space is the
+//             signature, Ctrl-G opens and closes go to a line and is the next match while the find bar is open,
+//             Ctrl-Shift-G the one before; Ctrl-H in the find field opens the replace row
 #include "Probe.h"
 
 #include "editor/CodeAssist.h"
@@ -2054,6 +2072,355 @@ PROBE(gui, code)
         host.move(10.0f, 10.0f);
         writePng(P, host, "gui.code.find_files_least.png", "find_files_least");
         host.keys("escape");
+    }
+    {
+        // STALE, MERGED, LIST, FINDBAR, BLOCK, CTRL: small files of their own, set as Claude's write is.
+        pg::ui::Panel panel(processor.ports(), port);
+        funkgui::HeadlessHost host(panel, 0, 2.0f);
+        host.setZoom({ 100, 125, 150, 200 }, 100);
+        host.settle();
+        pg::ui::CodeAssist& code = panel.codeAssist();
+        const auto write = [&](const pg::Sources& files, int active = 0) {   // a write, not merged yet
+            pg::Draft d;
+            d.files = files;
+            d.active = active;
+            processor.chatHost().chatSetDraft(d, port.draft());
+        };
+        const auto setFiles = [&](const pg::Sources& files, int active = 0) {
+            write(files, active);
+            host.tick(3);
+            host.settle();
+            focusEditor(panel, host);
+        };
+        const auto marks = [&](int i) {
+            int n = 0;
+            for (const funkgui::Decoration& d : panel.fileEditor(i).decorations())
+                n += d.kind == funkgui::DecorationKind::findMatch || d.kind == funkgui::DecorationKind::findCurrent ? 1 : 0;
+            return n;
+        };
+        const std::string osc = "module Zed\n{\n    float oscillator;\n    float oscillator2;\n    void f()\n    {\n        \n    }\n"
+                                "    // the last words of the file\n};\n";
+        const auto typeOsc = [&] {                       // `osc` typed in Zed's method: the list opens
+            panel.editor().setCaret({ 6, 8 });
+            type(panel, host, "osc");
+            return code.completionOpen();
+        };
+        const auto withLine = [](std::string text, const std::string& line, const std::string& by) {
+            const std::size_t at = text.find(line);
+            return at == std::string::npos ? std::string() : text.replace(at, line.size(), by);
+        };
+        const std::string blank = "    {\n        \n", typed = "    {\n        osc\n";
+
+        // STALE
+        {
+            const std::string a = "// one\n// two\n// three\n// four\n// five\n// six\n// seven words of it\n// eight\n";
+            setFiles({ { "program.fm", a }, { "zed.fm", osc } });
+            panel.editor().setCaret({ 6, 14 });
+            const funkgui::Point tab1 = panel.centreOfTab(1);
+            host.click(tab1.x, tab1.y);
+            host.settle();
+            focusEditor(panel, host);
+            P.eq("stale.list_open", typeOsc() ? 1 : 0, 1);
+            const funkgui::Point x = panel.centreOfCloseTab(1);
+            host.click(x.x, x.y);
+            (void)host.chooseMenuItem(1);
+            P.eq("stale.tab_closed", panel.fileCount() == 1 && !code.completionOpen() ? 1 : 0, 1);
+            host.keys("return");
+            P.eq("stale.closed_return_breaks", panel.editor().text() == withLine(a, "words of", "words\n of") ? 1 : 0, 1);
+
+            setFiles({ { "program.fm", osc } });
+            const bool shiftOpen = typeOsc();
+            host.keys("shift+left");
+            P.eq("stale.shift_left_closes", shiftOpen && !code.completionOpen() ? 1 : 0, 1);
+            setFiles({ { "program.fm", osc } });
+            const bool wordOpen = typeOsc();
+            host.keys("cmd+d");
+            host.tick(2);
+            P.eq("stale.select_word_closes", wordOpen && !code.completionOpen() && panel.editor().selectedText() == "osc" ? 1 : 0, 1);
+            host.keys("return");
+            P.eq("stale.select_word_return_breaks", panel.editor().text() == withLine(osc, blank, blank + "        \n") ? 1 : 0, 1);
+            setFiles({ { "program.fm", osc } });
+            const bool indentOpen = typeOsc();
+            host.keys("cmd+],return");
+            P.eq("stale.indent_closes", indentOpen && panel.editor().text() == withLine(osc, blank, "    {\n            osc\n            \n")
+                                            ? 1 : 0, 1);
+
+            // Two lines above and one below, merged at a tick; then by Return's own event.
+            const std::string moved = "// a\n// b\n" + withLine(withLine(osc, blank, typed), "last words", "very last words");
+            for (const bool ticked : { true, false })
+            {
+                const std::string key = ticked ? "stale.merged" : "stale.merged_by_the_key";
+                setFiles({ { "program.fm", osc } });
+                const bool open = typeOsc();
+                write({ { "program.fm", moved } });
+                if (ticked)
+                {
+                    host.tick(2);
+                    P.eq(key + "_closes", open && !code.completionOpen() ? 1 : 0, 1);
+                    P.eq("merged.caret_in_its_line", panel.editor().text() == moved && panel.editor().caret() == funkgui::TextPos{ 8, 11 } ? 1 : 0, 1);
+                }
+                host.keys("return");
+                P.eq(key + "_return_breaks", panel.editor().text() == withLine(moved, typed, typed + "        \n") ? 1 : 0, 1);
+            }
+            // A write that shows a new file.
+            setFiles({ { "program.fm", osc } });
+            const bool open = typeOsc();
+            write({ { "program.fm", withLine(osc, blank, typed) }, { "new.fm", a } }, 1);
+            host.tick(2);
+            P.eq("stale.new_file_closes", open && panel.activeFile() == 1 && !code.completionOpen() ? 1 : 0, 1);
+
+            // A line's number being typed goes on across a merge of the same file.
+            setFiles({ { "program.fm", osc } });
+            host.keys("ctrl+g,1");
+            write({ { "program.fm", "// a\n// b\n" + osc } });
+            host.tick(2);
+            host.keys("1,return");
+            P.eq("stale.goto_goes_on", panel.editor().text() == "// a\n// b\n" + osc && panel.editor().caret().line == 10 ? 1 : 0, 1);
+        }
+
+        // MERGED
+        {
+            const std::string was = "// one\n// two\n// three\n// four\n// five\n";
+            const std::string now = "// one\n// one and a half\n// two, changed\n// three\n// four\n// five, changed\n// six\n";
+            setFiles({ { "program.fm", was } });
+            funkgui::TextEditor& ed = panel.editor();
+            ed.select({ 2, 3 }, { 2, 8 });
+            write({ { "program.fm", now } });
+            host.tick(2);
+            P.eq("merged.text", ed.text() == now ? 1 : 0, 1);
+            P.eq("merged.selection_follows", ed.selectedText() == "three" && ed.caret() == funkgui::TextPos{ 3, 8 } ? 1 : 0, 1);
+            host.keys("cmd+z");
+            P.eq("merged.undo_text", ed.text() == was ? 1 : 0, 1);
+            P.eq("merged.undo_selection", ed.selectedText() == "three" && ed.caret() == funkgui::TextPos{ 2, 8 } ? 1 : 0, 1);
+            host.keys("cmd+shift+z");
+            P.eq("merged.redo_text", ed.text() == now ? 1 : 0, 1);
+            // The caret alone, in a line the write changed; texts that lose or gain their end.
+            int wrong = 0;
+            for (const std::string& to : { std::string("// two\n// three"), std::string(), std::string("\n\n"), was + "\n// six",
+                                           std::string("// five\n// four\n// three\n// two\n// one\n"), std::string("// three\n") })
+            {
+                setFiles({ { "program.fm", was } });
+                ed.setCaret({ 1, 4 });
+                write({ { "program.fm", to } });
+                host.tick(2);
+                const bool merged = ed.text() == to && !ed.hasSelection();
+                host.keys("cmd+z");
+                wrong += merged && ed.text() == was && !ed.hasSelection() && ed.caret() == funkgui::TextPos{ 1, 4 } ? 0 : 1;
+                type(panel, host, "x");
+                wrong += ed.text() == withLine(was, "// two", "// txwo") ? 0 : 1;
+            }
+            P.eq("merged.undo_then_a_key", wrong, 0);
+        }
+
+        // LIST
+        {
+            std::string many = "module Zed\n{\n";
+            for (int k = 0; k < 40; ++k)
+                many += "    float osc" + std::to_string(k) + ";\n";
+            many += "    void f()\n    {\n        \n        // some words under the list\n        // and more words under it\n"
+                    "        // and yet more words here\n        // and the last of them\n    }\n};\n";
+            setFiles({ { "program.fm", many } });
+            funkgui::TextEditor& ed = panel.editor();
+            const funkgui::TextPos at{ 44, 8 };
+            const auto open = [&] {
+                ed.selectAll();
+                ed.insert(many);
+                ed.setCaret(at);
+                ed.scrollToCaret();
+                type(panel, host, "osc");
+                host.draw();
+                return code.completionOpen() && code.completion().items.size() > 20 && code.completionChoice() == 0;
+            };
+            const auto rowAt = [&](int row) {            // the middle of a row shown
+                const funkgui::Rect b = code.completionBox();
+                return funkgui::Point{ b.x + 40.0f, b.y + 4.0f + (static_cast<float>(row) + 0.5f) * code.completionRowHeight() };
+            };
+            const auto took = [&](int item) {            // a click on the top row takes this item
+                const std::string label = code.completion().items[static_cast<std::size_t>(item)].label;
+                const funkgui::Point top = rowAt(0);
+                host.click(top.x, top.y);
+                return ed.line(at.line) == "        " + label;
+            };
+            const float notch = funkgui::scroll::kWheelNotch;
+            const bool opened = open();
+            P.eq("list.opens", opened ? 1 : 0, 1);
+            const funkgui::Point p = rowAt(2);
+            host.wheel(p.x, p.y, -notch);
+            host.tick(1);
+            host.draw();
+            P.eq("list.wheel_three_rows", opened && took(3) ? 1 : 0, 1);
+            open();
+            funkgui::WheelEvent w;
+            w.x = p.x;
+            w.y = p.y;
+            w.dy = -notch;
+            w.reversed = true;
+            panel.wheel(w);
+            panel.wheel(w);
+            host.draw();
+            P.eq("list.wheel_reversed", took(6) ? 1 : 0, 1);
+            open();
+            host.wheel(p.x, p.y, -4.0f * notch);
+            host.draw();
+            host.keys("down");
+            host.draw();
+            P.eq("list.key_brings_choice", took(1) ? 1 : 0, 1);
+            open();
+            const std::string second = code.completion().items[1].label;
+            const funkgui::Point r = rowAt(1);
+            host.doubleClick(r.x, r.y);
+            P.eq("list.double_click", ed.line(at.line) == "        " + second && !ed.hasSelection()
+                                          && ed.caret() == funkgui::TextPos{ at.line, 8 + static_cast<int>(second.size()) } ? 1 : 0, 1);
+        }
+
+        // FINDBAR
+        {
+            std::string text;
+            for (int k = 0; k < 12; ++k)
+                text += "// a long line of several words, so that some lie under the bar and its list of matches: zork "
+                      + std::to_string(k) + " and more words after it, up to the right\n";
+            setFiles({ { "program.fm", text } });
+            panel.editor().setCaret({ 0, 0 });
+            host.keys("cmd+f");
+            type(panel, host, "zork");
+            const funkgui::Rect next = code.findNextRect();
+            host.doubleClick(next.centreX(), next.centreY());
+            P.eq("findbar.next_twice", code.findCurrent() == 2 && panel.editor().selectedText() == "zork"
+                                           && panel.editor().caret().line == 2 ? 1 : 0, 1);
+            host.keys("cmd+shift+f");
+            const funkgui::Rect row = code.findListRow(4);
+            host.doubleClick(row.centreX(), row.centreY());
+            P.eq("findbar.row_twice", !row.isEmpty() && code.findCurrent() == 4 && panel.editor().selectedText() == "zork" ? 1 : 0, 1);
+            code.setAllFiles(false);
+            host.keys("escape");
+
+            // The replace row folded: the keys are the find field's again.
+            const std::string gains = "// gain one\n// gain2 two\n// gain3 three\n";
+            setFiles({ { "program.fm", gains }, { "zed.fm", "// a gain here\n" } });
+            funkgui::TextEditor& ed = panel.editor();
+            ed.setCaret({ 0, 0 });
+            host.keys("cmd+f");
+            type(panel, host, "gain");
+            host.keys("cmd+alt+f");
+            type(panel, host, "XX");
+            const funkgui::Rect toggle = code.findToggleRect();
+            host.click(toggle.centreX(), toggle.centreY());
+            type(panel, host, "2");
+            P.eq("findbar.folded_find_field", !code.replaceOpen() && code.findCountText() == "1 of 1" ? 1 : 0, 1);
+            host.keys("return");
+            P.eq("findbar.folded_return_walks", ed.text() == gains ? 1 : 0, 1);
+            host.keys("escape");
+
+            // The bar closed: Cmd-G walks on, nothing marked; in all files too.
+            ed.setCaret({ 0, 0 });
+            host.keys("cmd+f");
+            code.setFindText("gain");
+            host.keys("escape,cmd+g");
+            P.eq("findbar.closed_next", !code.findOpen() && ed.selectedText() == "gain" && ed.caret().line == 1 && marks(0) == 0 ? 1 : 0, 1);
+            host.keys("shift+cmd+g");
+            P.eq("findbar.closed_back", ed.selectedText() == "gain" && ed.caret().line == 0 && marks(0) == 0 ? 1 : 0, 1);
+            code.setAllFiles(true);
+            host.keys("cmd+g,cmd+g,cmd+g");
+            P.eq("findbar.closed_other_file", panel.activeFile() == 1 && panel.editor().selectedText() == "gain"
+                                                  && marks(0) + marks(1) == 0 ? 1 : 0, 1);
+            host.keys("cmd+g");
+            P.eq("findbar.closed_wraps", panel.activeFile() == 0 && ed.selectedText() == "gain" && ed.caret().line == 0 ? 1 : 0, 1);
+            code.setAllFiles(false);
+
+            // A match that is the replacement already (its case aside), and one a write moved in the key's own event.
+            setFiles({ { "program.fm", "// Gain one\n// gain two\n// gain three\n" } });
+            ed.setCaret({ 0, 0 });
+            host.keys("cmd+f");
+            code.setFindText("gain");
+            host.keys("cmd+alt+f");
+            code.setReplaceText("Gain");
+            host.keys("return,return,return");
+            P.eq("findbar.replace_steps_on", ed.text() == "// Gain one\n// Gain two\n// Gain three\n" ? 1 : 0, 1);
+            host.keys("escape");
+            setFiles({ { "program.fm", gains } });
+            ed.setCaret({ 0, 0 });
+            host.keys("cmd+f");
+            code.setFindText("gain");
+            host.keys("cmd+alt+f");
+            code.setReplaceText("volume");
+            write({ { "program.fm", "// abcdefghijk\n" + gains } });
+            host.keys("return");
+            P.eq("findbar.replace_after_a_write", ed.text() == "// abcdefghijk\n" + withLine(gains, "gain one", "volume one") ? 1 : 0, 1);
+            host.keys("escape");
+        }
+
+        // BLOCK
+        {
+            for (const bool newline : { true, false })
+            {
+                const std::string end = newline ? "\n" : "", key = newline ? "block." : "block.no_newline_";
+                setFiles({ { "program.fm", "// A\n// B\n// C\n// D" + end } });
+                funkgui::TextEditor& ed = panel.editor();
+                ed.select({ 1, 0 }, { 3, 0 });
+                host.keys("alt+down,alt+down,alt+down,alt+down");
+                P.eq(key + "held_at_the_end", ed.text() == "// A\n// D\n// B\n// C" + end ? 1 : 0, 1);
+                host.keys("alt+up");
+                P.eq(key + "back_up", ed.text() == "// A\n// B\n// C\n// D" + end ? 1 : 0, 1);
+            }
+            const std::string withBlank = "// A\n// B\n// C\n\n// D\n// E\n";
+            setFiles({ { "program.fm", withBlank } });
+            panel.editor().select({ 1, 0 }, { 4, 0 });
+            host.keys("alt+down,alt+down,alt+down,alt+down");
+            P.eq("block.with_blank_held", panel.editor().text() == "// A\n// D\n// E\n// B\n// C\n\n" ? 1 : 0, 1);
+            host.keys("alt+up,alt+up");
+            P.eq("block.with_blank_back_up", panel.editor().text() == withBlank ? 1 : 0, 1);
+            setFiles({ { "program.fm", "\tfloat a;\n      float b;\n  float c;\n" } });
+            panel.editor().selectAll();
+            host.keys("cmd+[");
+            P.eq("block.outdents_a_tab", panel.editor().text() == "float a;\n  float b;\nfloat c;\n" ? 1 : 0, 1);
+        }
+
+#if !defined(__APPLE__)
+        // CTRL: the keys as JUCE gives them on Windows and Linux.
+        {
+            const auto ctrl = [&](funkgui::Key key, char32_t ch, bool shift) {
+                funkgui::KeyEvent e;
+                e.key = key;
+                e.ch = ch;
+                e.mods.cmd = true;
+                e.mods.ctrl = true;
+                e.mods.shift = shift;
+                const bool used = panel.key(e);
+                host.tick(1);
+                return used;
+            };
+            using K = funkgui::Key;
+            setFiles({ { "program.fm", withLine(osc, blank, "    {\n        sinf();\n") } });
+            funkgui::TextEditor& ed = panel.editor();
+            ed.setCaret({ 6, 13 });
+            P.eq("ctrl.space_completes", ctrl(K::space, U' ', false) && code.completionOpen() ? 1 : 0, 1);
+            host.keys("escape");
+            P.eq("ctrl.shift_space_signature", ctrl(K::space, U' ', true) && code.signatureOpen() && !code.completionOpen() ? 1 : 0, 1);
+            host.keys("escape");
+            P.eq("ctrl.g_goes_to_a_line", ctrl(K::character, U'g', false) && code.goToOpen() ? 1 : 0, 1);
+            P.eq("ctrl.g_again_closes", ctrl(K::character, U'g', false) && !code.goToOpen() && ed.focused() ? 1 : 0, 1);
+            ed.setCaret({ 0, 0 });
+            host.keys("cmd+f");
+            code.setFindText("float");
+            ctrl(K::character, U'g', false);
+            P.eq("ctrl.g_next_match", code.findOpen() && !code.goToOpen() && code.findCurrent() == 1 ? 1 : 0, 1);
+            focusEditor(panel, host);
+            ed.setCaret({ 0, 0 });
+            ctrl(K::character, U'g', false);
+            P.eq("ctrl.g_next_from_the_text", code.findOpen() && !code.goToOpen() && ed.selectedText() == "float" ? 1 : 0, 1);
+            host.keys("escape");
+            ed.setCaret({ 3, 0 });
+            ctrl(K::character, U'g', true);
+            P.eq("ctrl.shift_g_back", !code.goToOpen() && ed.selectedText() == "float" && ed.caret().line == 2 ? 1 : 0, 1);
+            ed.setCaret({ 0, 0 });
+            host.keys("cmd+f");
+            if (code.replaceOpen())                      // the row as it was left: folded
+                host.click(code.findToggleRect().centreX(), code.findToggleRect().centreY());
+            P.eq("ctrl.h_row_folded", code.replaceOpen() ? 0 : 1, 1);
+            P.eq("ctrl.h_from_the_field", ctrl(K::character, U'h', false) && code.findOpen() && code.replaceOpen() ? 1 : 0, 1);
+            host.keys("escape");
+        }
+#endif
     }
     funkgui::UiPreferences::get().setTheme(0);
     return P.finish();

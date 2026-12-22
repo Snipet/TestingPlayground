@@ -28,7 +28,7 @@
 //   LANGUAGE  no completion (a typed name, Ctrl-Space), no signature, no hover card, no squiggle; the status line says
 //             LLVM IR and read only
 //   FIND      Cmd-F and `define`: its matches counted and marked; Return goes on; Cmd-Alt-F opens no replace field;
-//             Escape closes the bar, no match left marked
+//             (what is typed then is the find field's); Escape closes the bar, no match left marked
 //   GOTO      Ctrl-G and a line's number, Return: the caret on that line, the bar closed; a line past the end is
 //             refused (the bar stays); Escape closes it; in a file's tab too
 //   FAILED    a RUN that does not compile: the view says so, and keeps the IR of the program that plays
@@ -38,7 +38,7 @@
 //             or its source export; an #include of its name finds no file
 //   SWITCH    a file's tab shows the file (the IR tab stays open; to a screen reader the file's tab selected); the IR
 //             tab's click shows it again, its caret kept; the find bar's replace row, open in the file's tab, closed in
-//             the IR's
+//             the IR's; the bar opened over the view and closed over the file leaves no match marked in the view
 //   FROZEN    the lowered view shown with a selection, blocks played with the dials still: the frozen copy plays and
 //             its IR is kept, the lowered view's text, selection and scroll untouched (nothing of it changed); its row
 //             shows, its view holds the copy's IR (its define of playground_process) and says it plays; a dial moved:
@@ -564,6 +564,12 @@ PROBE(gui, ir)
             for (const funkgui::Decoration& dec : panel.editor().decorations())
                 marked += dec.kind == funkgui::DecorationKind::findMatch || dec.kind == funkgui::DecorationKind::findCurrent ? 1 : 0;
             P.eq("find.unmarked", marked, 0);
+            // Find and replace with the word kept: no replace field, so what is typed is the find field's.
+            panel.editor().setCaret({ 0, 0 });
+            host.keys("cmd+alt+f,q,q,q");
+            P.eq("find.replace_key_types_in_find", code.findOpen() && !code.replaceOpen() && code.findCount() == 0 ? 1 : 0, 1);
+            code.setFindText("define");
+            host.keys("escape");
         }
 
         // ---- GOTO ----------------------------------------------------------------------------------------------------
@@ -609,6 +615,23 @@ PROBE(gui, ir)
             host.keys("escape");
             P.eq("switch.find_closed", code.findOpen() ? 0 : 1, 1);
             P.eq("switch.caret_kept", panel.editor().caret() == caret ? 1 : 0, 1);
+            // The bar open over the view and closed over the file: no match left marked in the view.
+            const auto found = [&] {
+                int n = 0;
+                for (const funkgui::Decoration& dec : panel.editor().decorations())
+                    n += dec.kind == funkgui::DecorationKind::findMatch || dec.kind == funkgui::DecorationKind::findCurrent ? 1 : 0;
+                return n;
+            };
+            focusEditor(panel, host);
+            host.keys("cmd+f");
+            code.setFindText("define");
+            const int over = found();
+            host.click(tab0.x, tab0.y);
+            host.settle();
+            host.keys("escape");
+            host.click(irTab.x, irTab.y);
+            host.settle();
+            P.eq("switch.view_unmarked", panel.irShown() && !code.findOpen() && over >= 2 && found() == 0 ? 1 : 0, 1);
         }
 
         // ---- FAILED --------------------------------------------------------------------------------------------------

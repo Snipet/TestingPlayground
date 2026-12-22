@@ -97,9 +97,9 @@ namespace playground::ui::markdown
     std::vector<std::string> splitLines(const std::string& s);
     std::string trimLeft(const std::string& s);
 
-    // The text of `paragraph` from x0, `w` wide, from y: wrapped at spaces (a word longer than the line broken), the
-    // pieces' roles kept; returns the y under its last line. markdown false: the paragraph as plain text (the user's
-    // own words).
+    // The text of `paragraph` from x0, `w` wide, from y: wrapped at spaces (a word longer than the line broken), a line
+    // break in it kept (an error's, a question's), the pieces' roles kept; returns the y under its last line. markdown
+    // false: the paragraph as plain text (the user's own words).
     float flow(Layout& out, const Metrics& m, const std::string& paragraph, Role base, float x0, float w, float y,
                float lineH, bool markdown = true, const Options& options = {});
     void layoutCode(Layout& out, const Metrics& m, const std::string& lang, const std::vector<std::string>& lines,
