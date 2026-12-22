@@ -1335,6 +1335,7 @@ namespace playground::ui
         {
             if (i < 0 || i >= count())
                 return;
+            schematic_.endField();                       // a field open on the drawing is written, as a press outside it
             renaming_ = i;
             why_.clear();
             edit_.set(name(i), static_cast<int>(kMaxNameLength));

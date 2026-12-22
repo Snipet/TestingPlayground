@@ -31,7 +31,10 @@
 //             closed by the drawing (switched to, or its tab shown)
 //   GESTURES  each gives the exact text as one undo step: placing every kind (by click), a wire from pin to pin, a
 //             wire into a mid-wire T, a wire dragged from a wire point, the Ground tool, a move, a refused overlap (no
-//             change), rotate, mirror, delete (its stubs pruned), a deleted wire splitting a net, Start a circuit; the
+//             change), rotate, mirror (a group turned four times, or back, or mirrored twice: its places again), several
+//             parts dragged or nudged as one (none refused for where another stood, no wire made tags, the whole
+//             drawing's wires moved with it), delete (its
+//             stubs pruned), a deleted wire splitting a net, Start a circuit; the
 //             info strip's notices (a placement says nothing, a merge is said until the text moves; one that runs out
 //             at the idle rate, with no input, asks for that frame: Panel.h "Unchanged frames"); a netlist of parts
 //             the view cannot draw (no Start, the Not drawn banner before the count)
@@ -47,7 +50,8 @@
 //             pin, a wire, nothing; Alt (a click on a wire pins
 //             its net to a probe, again unpins it; a drag pans); carrying a part (a
 //             popup click turns the ghost, a popup drag pans and carries on, placing ends only on Escape, Select or
-//             another tool); the Ground tool; the Label tool's drag nothing; a badge
+//             another tool); the Ground tool; the Label tool's drag nothing; a badge; a part whose own flag would land
+//             on a body drawn refused, that flag drawn as long as the part is; a Shift-marquee over a selected wire
 //   KEYS      edge auto-pan's units in a fixed number of ticks; the PANEL view ending a part carried, the hidden
 //             drawing waiting; Escape's order and leaving the canvas; Tab in line order; Cmd-Shift-D in either view,
 //             and nothing while the IR tab shows; the parts' keys away from the canvas place at once
@@ -79,7 +83,7 @@
 //   PLAY      a netlist no program #includes: the banner's Play this circuit writes program.fm (CirTemplates.h's host
 //             program, the library tabs it needs), runs it, the view staying on the netlist, and offers Undo, which
 //             gives program.fm's text back in one step; a probe's reason the strip draws (a node typed since RUN)
-//             hides the Undo with the note it takes back, and a wire that resolves leaves both
+//             hides the Undo with the note it takes back, and a wire that resolves leaves both; a double-click plays
 //   NOTES     the drawing's notes in the info strip (a *@ part line it cannot read), and under another banner (Not
 //             played) at its left, where the hint was (a selection's words before them), the strip's item saying both;
 //             a part's value spelled out there (2.2k = 2,200 ohms, 10n = 10 nanofarads); a netlist's law inputs in the
@@ -87,7 +91,8 @@
 //   PERSIST   nothing kept by opening; a Panel opened again keeps each file's view, zoom and pan (the session's views);
 //             a view switched but never zoomed nor panned keeps no zoom, and fits again when opened again; a text-only
 //             netlist's session pins, after Claude added a part by text: a view_panel picture leaves them as they were,
-//             and an editor opened again draws every part where the user's did
+//             and an editor opened again draws every part where the user's did; a move's and a delete's undo on such a
+//             netlist gives every part its place back
 //   PROBES    the live probes (SchematicView.h's "Live probes", Engine.h's "Probes") on Play this circuit's program
 //             for diodetone.cir: a wire selected while what plays lacks the netlist says "not playing" (drawn in the
 //             strip, spoken) and moves neither the canvas nor the frame rate; after RUN a node typed since says it is
@@ -106,15 +111,16 @@
 //             the Netlist view clears the set and the Schematic view arms the pins again (the session keeps them), a
 //             RUN arms them on the new program; in host blocks of 2048 an effect's scope shows each block's newest
 //             1,024, triggered inside them (never two blocks joined), a synth's whole windows; and the Panel's going
-//             clears them
+//             clears them; a double-click on the card acts on nothing under it, one on a wire that the card its first
+//             click brings up covers is the wire's; scrolled lanes follow the room they have
 //   EDIT      each kind's field (all 13 kinds and both terminals) writing the exact tokens as one undo step, its rows,
 //             the taper FMinus plays (a line's taper= before its .pot's word), a row past 64 characters left alone;
 //             E12 steps; refusals; 1M's warning; the Label tool; Show as labels (its tags overlapping nothing new);
 //             copy, paste, cut, duplicate (where the copy meets nothing), text no netlist's and prose refused; each new
-//             menu item
+//             menu item; a field open when the file's tab is renamed written first
 //   WHEEL     the pan moves the drawing as the code scrolls: a trackpad's delta as it came, the same way with
 //             WheelEvent::reversed set (natural scrolling: JUCE's delta already follows it); the zoom is the hand's (a
-//             notch up zooms in, and with reversed set out), as a slider's
+//             notch up zooms in, and with reversed set out), as a slider's; the footer's words for them
 //   NAV       Blender's Node Editor's navigation through HeadlessHost's whole events (FunkGui F1): a notch zooms by
 //             1.25 keeping the world point under the pointer, stopping at 25 % and 400 %; Ctrl-, Cmd- and Shift-notches
 //             pan sideways and up and down by three grid units (a Shift-notch given as dx too), the zoom kept; a smooth
@@ -701,6 +707,47 @@ PROBE(gui, schematic)
                                           && r.processor.editorPort().schematicPins("t.cir") == pins ? 1 : 0, 1);
     }
 
+    // ---- PERSIST, session pins: a gesture gives every part its line, and its undo gives the text and its places back -----
+    {
+        std::string ladder = "* g.cir: a ladder\n.input u n0\n.output vout n4\n";
+        for (int k = 1; k <= 4; ++k)
+            ladder += "R" + std::to_string(k) + " n" + std::to_string(k - 1) + " n" + std::to_string(k) + " 1k\nC" + std::to_string(k) + " n"
+                    + std::to_string(k) + " 0 10n\n";
+        Rig r(draftWith(dialsProgram("g.cir", 1), { { "g.cir", ladder + ".end\n" } }, 1));
+        r.panel->setSchematic(true);
+        r.host->settle();
+        SV& v = r.view();
+        r.panel->setSchematic(false);                    // two parts more, typed: placed beside the rest
+        r.host->settle();
+        r.ed().selectAll();
+        r.ed().insert(ladder + "R91 n0 n2 10k\nR92 n2 nz 10k\n.end\n");
+        r.panel->setSchematic(true);
+        r.host->settle();
+        const auto elsewhere = [&](const cir::Drawing& was) {
+            int n = 0;
+            for (const cir::Part& q : was.parts)
+                if (const cir::Part* now = partOf(v.drawing(), q.name.c_str()); now == nullptr || !(now->origin == q.origin) || now->orient != q.orient)
+                    ++n;
+            return n;
+        };
+        const std::string text = r.ed().text(), pins = r.processor.editorPort().schematicPins("g.cir");
+        const cir::Drawing was = v.drawing();
+        v.selectPart("R92", false);
+        const bool moved = v.nudge(0, 20) && has(r.ed().text(), "*@ part R92") && elsewhere(was) == 1;
+        r.host->keys("cmd+z");
+        r.host->tick(2);
+        const int afterMove = elsewhere(was);
+        v.selectPart("R91", false);
+        r.host->keys("delete");
+        r.host->tick(1);
+        const bool gone = partOf(v.drawing(), "R91") == nullptr;
+        r.host->keys("cmd+z");
+        r.host->tick(2);
+        std::printf("session pins: a move undone, %d of %zu parts elsewhere; a delete undone, %d\n", afterMove, was.parts.size(), elsewhere(was));
+        P.eq("persist.undo_keeps_places", moved && gone && r.ed().text() == text && !pins.empty() && afterMove == 0 && elsewhere(was) == 0
+                                              && r.processor.editorPort().schematicPins("g.cir") == pins ? 1 : 0, 1);
+    }
+
     // ---- NOTES: the drawing's notes in the info strip (a *@ line it cannot read), the law inputs in the status words, a
     // part's value spelled out in the strip
     {
@@ -1059,6 +1106,123 @@ PROBE(gui, schematic)
             }
             P.eq("draw.notice_ends", v.notice().empty() && panel.needsDraw() ? 1 : 0, 1);
         }
+    }
+
+    // ---- GESTURES on several parts: they move as one (never through each other), and keep their wires --------------------
+    {
+        Rig r(draftWith(dialsProgram("diodetone.cir", 1), { { "diodetone.cir", libraryText("diodetone.cir") } }, 1));
+        funkgui::HeadlessHost& host = *r.host;
+        r.panel->setSchematic(true);
+        host.settle();
+        SV& v = r.view();
+        frame(v, host);
+        const std::string before = r.ed().text();
+        funkgui::Mods shift;
+        shift.shift = true;
+        for (const auto& [key, a, b, by] : { std::tuple{ "gestures.group_dragged_right", "R2", "Ptone", cir::Pt{ 4, 0 } },
+                                             std::tuple{ "gestures.group_dragged_down", "R1", "C1", cir::Pt{ 0, 4 } } })
+        {
+            const cir::Drawing was = v.drawing();
+            const funkgui::Point pa = partAt(v, a), pb = partAt(v, b);
+            host.click(pa.x, pa.y);
+            host.click(pb.x, pb.y, shift);
+            const float u = v.view().scale;
+            const funkgui::Point to{ pa.x + static_cast<float>(by.x) * u, pa.y + static_cast<float>(by.y) * u };
+            host.press(pa.x, pa.y);
+            host.moveTo(to.x, to.y, 8);
+            const bool fine = v.cursorAt(to) == funkgui::Cursor::grabbing;
+            host.release();
+            host.tick(1);
+            std::printf("%s: %s; strip \"%s\"\n", key, r.ed().text() == before ? "refused" : "made", v.notice().c_str());
+            P.eq(key, fine && partOf(v.drawing(), a)->origin == partOf(was, a)->origin + by && partOf(v.drawing(), b)->origin == partOf(was, b)->origin + by
+                          && !has(r.ed().text(), " flag") ? 1 : 0, 1);
+            r.ed().undo();
+            host.tick(1);
+        }
+        // everything, a Shift-Right: every wire as it was, moved
+        const cir::Drawing was = v.drawing();
+        host.keys("cmd+a");
+        host.keys("shift+right");
+        host.tick(1);
+        const cir::Pt by = partOf(v.drawing(), "R1")->origin - partOf(was, "R1")->origin;
+        int same = 0, nets = 0;
+        for (std::size_t n = 0; n < was.nets.size(); ++n)
+        {
+            std::vector<cir::UnitEdge> edges = was.nets[n].edges;
+            for (cir::UnitEdge& e : edges)
+                e.a = e.a + by;
+            ++nets;
+            same += v.drawing().nets[n].edges == edges && v.drawing().nets[n].style == was.nets[n].style ? 1 : 0;
+        }
+        std::printf("gestures: all moved by %d,%d: %d of %d nets as they were; strip \"%s\"\n", by.x, by.y, same, nets, v.notice().c_str());
+        P.eq("gestures.all_moved", !(by == cir::Pt{}) && same == nets ? 1 : 0, 1);
+    }
+    {
+        // two parts whose box is an odd number of units wide, mirrored: the same box, and again their places
+        const std::string text = "* g.cir: two parts\n.input u in\n.output vout out\nR1 in a 1k\nR2 a out 1k\n*@ schematic 1\n*@ input u -20,0\n"
+                                 "*@ output vout 60,0\n*@ part R1 10,0\n*@ part R2 22,9 r90\n.end\n";
+        Rig r(draftWith(dialsProgram("g.cir", 1), { { "g.cir", text } }, 1));
+        r.panel->setSchematic(true);
+        r.host->settle();
+        SV& v = r.view();
+        frame(v, *r.host);
+        const auto box = [&] { return partOf(v.drawing(), "R1")->body.joined(partOf(v.drawing(), "R2")->body); };
+        const cir::Box was = box();
+        const funkgui::Point a = partAt(v, "R1"), b = partAt(v, "R2");
+        funkgui::Mods shift;
+        shift.shift = true;
+        r.host->click(a.x, a.y);
+        r.host->click(b.x, b.y, shift);
+        r.host->keys("cmd+e");
+        const cir::Box once = box();
+        const cir::Pt r1 = partOf(v.drawing(), "R1")->origin;
+        r.host->keys("cmd+e");
+        std::printf("gestures: a box of %d..%d mirrored: %d..%d, then %d..%d\n", was.x0, was.x1, once.x0, once.x1, box().x0, box().x1);
+        P.eq("gestures.mirror_twice", (was.x1 - was.x0) % 2 == 1 && once.x0 == was.x0 && once.x1 == was.x1 && !(r1 == cir::Pt{ 10, 0 })
+                                          && partOf(v.drawing(), "R1")->origin == cir::Pt{ 10, 0 }
+                                          && partOf(v.drawing(), "R2")->origin == cir::Pt{ 22, 9 } ? 1 : 0, 1);
+    }
+    {
+        // everything turned four times, turned and turned back, mirrored twice: the places again, whether the box's middle
+        // is on the grid or half a unit off it, and with a terminal at its edge (its body does not turn)
+        int four = 0, back = 0, twice = 0, boxes = 0, moved = 0;
+        for (const char* r2 : { "22,9", "22,8", "23,9", "23,8" })
+            for (const char* vout : { "60,0", "14,30" })
+            {
+                const std::string text = std::string("* g.cir: two parts\n.input u in\n.output vout out\nR1 in a 1k\nR2 a out 1k\n*@ schematic 1\n"
+                                                     "*@ input u -20,0\n*@ output vout ") + vout + "\n*@ part R1 10,0\n*@ part R2 " + r2 + " r90\n.end\n";
+                Rig r(draftWith(dialsProgram("g.cir", 1), { { "g.cir", text } }, 1));
+                r.panel->setSchematic(true);
+                r.host->settle();
+                SV& v = r.view();
+                r.host->keys("cmd+a");
+                const auto places = [&] {
+                    std::vector<std::pair<cir::Pt, cir::Orient>> at;
+                    for (const cir::Part& p : v.drawing().parts)
+                        at.emplace_back(p.origin, p.orient);
+                    return at;
+                };
+                const auto comesBack = [&](const std::vector<const char*>& keys) {
+                    const auto from = places();
+                    bool each = true;                    // no gesture refused
+                    for (const char* k : keys)
+                    {
+                        const auto was = places();
+                        r.host->keys(k);
+                        each = each && places() != was;
+                    }
+                    moved += each ? 1 : 0;
+                    return places() == from ? 1 : 0;
+                };
+                ++boxes;
+                four += comesBack({ "cmd+r", "cmd+r", "cmd+r", "cmd+r" });
+                back += comesBack({ "cmd+r", "cmd+shift+r" });
+                twice += comesBack({ "cmd+e", "cmd+e" });
+            }
+        std::printf("gestures: of %d groups, %d back after four turns, %d after one and one back, %d after two mirrors (%d of %d moved each time)\n",
+                    boxes, four, back, twice, moved, 3 * boxes);
+        P.eq("gestures.turns_come_back", four == boxes && back == boxes && moved == 3 * boxes ? 1 : 0, 1);
+        P.eq("gestures.mirrors_come_back", twice, boxes);
     }
 
     // ---- UNDO, OVERTAKEN ---------------------------------------------------------------------------------------------------
@@ -1725,6 +1889,98 @@ PROBE(gui, schematic)
             panel.setSchematic(true);
             host.settle();
         }
+    }
+
+    // ---- POINTER: a moved part's own flags, a marquee over a wire selected already ----------------------------------------
+    {
+        Rig r(draftWith(dialsProgram("diodetone.cir", 1), { { "diodetone.cir", libraryText("diodetone.cir") } }, 1));
+        funkgui::HeadlessHost& host = *r.host;
+        r.panel->setSchematic(true);
+        host.settle();
+        SV& v = r.view();
+        frame(v, host);
+        const cir::Drawing d = v.drawing();
+        // C1 where its body meets nothing and its ground flag a part's body: drawn refused, and refused
+        const cir::Part& c1 = *partOf(d, "C1");
+        const int own = d.part("C1");
+        std::optional<cir::Pt> by;
+        for (int dx = -14; dx <= 14; ++dx)
+            for (int dy = -14; dy <= 14 && !by; ++dy)
+            {
+                bool body = false, flag = false;
+                for (std::size_t q = 0; q < d.parts.size(); ++q)
+                {
+                    if (static_cast<int>(q) == own)
+                        continue;
+                    body = body || c1.body.moved({ dx, dy }).meets(d.parts[q].body);
+                    for (const cir::Flag& f : d.flags)
+                        flag = flag || (f.pin.part == own && f.box.moved({ dx, dy }).meets(d.parts[q].body));
+                }
+                for (const cir::Flag& f : d.flags)
+                    body = body || (f.pin.part != own && c1.body.moved({ dx, dy }).meets(f.box));
+                if (!body && flag)
+                    by = cir::Pt{ dx, dy };
+            }
+        const std::string text = r.ed().text();
+        const funkgui::Point p = partAt(v, "C1");
+        const float u = v.view().scale;
+        const funkgui::Point to{ p.x + static_cast<float>(by.value_or(cir::Pt{}).x) * u, p.y + static_cast<float>(by.value_or(cir::Pt{}).y) * u };
+        host.press(p.x, p.y);
+        host.moveTo(to.x, to.y, 8);
+        const bool refused = v.cursorAt(to) == funkgui::Cursor::notAllowed;
+        host.release();
+        host.tick(1);
+        std::printf("pointer: C1 by %d,%d: strip \"%s\"\n", by ? by->x : 0, by ? by->y : 0, v.notice().c_str());
+        P.eq("pointer.move_flag_refused", by && refused && r.ed().text() == text && has(v.notice(), "overlap") ? 1 : 0, 1);
+        // the ground flag drawn with the part it moves with, its old place long out of view (the edge's auto-pan)
+        frame(v, host);
+        const funkgui::Point s = partAt(v, "C1"), from = v.view().world(s);
+        host.press(s.x, s.y);
+        host.moveTo(s.x + 30.0f, s.y + 30.0f, 4);
+        const auto flagPrims = [&] {
+            // the parts' primitives in the box its flag covers where the drag has it now
+            const funkgui::Point now = v.view().world(host.pointer());
+            const cir::Pt off{ static_cast<int>(std::lround(now.x - from.x)), static_cast<int>(std::lround(now.y - from.y)) };
+            int n = 0;
+            for (const cir::Flag& f : v.drawing().flags)
+                if (f.pin.part == own)
+                {
+                    const cir::Box box = f.box.moved(off);
+                    const funkgui::Point a = v.screenOf({ box.x0, box.y0 }), b = v.screenOf({ box.x1, box.y1 });
+                    for (const funkgui::Prim& x : host.draw().prims)
+                        n += x.tag == sch::kPartTag && x.x0 >= a.x - 4.0f && x.x1 <= b.x + 4.0f && x.y0 >= a.y - 4.0f && x.y1 <= b.y + 4.0f ? 1 : 0;
+                }
+            return n;
+        };
+        const int shown = flagPrims();
+        v.panBy(-3000.0f, 0.0f);
+        host.moveTo(s.x + 31.0f, s.y + 30.0f, 1);
+        const int panned = flagPrims();
+        std::printf("pointer: the flag of the part dragged: %d prims, %d once its old place is out of view\n", shown, panned);
+        P.eq("pointer.move_flag_drawn", shown > 0 && panned == shown ? 1 : 0, 1);
+        host.keys("escape");
+        host.release();
+    }
+    {
+        Rig r(draftWith(dialsProgram("g.cir", 1), { { "g.cir", kLadder } }, 1));
+        funkgui::HeadlessHost& host = *r.host;
+        r.panel->setSchematic(true);
+        host.settle();
+        SV& v = r.view();
+        frame(v, host);
+        funkgui::Mods shift;
+        shift.shift = true;
+        const funkgui::Point wire = v.screenOf({ 2, 0 }), a = v.screenOf({ -2, -4 }), b = v.screenOf({ 5, 3 });
+        host.click(wire.x, wire.y);
+        const int one = v.selectedRuns();
+        host.press(a.x, a.y, shift);
+        host.moveTo(b.x, b.y, 6);
+        host.release();
+        const int still = v.selectedRuns();
+        host.move(a.x, a.y);
+        host.click(wire.x, wire.y, shift);
+        std::printf("pointer: a wire selected: %d run(s), %d after a Shift-marquee over it, %d after a Shift-click on it\n", one, still, v.selectedRuns());
+        P.eq("pointer.marquee_run_once", one == 1 && still == 1 && v.selectedRuns() == 0 ? 1 : 0, 1);
     }
 
     // ---- ROOM -----------------------------------------------------------------------------------------------------------
@@ -2447,6 +2703,22 @@ PROBE(gui, schematic)
         P.eq("play.undo_one_step", port.draft().files[0].text == init && v.stripButton() == "Play this circuit" ? 1 : 0, 1);
     }
 
+    {
+        // a double-click on Play this circuit plays it: its second press is on the Undo now under the pointer
+        const std::string init = pg::kExamples[0].source;
+        Rig r(draftWith(init, { { "diodetone.cir", libraryText("diodetone.cir") } }, 1));
+        r.run();
+        r.panel->setSchematic(true);
+        r.host->settle();
+        SV& v = r.view();
+        const funkgui::Point c = v.centreOfStripButton().value_or(funkgui::Point{});
+        r.host->doubleClick(v.stripRect().right() - 18.0f, c.y);
+        r.processor.settle();
+        r.host->tick(3);
+        std::printf("play: a double-click leaves the strip's button \"%s\"\n", v.stripButton().c_str());
+        P.eq("play.double_click", v.stripButton() == "Undo" && r.processor.editorPort().draft().files[0].text != init ? 1 : 0, 1);
+    }
+
     // ---- PROBES: the live probes on Play this circuit's program for diodetone.cir (probes.png) ------------------------
     {
         constexpr bool kInstrument = pg::product::kIsInstrument;
@@ -2895,6 +3167,118 @@ PROBE(gui, schematic)
         const std::string want = std::string(pg::product::kIsInstrument ? "Voice" : "Effect") + " has no field of diodetone.cir's module";
         std::printf("probes: no field: \"%s\"\n", v.probeReason(0).c_str());
         P.eq("probes.reason_no_field", v.probeReason(0) == want && v.stripRight() == "Probe: " + want ? 1 : 0, 1);
+    }
+
+    // ... a double-click on the card is the card's, never a knob's or a part's under it
+    {
+        const std::string text = libraryText("diodetone.cir");
+        pg::Draft d = draftWith(pg::cir::hostProgram("diodetone.cir", text, pg::product::kIsInstrument).text, { { "diodetone.cir", text } }, 1);
+        d.files = pg::withLibraryIncludes(d.files);
+        Rig r(d);
+        funkgui::HeadlessHost& host = *r.host;
+        r.run();
+        r.panel->setSchematic(true);
+        host.settle();
+        SV& v = r.view();
+        frame(v, host);
+        const std::optional<cir::Pt> wire = midWire(v.drawing(), "a");
+        const funkgui::Point at = wire ? v.screenOf(*wire) : funkgui::Point{ -1.0e4f, -1.0e4f };
+        host.click(at.x, at.y);
+        host.tick(2);
+        const funkgui::Rect card = v.probeCard();
+        funkgui::ParamPort& tone = *r.processor.ports()[static_cast<std::size_t>(std::max(v.knobSlot("Ptone"), 0))];
+        tone.beginGesture();
+        tone.setValue01(0.9f);
+        tone.endGesture();
+        host.tick(2);
+        const funkgui::Point knob = v.centreOfKnob("Ptone").value_or(funkgui::Point{});
+        v.panBy(card.centreX() - knob.x, card.centreY() - knob.y);
+        host.tick(1);
+        host.draw();
+        host.doubleClick(card.centreX(), card.centreY());
+        host.tick(1);
+        const float dial = tone.value01();
+        const funkgui::Point part = partAt(v, "R1");
+        v.panBy(card.centreX() - part.x, card.centreY() - part.y);
+        host.tick(1);
+        host.draw();
+        const bool under = card.h > 0.0f && card.contains(partAt(v, "R1"));
+        host.doubleClick(card.centreX(), card.centreY());
+        host.tick(1);
+        std::printf("probes: a double-click on the card: the dial under it %.2f, a field %s\n", static_cast<double>(dial), v.editing() ? "open" : "closed");
+        P.eq("probes.card_double_click", under && dial == 0.9f && !v.editing() && v.selection().empty() && v.probeNet(0) == "a" ? 1 : 0, 1);
+    }
+    // ... one on a wire low on the canvas is the wire's, though its first click brings the card (its Pin) up over it
+    {
+        const std::string text = libraryText("diodetone.cir");
+        pg::Draft d = draftWith(pg::cir::hostProgram("diodetone.cir", text, pg::product::kIsInstrument).text, { { "diodetone.cir", text } }, 1);
+        d.files = pg::withLibraryIncludes(d.files);
+        Rig r(d);
+        funkgui::HeadlessHost& host = *r.host;
+        r.run();
+        r.panel->setSchematic(true);
+        host.settle();
+        SV& v = r.view();
+        frame(v, host);
+        const std::optional<cir::Pt> wire = midWire(v.drawing(), "a");
+        const auto at = [&] { return wire ? v.screenOf(*wire) : funkgui::Point{ -1.0e4f, -1.0e4f }; };
+        host.doubleClick(at().x, at().y);
+        const int whole = v.selectedRuns();
+        host.tick(2);
+        const funkgui::Point pin = v.centreOfPin().value_or(funkgui::Point{});
+        host.keys("escape");
+        host.tick(2);
+        const bool gone = v.probeCard().h == 0.0f && v.selectedRuns() == 0;
+        v.panBy(pin.x - at().x, pin.y - at().y);
+        host.tick(1);
+        funkgui::PointerEvent e;
+        e.x = at().x;
+        e.y = at().y;
+        funkgui::Panel& panel = *r.panel;
+        panel.pointerMove(e);
+        panel.pointerDown(e);
+        panel.pointerUp(e);
+        host.tick(2);
+        const int one = v.selectedRuns();
+        const bool over = v.probeCard().contains({ e.x, e.y });
+        e.clicks = 2;
+        panel.pointerDown(e);
+        panel.doubleClick(e);
+        panel.pointerUp(e);
+        host.tick(1);
+        std::printf("probes: a double-click on a wire under the card its first click brings up: %d run, then %d of %d\n", one, v.selectedRuns(), whole);
+        P.eq("probes.wire_double_click", gone && over && whole > 1 && one == 1 && v.selectedRuns() == whole && v.pinnedProbes().empty() ? 1 : 0, 1);
+    }
+    // ... the lanes scrolled to their end at the least window: with the card gone they end where their area does
+    {
+        const std::string text = libraryText("diodetone.cir");
+        pg::Draft d = draftWith(pg::cir::hostProgram("diodetone.cir", text, pg::product::kIsInstrument).text, { { "diodetone.cir", text } }, 1);
+        d.files = pg::withLibraryIncludes(d.files);
+        Rig r(d, 0, pg::ui::kMinWidth, pg::ui::kMinHeight);
+        funkgui::HeadlessHost& host = *r.host;
+        r.run();
+        r.panel->setSchematic(true);
+        host.settle();
+        SV& v = r.view();
+        frame(v, host);
+        for (const char* n : { "a", "b", "c" })
+            v.pinProbe(n);
+        const std::optional<cir::Pt> wire = midWire(v.drawing(), "a");
+        const funkgui::Point at = wire ? v.screenOf(*wire) : funkgui::Point{ -1.0e4f, -1.0e4f };
+        host.click(at.x, at.y);
+        host.tick(2);
+        const float first = v.probeLane(0).y;
+        for (int k = 0; k < 6; ++k)
+            host.wheel(v.probeCard().centreX(), v.probeCard().y - 12.0f, -1.0f);
+        host.tick(1);
+        const float scrolled = v.probeLane(0).y;
+        host.keys("escape");
+        host.tick(3);
+        const float end = v.probeLane(2).bottom();
+        std::printf("probes: the lanes scrolled by %.0f px; the card gone, the last ends at %.0f of %.0f\n", static_cast<double>(first - scrolled),
+                    static_cast<double>(end), static_cast<double>(v.canvasRect().bottom()));
+        P.eq("probes.lanes_follow_room", v.probeCard().h == 0.0f && first - scrolled > 20.0f ? 1 : 0, 1);
+        P.near("probes.lanes_end", end, v.canvasRect().bottom() - 8.0f, 0.5);
     }
 
     // ---- EDIT: the fields, the Label tool, labels and wires, the clipboard, the menus' new items ----------------------
@@ -3437,6 +3821,32 @@ PROBE(gui, schematic)
         }
     }
 
+    // ... a field open when the file's own tab is renamed is written first
+    {
+        Rig r(draftWith(dialsProgram("g.cir", 1), { { "g.cir", kPlanted } }, 1));
+        funkgui::HeadlessHost& host = *r.host;
+        r.panel->setSchematic(true);
+        host.settle();
+        SV& v = r.view();
+        frame(v, host);
+        const funkgui::Point p = partAt(v, "R1");
+        host.doubleClick(p.x, p.y);
+        host.keys("tab");
+        typed(host, "5.1k");
+        const bool open = v.editing() && v.fieldText("value") == "5.1k";
+        const funkgui::Point tab = r.panel->centreOfTab(1);
+        host.doubleClick(tab.x, tab.y);
+        host.keys("cmd+a");
+        for (int k = 0; k < 8; ++k)
+            host.keys("backspace");
+        typed(host, "h.cir");
+        host.keys("return");
+        host.tick(2);
+        const pg::Draft d = r.processor.editorPort().draft();
+        std::printf("edit: the tab renamed %s, R1 %s\n", d.files[1].name.c_str(), has(d.files[1].text, "R1 in a 5.1k") ? "5.1k" : "as it was");
+        P.eq("edit.rename_writes_field", open && !v.editing() && d.files[1].name == "h.cir" && has(d.files[1].text, "R1 in a 5.1k\n") ? 1 : 0, 1);
+    }
+
     // ---- MARKS, the structural ones (and errors.png): kMarks, with an error, a warning and a note planted as above ------
     {
         Rig r(draftWith(dialsProgram("g.cir", 2), { { "g.cir", kMarks } }, 1));
@@ -3530,6 +3940,12 @@ PROBE(gui, schematic)
         std::printf("wheel: zoom %.3f -> %.3f -> %.3f\n", static_cast<double>(z0), static_cast<double>(z1), static_cast<double>(z2));
         P.ge("wheel.zoom_in", z1, z0 * 1.2f);
         P.near("wheel.zoom_reversed_back", z2, z0, 0.02);
+        // the footer over the empty canvas says what the wheel does, a notch with Ctrl or Cmd panning sideways
+        char line[256] = {};
+        const bool said = v.specLine(line, sizeof line, { c.x + 20.0f, c.y + 20.0f });
+        const std::string key = pg::shortcutText("Cmd-") == "Cmd-" ? "CMD-" : "CTRL-";
+        std::printf("wheel: \"%s\"\n", line);
+        P.eq("wheel.footer", said && has(line, "   WHEEL ZOOMS   ") && has(line, key + "WHEEL PANS SIDEWAYS") ? 1 : 0, 1);
     }
 
 
