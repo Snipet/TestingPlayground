@@ -146,9 +146,38 @@ namespace playground::ui
         return n > 1 ? 1.0f / static_cast<float>(n - 1) : 0.01f;
     }
 
+    void GuiValue::wheel(const funkgui::WheelEvent& e, funkgui::GestureController& g, double now)
+    {
+        if (now - wheelLast_ >= funkgui::GestureController::kWheelIdle)
+            wheelGathered_ = 0.0f;                       // a new burst starts from nothing
+        wheelLast_ = now;
+        // macOS sends a notch turned with Shift as dx, its sign kept; any other dx is a scroll sideways, right (a
+        // negative one) raising.
+        float dy = e.dy != 0.0f ? e.dy : (e.mods.shift ? e.dx : -e.dx);
+        if (e.reversed)
+            dy = -dy;
+        if (dy == 0.0f || !std::isfinite(dy))
+            return;
+        float steps = dy > 0.0f ? 1.0f : -1.0f;
+        if (e.smooth)
+        {
+            steps = dy / kWheelStep;
+            if (count() > 0)
+            {
+                wheelGathered_ = std::clamp(wheelGathered_ + steps, -kWheelMost, kWheelMost);
+                steps = std::trunc(wheelGathered_);
+                wheelGathered_ -= steps;
+            }
+        }
+        if (steps != 0.0f)
+            g.wheelTo(port_, clamp01(value01() + steps * step() * (e.mods.shift ? 0.1f : 1.0f)), now);
+    }
+
     // ---- GuiControlItem -------------------------------------------------------------------------------------------------
     void GuiControlItem::place(const GuiNode& node, const Rect& cell, const Rect& area, bool shown, const std::string& color)
     {
+        if (!shown || node.kind != kind_ || node.vertical != vertical_)
+            dragging_ = false;                           // a drag on another kind of control, or along the other way
         kind_ = node.kind;
         size_ = node.size;
         vertical_ = node.vertical;
@@ -170,8 +199,6 @@ namespace playground::ui
             geom_ = guiKnobGeom(node, lw);
             geom_.cx = 0.5f * cell_.w;
         }
-        if (!shown_)
-            dragging_ = false;
     }
 
     void GuiControlItem::setLive(float plain)
@@ -675,10 +702,11 @@ namespace playground::ui
 
     void GuiControlItem::pointerUp(const funkgui::PointerEvent&, funkgui::GestureController& g)
     {
-        if (!dragging_)
-            return;
+        // Its drag ends here whatever became of it: a run may have hidden or restyled it meanwhile (place() ends dragging_,
+        // not the host's gesture).
         dragging_ = false;
-        g.endDrag();
+        if (g.dragParam() == &value_.port())
+            g.endDrag();
     }
 
     void GuiControlItem::doubleClick(const funkgui::PointerEvent&, funkgui::GestureController& g)
@@ -691,13 +719,7 @@ namespace playground::ui
     {
         if (!shown())
             return false;
-        float dy = e.dy != 0.0f ? e.dy : -e.dx;
-        if (e.reversed)
-            dy = -dy;
-        if (dy == 0.0f)
-            return true;
-        const float step = value_.step() * (e.mods.shift ? 0.1f : 1.0f);
-        g.wheelTo(value_.port(), clamp01(value_.value01() + (dy > 0.0f ? step : -step)), now);
+        value_.wheel(e, g, now);
         return true;
     }
 
@@ -1019,6 +1041,8 @@ namespace playground::ui
         const int count = node.kind == GuiKind::keyboard ? node.keys : count_;
         if (!shown || from != from_ || count != count_)
             release();
+        if (!shown)
+            pressed_ = false;                            // the press that was on it plays nothing more
         from_ = from;
         count_ = count;
         cell_ = cell;
@@ -1161,6 +1185,7 @@ namespace playground::ui
     {
         if (e.popup || !shown_)
             return;
+        pressed_ = true;
         const funkgui::Point at{ e.x, e.y };
         if (wheels_ && (pitchWheel().contains(at) || modWheel().contains(at)))
         {
@@ -1175,6 +1200,8 @@ namespace playground::ui
 
     void GuiKeyboardItem::pointerDrag(const funkgui::PointerEvent& e, funkgui::GestureController&)
     {
+        if (!pressed_)
+            return;                                      // a right-click's: it plays nothing
         if (dragWheel_ >= 0)
         {
             moveWheel(e.y);
@@ -1421,6 +1448,13 @@ namespace playground::ui
         end();
     }
 
+    void PointerSink::leave()
+    {
+        release();
+        hover_ = false;
+        writeHover(false);
+    }
+
     void PointerSink::doubleClick(funkgui::GestureController& g)
     {
         if (v_[kX] == nullptr && v_[kY] == nullptr)
@@ -1444,16 +1478,9 @@ namespace playground::ui
 
     bool PointerSink::wheel(const funkgui::WheelEvent& e, funkgui::GestureController& g, double now)
     {
-        GuiValue* v = v_[kWheel];
-        if (v == nullptr)
+        if (v_[kWheel] == nullptr)
             return false;
-        float dy = e.dy != 0.0f ? e.dy : -e.dx;
-        if (e.reversed)
-            dy = -dy;
-        if (dy == 0.0f)
-            return true;
-        const float step = v->step() * (e.mods.shift ? 0.1f : 1.0f);   // as a knob's
-        g.wheelTo(v->port(), clamp01(v->value01() + (dy > 0.0f ? step : -step)), now);
+        v_[kWheel]->wheel(e, g, now);                    // as a knob's
         return true;
     }
 
@@ -1740,18 +1767,22 @@ namespace playground::ui
             c.shader(program_, cell_, inputs_.data(), static_cast<int>(inputs_.size()));
             return;
         }
-        // The placeholder: a dark plate with the file's name and why it draws nothing.
+        // The placeholder: a dark plate with the file's name and why it draws nothing (the plate alone when it is too
+        // narrow for any text).
         c.rrect(cell_.x, cell_.y, cell_.w, cell_.h, 6.0f, funkgui::mix(th.ground, Col{ 0, 0, 0 }, 0.45f), 1.0f, th.ink16);
+        const float room = cell_.w - 16.0f;
+        if (room <= 0.0f)
+            return;
         const std::string title = "SHADER " + upper(asciiText(file_));
-        c.text(fitText(c, title, type::kMicro, cell_.w - 16.0f).c_str(), cell_.x + 8.0f, cell_.y + 8.0f, type::kMicro, th.ink52);
+        c.text(fitText(c, title, type::kMicro, room).c_str(), cell_.x + 8.0f, cell_.y + 8.0f, type::kMicro, th.ink52);
         const std::string why = asciiText(why_.empty() ? std::string("not built yet") : why_);
-        // Its reason in as many lines as fit, cut at spaces.
+        // Its reason in as many lines as fit, cut at spaces, a longer word where it must (at least a character a line).
         float y = cell_.y + 24.0f;
         std::size_t at = 0;
         while (at < why.size() && y + 12.0f <= cell_.bottom() - 4.0f)
         {
             std::size_t end = why.size();
-            while (end > at && c.textWidth(why.substr(at, end - at).c_str(), type::kMicro) > cell_.w - 16.0f)
+            while (end > at + 1 && c.textWidth(why.substr(at, end - at).c_str(), type::kMicro) > room)
             {
                 const std::size_t space = why.rfind(' ', end - 1);
                 end = space == std::string::npos || space <= at ? at + std::max<std::size_t>(1, (end - at) / 2) : space;

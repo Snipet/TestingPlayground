@@ -47,7 +47,9 @@ namespace playground::ui
                     return natural_[static_cast<std::size_t>(i)];
                 done_[static_cast<std::size_t>(i)] = true;        // a cycle (none is made) would stop here
                 const GuiNode& n = nodes_[static_cast<std::size_t>(i)];
-                const float inner = maxW == kNoLimit ? kNoLimit : std::max(0.0f, maxW - 2.0f * n.margin);
+                float inner = maxW == kNoLimit ? kNoLimit : std::max(0.0f, maxW - 2.0f * n.margin);
+                if (n.maxW > 0.0f)
+                    inner = std::min(inner, n.maxW);              // no wider than place() will make it
                 GuiExtent e = measure(i, inner);
                 if (n.kind != GuiKind::spacer)
                 {
@@ -522,12 +524,16 @@ namespace playground::ui
             void placeWrapped(int i, const funkgui::Rect& in, bool visible, GuiLayout& out)
             {
                 const GuiNode& n = nodes_[static_cast<std::size_t>(i)];
+                // At its natural width, which its slot rounded to whole px (inSlot), its lines are the ones measured.
+                const std::array<float, 4> ins = insets(i);
+                const float own = natural_[static_cast<std::size_t>(i)].w - 2.0f * n.margin - ins[0] - ins[2];
+                const float room = own > in.w && own < in.w + 1.0f ? own + 0.01f : in.w;
                 std::vector<std::vector<int>> lines(1);
                 float lineW = 0.0f;
                 for (const int c : n.children)
                 {
                     const float w = natural_[static_cast<std::size_t>(c)].w;
-                    if (!lines.back().empty() && lineW + n.gap + w > in.w)
+                    if (!lines.back().empty() && lineW + n.gap + w > room)
                     {
                         lines.emplace_back();
                         lineW = 0.0f;

@@ -9,8 +9,9 @@
 // height= make it at least that big. A tabs' pages share one size, the largest's, and only the chosen one is laid out.
 //
 // Past that: a row that wraps (wrap=) breaks its children into lines as wide as it is, each line a row of its own
-// (measured with the width its container gives it, from the root's down); an element's margin= is room around it,
-// inside its slot; self= overrides its container's align= for it; minwidth= maxwidth= minheight= maxheight= bound it.
+// (measured with the width its container gives it, from the root's down, each maxwidth= on the way at most); an
+// element's margin= is room around it, inside its slot; self= overrides its container's align= for it; minwidth=
+// maxwidth= minheight= maxheight= bound it.
 // Tabs of style bar, pills and side draw their tabs as a header bar, a row of pills or a list at the left, with no
 // frame around the page.
 //

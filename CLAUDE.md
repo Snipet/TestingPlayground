@@ -2482,7 +2482,7 @@ place (its `products/<key>.cmake`, and its names in the docs).
   write params where the pointer is, and keeps these rules: one press is one gesture of x, y and down together, begun
   at the press and ended at the release, each event's writes in one host batch (never a gesture a move); `hover=` names
   a panel dial only (a host would record every pass) and is written with no gesture, low whenever the element is not
-  hovered (a card over the panel included); children take presses first (a control inside a container with pointer
+  hovered (a card over it, the editor gone); children take presses first (a control inside a container with pointer
   properties still turns: the pointer items are the GuiView's last, the innermost first); a shader's `pointer.*` inputs
   are input, not motion (it draws again when they change, Stirred, never every frame), and a shader that neither reads
   them nor has pointer properties takes no press. `gui.panel` POINTER, `gui.shaders` POINTER, `fminus.gui` POINTER,

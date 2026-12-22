@@ -3,9 +3,10 @@
 //   GuiControlItem   a parameter's knob (small, medium, large; modern or vintage), slider (vertical or horizontal),
 //                    switch, buttons (a column or a row) or menu. A drag moves a knob (up raises it, 200 px the whole
 //                    range, Shift ten times finer) and a slider (along its track, from where it is grabbed); the wheel
-//                    and the arrow keys step it (a hundredth, Shift a tenth; an int's or a bool's a value), Home and End
-//                    go to its ends, a double-click returns to the parameter's default; a switch flips and a button
-//                    chooses on a click (Return and Space step them), a menu opens on a click. One gesture each.
+//                    and the arrow keys step it (a hundredth, Shift a tenth; an int's or a bool's a value; a trackpad's
+//                    small deltas parts of a step, gathered to a whole one for an int or a bool), Home and End go to
+//                    its ends, a double-click returns to the parameter's default; a switch flips and a button chooses
+//                    on a click (Return and Space step them), a menu opens on a click. One gesture each.
 //   GuiXyItem        a pad that moves two parameters at once: x to the right, y up
 //   GuiEnvelopeItem  the ADSR shape four parameters make, drawn (a readout)
 //   GuiKeyboardItem  an instrument's keys: a click plays a note, a drag slides across them
@@ -58,13 +59,23 @@ namespace playground::ui
         float normOfIndex(int k) const { return normOf(control_, control_.min + static_cast<float>(k)); }
         std::string text() const;                // the value as the panel shows it
         float step() const;                      // a wheel notch's or an arrow key's change, 0..1
+        // The wheel over a control or an element with wheel= (writes less than kWheelIdle apart are one gesture): a notch
+        // one step, Shift ten times finer; a trackpad (WheelEvent::smooth) a step for each kWheelStep of its deltas: a
+        // float moves by any part of one, an int or a bool once whole ones are gathered, a burst's remainder dropped
+        // after kWheelIdle.
+        void wheel(const funkgui::WheelEvent& e, funkgui::GestureController& g, double now);
 
     private:
+        static constexpr float kWheelStep = 0.10f;       // as FunkGui's Dial has it (kWheelNotch)
+        static constexpr float kWheelMost = 64.0f;       // steps one event may gather
+
         funkgui::ParamPort& port_;
         Control control_{};
         std::string label_;
         std::vector<std::string> options_;
         mutable float last01_ = 0.5f;
+        float wheelGathered_ = 0.0f;                     // steps a trackpad has turned and an int has not taken yet
+        double wheelLast_ = -1.0e9;                      // the last wheel event's time
     };
 
     class GuiControlItem final : public Item
@@ -305,7 +316,11 @@ namespace playground::ui
         funkgui::Cursor cursorAt(funkgui::Point) const override { return funkgui::Cursor::pointingHand; }
         void pointerDown(const funkgui::PointerEvent& e, funkgui::GestureController&, funkgui::HostServices&) override;
         void pointerDrag(const funkgui::PointerEvent& e, funkgui::GestureController&) override;
-        void pointerUp(const funkgui::PointerEvent&, funkgui::GestureController&) override { release(); }
+        void pointerUp(const funkgui::PointerEvent&, funkgui::GestureController&) override
+        {
+            pressed_ = false;
+            release();
+        }
         void accessibility(std::vector<funkgui::A11yItem>& out) const override;
         bool a11yAction(uint32_t, funkgui::A11yAction, double, funkgui::GestureController&) override { return false; }
         void specLine(char* out, std::size_t n) const override;
@@ -336,6 +351,7 @@ namespace playground::ui
         std::string color_;
         funkgui::Rect cell_, area_;
         bool shown_ = false;
+        bool pressed_ = false;                           // a left press on it, until its release: its drag plays
         int held_ = -1, hover_ = -1;
     };
 
@@ -352,7 +368,8 @@ namespace playground::ui
     // to their defaults; the wheel nudges wheel= as a knob's; a right-click opens the first parameter's dial menu. The
     // keys (a focusable element: x, y or down): the arrows move x and y by 1 % (Shift 10 %), Home puts both back, Space
     // and Return press down for kKeyHold seconds, a key's repeat keeping it pressed (FunkGui sends no key's release).
-    // hover=, a panel dial, is written straight (a panel dial has no gesture) as the pointer comes and goes.
+    // hover=, a panel dial, is written straight (a panel dial has no gesture) as the pointer comes and goes, low too when
+    // the editor goes with the pointer still over it.
     class PointerSink
     {
     public:
@@ -372,7 +389,8 @@ namespace playground::ui
         void move(funkgui::Point at) noexcept;           // the pointer over it (pointer.x and pointer.y)
         void press(const funkgui::PointerEvent& e, funkgui::GestureController& g);
         void drag(const funkgui::PointerEvent& e, funkgui::GestureController& g);
-        void release();                                  // the gesture ends (a release, the element hidden, the editor going)
+        void release();                                  // the gesture ends (a release, the element hidden)
+        void leave();                                    // the editor going: the gesture ends, and hover= goes low
         void doubleClick(funkgui::GestureController& g);
         bool wheel(const funkgui::WheelEvent& e, funkgui::GestureController& g, double now);
         bool key(const funkgui::KeyEvent& e, funkgui::GestureController& g);

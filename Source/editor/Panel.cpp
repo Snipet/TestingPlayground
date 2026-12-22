@@ -547,9 +547,7 @@ namespace playground::ui
             }
             void pointerUp(const funkgui::PointerEvent& e, funkgui::GestureController& g) override
             {
-                if (clicks())
-                    return;
-                dial_.pointerUp(e, g);
+                dial_.pointerUp(e, g);                   // a knob a run made a switch mid-drag too: its gesture ends
             }
             void doubleClick(const funkgui::PointerEvent&, funkgui::GestureController& g) override
             {
@@ -9932,8 +9930,9 @@ namespace playground::ui
     {
         noteInput();
         dirty_ = true;                                   // input: drawn at the next frame
-        if (e.button == funkgui::Button::middle)
-            return;                                      // its presses were the item's that takes them: no double-click
+        if (e.popup || e.button == funkgui::Button::middle)
+            return;                                      // a right-click asks for a menu, never writes; the middle
+                                                         // button's presses were the item's that takes them
         // The double-click's second press went to the window (dragWindow), which may have zoomed or minimised since:
         // its release, and so this, comes where the pointer now is over the panel, and is no click of the panel's.
         if (windowPress_ || closingPress_)
