@@ -152,8 +152,8 @@ namespace playground::ui
         const std::vector<int>& shaders() const noexcept { return shaders_; }
         const std::vector<int>& pointers() const noexcept { return pointers_; }   // GuiPointerItem
         const std::vector<int>& displays() const noexcept { return displays_; }
-        void releaseKeys();                                // a note held is let go, a press of the pointer's ended
-                                                           // (the editor closes)
+        void releaseKeys();                                // a note held is let go, a press of the pointer's ended and
+                                                           // its hover= low (the editor closes)
 
     private:
         GuiControlItem& control(int slot);

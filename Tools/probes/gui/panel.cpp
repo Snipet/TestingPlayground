@@ -99,7 +99,18 @@
 //             x and for y and a button for down to a screen reader; the right-click's dial menu, no write; the pointer
 //             items innermost first. A shader dial's pointer inputs at rest, hovered and pressed, its cursor, and its
 //             y= dragging its param (gui.panel.pointer.png, .hover.png, .pressed.png, .paper.png: placeholders where
-//             there are no GPU pictures)
+//             there are no GPU pictures); a panel closed with the pointer over the area leaves hover='s param low
+//   HANDS     over a processor of its own, what a hand sends a control beside a drag and a click. The wheel: a
+//             trackpad's events of a px move buttons (and an area's wheel=) a value for each 0.10 of delta gathered, a
+//             burst's remainder dropped, and a knob a small part of a step; a Shift-notch as macOS sends it (dx, its
+//             sign kept) raises as the notch does, ten times finer, and a tilt to the right (dx, negative) raises too.
+//             A right double-click writes nothing, on a .gui knob or a plain dial; a right press dragged on a keyboard
+//             plays nothing, nor a left one once a run hid the keyboard. A knob a run hides mid-drag, and a plain dial a
+//             run makes buttons mid-drag, end their host gesture at the release
+//   WRAP      a wrapping row placed at its natural width (align=center), its menu's names of 1 to 20 letters, in areas
+//             of 200 to 400 px: its lines the ones it was measured with, one line where there is room, the label after
+//             it below them; so with maxwidth= on the row and on a column around it
+//   NARROW    a shader that is not built, 12 and 20 px wide: its placeholder drawn (the plate alone; a letter a line)
 #include "Cadence.h"
 #include "Probe.h"
 
@@ -256,6 +267,18 @@ panel accent=orange {
     {
         return a.x < b.right() - 0.5f && b.x < a.right() - 0.5f && a.y < b.bottom() - 0.5f && b.y < a.bottom() - 0.5f;
     }
+
+    // The host's gestures, counted by parameter.
+    struct Gestures final : juce::AudioProcessorListener
+    {
+        std::array<int, 64> begins{}, ends{};
+        void audioProcessorParameterChanged(juce::AudioProcessor*, int, float) override {}
+        void audioProcessorChanged(juce::AudioProcessor*, const ChangeDetails&) override {}
+        void audioProcessorParameterChangeGestureBegin(juce::AudioProcessor*, int i) override { ++begins[static_cast<std::size_t>(i & 63)]; }
+        void audioProcessorParameterChangeGestureEnd(juce::AudioProcessor*, int i) override { ++ends[static_cast<std::size_t>(i & 63)]; }
+        int all(const std::array<int, 64>& a) const { int n = 0; for (const int v : a) n += v; return n; }
+        void clear() { begins.fill(0); ends.fill(0); }
+    };
 
     // The interface's items shown, with their places: the controls', the pads', the envelopes', the displays'.
     std::vector<funkgui::Rect> shownCells(const pg::ui::Panel& panel)
@@ -1905,15 +1928,7 @@ PROBE(gui, panel)
         funkgui::UiPreferences::get().setTheme(0);
         pg::Processor proc;
         pg::EditorPort& pport = proc.editorPort();
-        struct Gestures final : juce::AudioProcessorListener
-        {
-            std::array<int, 64> begins{}, ends{};
-            void audioProcessorParameterChanged(juce::AudioProcessor*, int, float) override {}
-            void audioProcessorChanged(juce::AudioProcessor*, const ChangeDetails&) override {}
-            void audioProcessorParameterChangeGestureBegin(juce::AudioProcessor*, int i) override { ++begins[static_cast<std::size_t>(i & 63)]; }
-            void audioProcessorParameterChangeGestureEnd(juce::AudioProcessor*, int i) override { ++ends[static_cast<std::size_t>(i & 63)]; }
-            int all(const std::array<int, 64>& a) const { int n = 0; for (const int v : a) n += v; return n; }
-        } gestures;
+        Gestures gestures;
         proc.addListener(&gestures);
         pg::ui::Panel pp(proc.ports(), pport);
         funkgui::HeadlessHost ph(pp, 0, 2.0f);
@@ -1948,8 +1963,7 @@ PROBE(gui, panel)
 
         // A press writes x and y where it is, and down high; a drag follows; the release ends one host gesture each.
         const auto bits = [&](const std::array<int, 64>& a, int slot) { return a[static_cast<std::size_t>(slot)]; };
-        gestures.begins.fill(0);                         // from the press on (the program's load set the dials too)
-        gestures.ends.fill(0);
+        gestures.clear();                                // from the press on (the program's load set the dials too)
         ph.press(area.x + 0.25f * area.w, area.y + 0.75f * area.h);
         ph.tick(1);
         P.near("pointer.press_x", static_cast<double>(dial(px).value01()), 0.25, 0.01);
@@ -2181,7 +2195,247 @@ PROBE(gui, panel)
             writePng(P, paperHost, "gui.panel.pointer.paper.png", "pointer.paper");
             funkgui::UiPreferences::get().setTheme(0);
         }
+        // hover= goes low as the host closes the gestures (and high again while the panel lives on, hovered), and with a
+        // panel that goes under the pointer.
+        {
+            pg::ui::Panel going(proc.ports(), pport);
+            {
+                funkgui::HeadlessHost goingHost(going, 0, 2.0f);
+                goingHost.settle();
+                const funkgui::Rect over = going.guiLayout().rects.size() > 2 ? going.guiLayout().rects[2] : funkgui::Rect{};
+                goingHost.move(over.centreX(), over.centreY());
+                goingHost.tick(2);
+                P.near("pointer.closing_hovered", static_cast<double>(dial(lit).value01()), 1.0, 1e-6);
+                going.closeGestures();
+                P.near("pointer.closed_gestures_low", static_cast<double>(dial(lit).value01()), 0.0, 1e-6);
+                goingHost.tick(2);
+                P.near("pointer.lives_on_hovered", static_cast<double>(dial(lit).value01()), 1.0, 1e-6);
+            }
+        }
+        P.near("pointer.closed_hover_low", static_cast<double>(dial(lit).value01()), 0.0, 1e-6);
         static_cast<void>(areaItem);
+        proc.removeListener(&gestures);
+    }
+
+    // ---- HANDS -----------------------------------------------------------------------------------------------------------
+    {
+        enum HandSlot : int { cut, mix, bend, eight, three };
+        const std::string params = "    param float cut [[fminus::range(0, 1)]] [[fminus::default(0.5)]];\n"
+                                   "    param float mix [[fminus::range(0, 1)]] [[fminus::default(0.5)]];\n"
+                                   "    param float bend [[fminus::range(0, 1)]] [[fminus::default(0.5)]];\n"
+                                   "    param int eight [[fminus::range(0, 7)]] [[fminus::default(0)]];\n"
+                                   "    param int three [[fminus::range(0, 2)]] [[fminus::default(0)]];\n";
+        const std::string source = kInstrument
+            ? "module Voice\n{\n" + params + "    void start(float n, float v) {}\n"
+                  "    bool process(float* restrict left, float* restrict right, int n) { return false; }\n};\n"
+            : "module Effect\n{\n" + params + "    void process(float* restrict left, float* restrict right, int n) {}\n};\n";
+        pg::Processor proc;
+        Gestures gestures;
+        proc.addListener(&gestures);
+        pg::ui::Panel hp(proc.ports(), proc.editorPort());
+        funkgui::HeadlessHost hh(hp, 0, 2.0f);
+        hh.settle();
+        const auto run = [&](const std::string& program, const std::string& interfaceText) {
+            pg::Sources files{ { pg::kProgramName, program } };
+            if (!interfaceText.empty())
+                files.push_back({ "panel.gui", interfaceText });
+            proc.editorPort().setDraft({ files, 0 });
+            proc.editorPort().run(files);
+            settleRun(proc, hh);
+            if (!proc.editorPort().status().ok)
+                std::printf("HANDS: %s\n", proc.editorPort().status().errors.c_str());
+            return proc.editorPort().status().ok;
+        };
+        const auto dial = [&](int slot) -> funkgui::ParamPort& { return *proc.ports()[static_cast<std::size_t>(slot)]; };
+        P.eq("hands.compiles", run(source, "row {\n    knob cut\n    buttons eight \"A\" \"B\" \"C\" \"D\" \"E\" \"F\" \"G\" \"H\"\n"
+                                           "    area wheel=three width=80 height=80\n}\n") ? 1 : 0, 1);
+        const funkgui::Point toView = hp.centreOfView(true);
+        hh.click(toView.x, toView.y);
+        hh.settle();
+
+        // The wheel. A trackpad's events of a px (JUCE's 0.5 / 256), one a frame: 51.2 of them are 0.10.
+        const auto trackpad = [&](funkgui::Point at, int events) {
+            funkgui::WheelEvent w;
+            w.x = at.x;
+            w.y = at.y;
+            w.dy = 0.5f / 256.0f;
+            w.smooth = true;
+            for (int k = 0; k < events; ++k)
+            {
+                hh.wheel(w);
+                hh.tick(1);
+            }
+        };
+        const funkgui::Point knob = hp.guiControl(cut).centre(), buttons = hp.guiControl(eight).centre();
+        const funkgui::Rect area = hp.guiLayout().rects.size() > 4 ? hp.guiLayout().rects[4] : funkgui::Rect{};
+        trackpad(buttons, 10);
+        P.near("hands.trackpad_buttons_wait", static_cast<double>(dial(eight).value01()), 0.0, 1e-6);
+        trackpad(buttons, 42);
+        P.near("hands.trackpad_buttons_a_value", static_cast<double>(dial(eight).value01()), 1.0 / 7.0, 1e-4);
+        trackpad(buttons, 20);
+        hh.tick(40);                                     // past GestureController::kWheelIdle: the burst is over
+        trackpad(buttons, 40);
+        P.near("hands.trackpad_burst_dropped", static_cast<double>(dial(eight).value01()), 1.0 / 7.0, 1e-4);
+        dial(three).setValue01(0.0f);
+        trackpad({ area.centreX(), area.centreY() }, 10);
+        P.near("hands.trackpad_area_waits", static_cast<double>(dial(three).value01()), 0.0, 1e-6);
+        trackpad({ area.centreX(), area.centreY() }, 42);
+        P.near("hands.trackpad_area_a_value", static_cast<double>(dial(three).value01()), 0.5, 1e-4);
+        trackpad(knob, 10);
+        P.near("hands.trackpad_knob", static_cast<double>(dial(cut).value01()) - 0.5, 0.00195, 2e-4);
+        const auto notch = [&](float dx, float dy, bool shift) {
+            const float before = dial(cut).value01();
+            funkgui::WheelEvent w;
+            w.x = knob.x;
+            w.y = knob.y;
+            w.dx = dx;
+            w.dy = dy;
+            w.mods.shift = shift;
+            hh.wheel(w);
+            hh.tick(1);
+            return static_cast<double>(dial(cut).value01() - before);
+        };
+        constexpr float kNotch = 10.0f / 256.0f;         // a mouse's on macOS
+        P.near("hands.notch", notch(0.0f, kNotch, false), 0.01, 1e-5);
+        P.near("hands.shift_notch", notch(0.0f, kNotch, true), 0.001, 1e-5);
+        P.near("hands.shift_notch_as_dx", notch(kNotch, 0.0f, true), 0.001, 1e-5);
+        P.near("hands.tilt_right", notch(-kNotch, 0.0f, false), 0.01, 1e-5);
+        hh.tick(40);
+
+        // A right double-click: a menu may open, nothing is written.
+        dial(cut).setValue01(0.9f);
+        gestures.clear();
+        hh.doubleClick(knob.x, knob.y, funkgui::Button::right);
+        hh.cancelMenu();
+        hh.tick(2);
+        P.eq("hands.right_double_click", std::fabs(dial(cut).value01() - 0.9f) < 1e-6f && gestures.all(gestures.begins) == 0 ? 1 : 0, 1);
+
+        // A knob dragged while a run puts it on a page not shown: its host gesture ends at the release.
+        gestures.clear();
+        hh.press(knob.x, knob.y);
+        hh.moveTo(knob.x, knob.y - 20.0f, 4);
+        hh.tick(1);
+        P.eq("hands.drag_open", gestures.begins[cut] == 1 && gestures.ends[cut] == 0 ? 1 : 0, 1);
+        run(source, "tabs {\n    page \"A\" { knob mix }\n    page \"B\" { knob cut }\n}\n");
+        P.eq("hands.drag_hidden", hp.guiControl(cut).shown() ? 0 : 1, 1);
+        hh.release();
+        hh.tick(2);
+        P.eq("hands.hidden_drag_ends", gestures.begins[cut] == 1 && gestures.ends[cut] == 1 ? 1 : 0, 1);
+
+        if constexpr (kInstrument)
+        {
+            // A keyboard: a right press plays nothing, however it moves; a left one plays, until a run hides the keys
+            // under it.
+            run(source, "tabs {\n    page \"KEYS\" { keyboard from=48 keys=25 }\n    page \"DIALS\" { knob cut }\n}\n");
+            const auto& keys = static_cast<const pg::ui::GuiKeyboardItem&>(hp.guiItem(3, 0));
+            const funkgui::Point c4 = keys.centreOfNote(60);
+            hh.press(c4.x, c4.y, funkgui::Button::right);
+            hh.moveTo(c4.x + 3.0f, c4.y, 3);
+            P.eq("hands.keyboard_right_silent", keys.held(), -1);
+            hh.release();
+            hh.press(c4.x, c4.y);
+            P.eq("hands.keyboard_left_plays", keys.held(), 60);
+            run(source, "tabs {\n    page \"DIALS\" { knob cut }\n    page \"KEYS 2\" { keyboard from=48 keys=25 }\n}\n");
+            hh.moveTo(c4.x + 3.0f, c4.y, 3);
+            P.eq("hands.keyboard_hidden_silent", !keys.shown() && keys.held() < 0 ? 1 : 0, 1);
+            hh.release();
+        }
+
+        // The plain rows' dials.
+        run(source, "");
+        const funkgui::Point plain = hp.centreOfDial(cut).value_or(funkgui::Point{});
+        dial(cut).setValue01(0.9f);
+        gestures.clear();
+        hh.doubleClick(plain.x, plain.y, funkgui::Button::right);
+        hh.cancelMenu();
+        hh.tick(2);
+        P.eq("hands.right_double_click_plain", std::fabs(dial(cut).value01() - 0.9f) < 1e-6f && gestures.all(gestures.begins) == 0 ? 1 : 0, 1);
+        const funkgui::Point stepped = hp.centreOfDial(three).value_or(funkgui::Point{});
+        gestures.clear();
+        hh.press(stepped.x, stepped.y);
+        hh.moveTo(stepped.x, stepped.y - 20.0f, 4);
+        P.eq("hands.plain_drag_open", gestures.begins[three] == 1 && gestures.ends[three] == 0 ? 1 : 0, 1);
+        run("#pragma panel style three buttons\n" + source, "");
+        hh.release();
+        hh.tick(2);
+        P.eq("hands.restyled_drag_ends", gestures.begins[three] >= 1 && gestures.ends[three] == gestures.begins[three] ? 1 : 0, 1);
+
+        // ---- WRAP ------------------------------------------------------------------------------------------------------
+        {
+            const pg::ui::GuiMeasure measure = [](const std::string& text, const funkgui::TextStyle& st) {
+                return funkgui::text::width(funkgui::FontService::get().atlas(), text.c_str(), st);
+            };
+            // Whether the wrapping row's last line ends where the row does, no line reaches past its right (each place is
+            // rounded to a px), and every label is below them all; `oneLine`: its children are on one.
+            const auto holds = [](const pg::PanelSpec& spec, const pg::ui::GuiLayout& l, bool& oneLine) {
+                const std::vector<pg::GuiNode>& nodes = spec.gui.nodes;
+                const auto wraps = std::find_if(nodes.begin(), nodes.end(), [](const pg::GuiNode& n) { return n.wrap; });
+                if (wraps == nodes.end() || l.rects.size() != nodes.size())
+                    return false;
+                const funkgui::Rect row = l.rects[static_cast<std::size_t>(wraps - nodes.begin())];
+                float bottom = row.y, right = row.x, top = 1.0e9f, lowest = -1.0e9f;
+                for (const int c : wraps->children)
+                {
+                    const funkgui::Rect& r = l.rects[static_cast<std::size_t>(c)];
+                    bottom = std::max(bottom, r.bottom());
+                    right = std::max(right, r.right());
+                    top = std::min(top, r.centreY());
+                    lowest = std::max(lowest, r.centreY());
+                }
+                oneLine = lowest - top < 2.0f;
+                bool below = true;
+                for (std::size_t k = 0; k < nodes.size(); ++k)
+                    below = below && (nodes[k].kind != pg::GuiKind::label || l.rects[k].y >= bottom - 0.5f);
+                return below && std::fabs(bottom - row.bottom()) <= 1.0f && right <= row.right() + 1.5f;
+            };
+            bool one = false;
+            run(source, "column align=center {\n    row wrap {\n        menu three \"A\" \"B\" \"C\"\n        knob cut\n        knob mix\n    }\n"
+                        "    label \"UNDER\"\n}\n");
+            pg::PanelSpec spec = hp.panelSpec();
+            int layouts = 0, held = 0, roomy = 0, onOneLine = 0;
+            for (int letters = 1; letters <= 20 && spec.options[three].size() == 3; ++letters)
+            {
+                spec.options[three][1] = std::string(static_cast<std::size_t>(letters), 'W');
+                for (int w = 200; w <= 400; ++w)
+                {
+                    const pg::ui::GuiLayout l = pg::ui::layoutGui(spec, proc.editorPort().controls(), measure, {},
+                                                                  { 0.0f, 0.0f, static_cast<float>(w), 600.0f }, 0.0f, 0.0f);
+                    const bool ok = holds(spec, l, one);
+                    if (!ok && layouts - held < 5)
+                        std::printf("wrap: a name of %d letters in %d px: the lines are not the ones measured\n", letters, w);
+                    ++layouts;
+                    held += ok ? 1 : 0;
+                }
+                const pg::ui::GuiLayout wide = pg::ui::layoutGui(spec, proc.editorPort().controls(), measure, {},
+                                                                 { 0.0f, 0.0f, 853.0f, 600.0f }, 0.0f, 0.0f);
+                ++roomy;
+                onOneLine += holds(spec, wide, one) && one ? 1 : 0;
+            }
+            P.eq("wrap.natural_lines", held, layouts);
+            P.eq("wrap.layouts", layouts, 20 * 201);
+            P.eq("wrap.natural_one_line", onOneLine, roomy);
+            const std::string bank = "row wrap%s {\n        knob eight\n        knob cut\n        knob mix\n        knob bend\n    }\n";
+            const auto with = [&](const std::string& bound) { return std::string(bank).replace(bank.find("%s"), 2, bound); };
+            run(source, with(" maxwidth=200") + "label \"BELOW\"\n");
+            P.eq("wrap.maxwidth", holds(hp.panelSpec(), hp.guiLayout(), one) && !one ? 1 : 0, 1);
+            run(source, "column maxwidth=200 {\n    " + with("") + "    label \"IN\"\n}\nlabel \"BELOW\"\n");
+            P.eq("wrap.maxwidth_around", holds(hp.panelSpec(), hp.guiLayout(), one) && !one ? 1 : 0, 1);
+        }
+
+        // ---- NARROW ----------------------------------------------------------------------------------------------------
+        for (const int w : { 20, 12 })
+        {
+            run(source, "row {\n    knob cut\n    shader \"none.sc\" width=" + std::to_string(w) + " height=100\n}\n");
+            const auto& item = static_cast<const pg::ui::GuiShaderItem&>(hp.guiItem(4, 0));
+            int glyphs = 0;
+            for (const funkgui::Prim& q : hh.draw().prims)
+                if (static_cast<int>(q.d2[2] + 0.5f) == static_cast<int>(funkgui::PrimKind::text)
+                    && item.cell().contains({ 0.5f * (q.x0 + q.x1), 0.5f * (q.y0 + q.y1) }))
+                    ++glyphs;
+            std::printf("a shader not built, %d px wide: %d glyphs over it\n", w, glyphs);
+            P.eq("narrow.shown_" + std::to_string(w), item.shown() && item.program() == 0 && std::fabs(item.cell().w - static_cast<float>(w)) < 0.5f ? 1 : 0, 1);
+            P.eq("narrow.text_" + std::to_string(w), (w == 12 ? glyphs == 0 : glyphs >= 4) ? 1 : 0, 1);
+        }
         proc.removeListener(&gestures);
     }
 

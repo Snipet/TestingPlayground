@@ -201,9 +201,9 @@ namespace playground::ui
         for (const int i : keyboards_)
             static_cast<GuiKeyboardItem&>(*items_[static_cast<std::size_t>(i)]).release();
         for (const int i : pointers_)
-            static_cast<GuiPointerItem&>(*items_[static_cast<std::size_t>(i)]).sink().release();
+            static_cast<GuiPointerItem&>(*items_[static_cast<std::size_t>(i)]).sink().leave();
         for (const int i : shaders_)
-            static_cast<GuiShaderItem&>(*items_[static_cast<std::size_t>(i)]).sink().release();
+            static_cast<GuiShaderItem&>(*items_[static_cast<std::size_t>(i)]).sink().leave();
     }
 
     void GuiView::place(const PanelSpec& spec)
