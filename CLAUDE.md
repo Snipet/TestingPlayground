@@ -1832,8 +1832,11 @@ place (its `products/<key>.cmake`, and its names in the docs).
   text), before kMaxFiles. An effect's own input (`readWav`: formats 1 and 3, plain or WAVE_FORMAT_EXTENSIBLE) longer
   than a render plays of it (`longestAt` and the tail) is refused, never cut; a request may come through a pipe; a
   signal removes the `.part` it was writing; what is no file (`/dev/null`, a pipe) is written to as it is, never renamed
-  over, and a link's file is replaced, never the link. It has no samples (the plugin's session and projects keep them;
-  no folder does: FolderSync mirrors text files alone), so a program whose compile read a `#pragma sample` line
+  over; so is a descriptor by its name (`/dev/stdout`, `/dev/fd/N`: `placeOf` follows a link a step at a time and stops
+  there, and the write goes through a `dup` of it, one offset with stdout), whatever file it is redirected to; and a
+  link's file is replaced, there or not yet, never the link. It has no samples (the plugin's session
+  and projects keep them; no folder does: FolderSync mirrors text files alone), so a program whose compile read a
+  `#pragma sample` line
   (`Recipe::samples` not empty) is refused, exit 1, naming them, after `--list-fields` and before anything renders:
   never rendered silent where it reads one. A renderer that loads samples needs a folder that holds them first.
 - **set_checks** (`dsp/Goals.h`): checks are goals (a metric with min, max or a target and a tolerance) with a label

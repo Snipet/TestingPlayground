@@ -25,8 +25,9 @@
 // out from there, as the plugin plays it; an init's stop renders nothing). The report goes to stdout (or --report's
 // file), every other line to stderr: among them a note for what the request names and the program lacks (a dial, a
 // field; the report says the dials too, the metrics list both), which a script that keeps no report would miss. A file
-// is written whole or not at all, Ctrl-C included (through a link, the file it names: the link stays one); what is no file
-// (/dev/null, a pipe) is written to as it is.
+// is written whole or not at all, Ctrl-C included (through a link, the file it names, there or not: the link stays one);
+// what is no file (/dev/null, a pipe) is written to as it is, and so is a descriptor by its name (/dev/stdout,
+// /dev/fd/3), from where it stands in the file it is redirected to.
 //
 // juce_core (juce::var, JSON) and the DSP library: no processor, no editor, no FunkGui (cmake/LintLayers.cmake).
 #include "plugin/ChatScenario.h"
@@ -390,50 +391,97 @@ namespace
                 std::signal(sig, SIG_IGN);
     }
 
-    // Where a write to `target` goes: the file a link names, so that the link stays one; and whether that is no file to
-    // replace but something that takes what is written to it (/dev/null, a pipe, a terminal; /dev/stdout is a link to
-    // one, or to a file).
+    // Where a write to `target` goes: the file a link names, there or not yet, so that the link stays one; or something
+    // that takes what is written to it as it comes, never replaced: no file (/dev/null, a pipe, a terminal), or a
+    // descriptor by its name (/dev/stdout, /dev/fd/3), whatever it is open on: a file it is redirected to is written on
+    // from where the descriptor is, as stdout itself would (>>, a shell's loop, the report beside the metrics).
     struct Place
     {
         fs::path path;
         bool direct = false;
+        int descriptor = -1;                             // this process's own, by its number
+        bool append = false;                             // another process's (/proc/1/fd/1), which only its path reaches
     };
+#if !defined(_WIN32)
+    // `p` is a descriptor's name: an entry of /dev/fd, or on Linux of a process's /proc/<pid>/fd (where /dev/fd leads).
+    bool descriptorOf(const fs::path& p, Place& at)
+    {
+        const std::string number = p.filename().string();
+        if (number.empty() || number.size() > 9 || number.find_first_not_of("0123456789") != std::string::npos)
+            return false;
+        std::error_code ec, none;
+        const fs::path in = fs::canonical(p.has_parent_path() ? p.parent_path() : fs::path("."), ec);
+        if (ec)
+            return false;
+        const bool own = in == "/dev/fd" || in == fs::canonical("/proc/self/fd", none);
+        if (!own && !(in.filename() == "fd" && in.string().rfind("/proc/", 0) == 0))
+            return false;
+        at = { p, true, own ? std::stoi(number) : -1, !own };
+        return true;
+    }
+#endif
     Place placeOf(const fs::path& target)
     {
         std::error_code ec;
-        Place p{ target, false };
-        if (fs::is_symlink(fs::symlink_status(target, ec)))
+        Place at{ target };
+        for (int links = 0;; ++links)
         {
-            fs::path named = fs::canonical(target, ec);
-            if (ec)
-                return { target, true };                 // no path names what it leads to (/dev/stdout, a pipe)
-            p.path = std::move(named);
+#if !defined(_WIN32)
+            if (descriptorOf(at.path, at))
+                return at;
+#endif
+            if (!fs::is_symlink(fs::symlink_status(at.path, ec)))
+                break;
+            const fs::path named = fs::read_symlink(at.path, ec);
+            if (ec || links == 40)                       // links in a circle: opened as named, which says it cannot be
+                return { target, true };
+            at.path = at.path.parent_path() / named;     // `named` itself when it is a whole path
         }
-        const fs::file_status st = fs::status(p.path, ec);
-        p.direct = fs::is_character_file(st) || fs::is_block_file(st) || fs::is_fifo(st) || fs::is_socket(st);
-        return p;
+        const fs::file_status st = fs::status(at.path, ec);
+        at.direct = fs::is_character_file(st) || fs::is_block_file(st) || fs::is_fifo(st) || fs::is_socket(st);
+        return at;
     }
 
     // A file written whole through a temporary beside it, then renamed over it (a failed or interrupted write leaves
-    // none); what is no file, written to as it is.
+    // none); what is never replaced (placeOf) is written to directly.
     bool writeFile(const fs::path& target, const std::function<bool(const ms::Sink&)>& body, std::string& why)
     {
-        const auto writeTo = [&](const fs::path& p) {    // "" or what went wrong
-            std::ofstream out(p, std::ios::binary | std::ios::trunc);
+        const std::string cannot = "cannot write " + target.string(), cut = "writing " + target.string() + " failed (is the disk full?)";
+        const auto writeTo = [&](const fs::path& p, std::ios::openmode how) {    // "" or what went wrong
+            std::ofstream out(p, std::ios::binary | how);
             if (!out)
-                return "cannot write " + target.string();
+                return cannot;
             const ms::Sink sink = [&out](const void* data, std::size_t bytes) {
                 out.write(static_cast<const char*>(data), static_cast<std::streamsize>(bytes));
                 return static_cast<bool>(out);
             };
             const bool written = body(sink);
             out.close();
-            return written && out ? std::string() : "writing " + target.string() + " failed (is the disk full?)";
+            return written && out ? std::string() : cut;
         };
         const Place place = placeOf(target);
+#if !defined(_WIN32)
+        if (place.descriptor >= 0)
+        {
+            std::fflush(stdout);                         // what it holds yet comes first
+            const int fd = ::dup(place.descriptor);      // one offset for both: neither writes over the other
+            std::FILE* out = fd >= 0 ? ::fdopen(fd, "wb") : nullptr;
+            if (out == nullptr)
+            {
+                if (fd >= 0)
+                    ::close(fd);
+                why = cannot;
+                return false;
+            }
+            const bool written = body([out](const void* data, std::size_t bytes) { return std::fwrite(data, 1, bytes, out) == bytes; });
+            const bool closed = std::fclose(out) == 0;
+            why = written && closed ? std::string() : cut;
+            return why.empty();
+        }
+#endif
         if (place.direct)
         {
-            why = writeTo(place.path);
+            why = writeTo(place.path, place.append ? std::ios::app : std::ios::trunc);
             return why.empty();
         }
         fs::path temp = place.path;
@@ -446,7 +494,7 @@ namespace
             why = words;
             return false;
         };
-        if (const std::string words = writeTo(temp); !words.empty())
+        if (const std::string words = writeTo(temp, std::ios::trunc); !words.empty())
             return failed(words);
         std::error_code ec;
         fs::rename(temp, place.path, ec);
