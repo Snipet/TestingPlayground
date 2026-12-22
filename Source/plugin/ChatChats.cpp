@@ -528,30 +528,42 @@ namespace playground
         return true;
     }
 
-    void ChatAgent::renameChat(const std::string& title)
+    bool ChatAgent::renameChat(const std::string& title, const std::string& id)
     {
         {
             const std::lock_guard<std::mutex> lock(mutex_);
+            if (!id.empty() && id != chatId_)
+                return false;
             chatTitle_ = chatstore::tidyTitle(title);
             chatNamed_ = !chatTitle_.empty();
             touch();
         }
         keep();                                        // its name in the list at once (an empty chat's when it has more)
+        return true;
     }
 
-    void ChatAgent::deleteChat()
+    bool ChatAgent::deleteChat(const std::string& id)
     {
+        const auto another = [&] {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            return !id.empty() && id != chatId_;
+        };
+        if (another())
+            return false;                              // before its turn is stopped
         stop();
         joinWorker();
         const std::lock_guard<std::mutex> store(storeMutex_);
-        std::string owner, label, id;
+        if (another())
+            return false;                              // the call that ended changed the chat's owner
+        std::string owner, label, shown;
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             owner = chatOwner_;
             label = ownerLabel_;
-            id = chatId_;
+            shown = chatId_;
         }
-        chatstore::removeChat(owner, id);
+        chatstore::removeChat(owner, shown);
         showNewest(owner, label);
+        return true;
     }
 }

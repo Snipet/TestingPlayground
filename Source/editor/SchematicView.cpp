@@ -2196,7 +2196,10 @@ namespace playground::ui
             drag_ = Drag::none;
             const funkgui::Rect r = probeLane(lane);
             if (!e.popup && p.x >= r.right() - 6.0f - kUnpinW)
-                unpinProbe(pinnedProbes()[static_cast<std::size_t>(lane)]);
+            {
+                if (e.clicks < 2)                        // a double-click's second press: the lane above came down to it
+                    unpinProbe(pinnedProbes()[static_cast<std::size_t>(lane)]);
+            }
             else if (!e.popup)
                 if (const int n = d_.net(pinnedProbes()[static_cast<std::size_t>(lane)]); n >= 0)
                     setSelection({}, runsOf(n));        // a lane's click selects its net (the card shows it)

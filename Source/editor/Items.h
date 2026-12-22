@@ -58,6 +58,8 @@ namespace playground::ui
         virtual bool takesButtons(funkgui::Point) const { return false; }
         virtual bool key(const funkgui::KeyEvent&, funkgui::GestureController&) { return false; }
         virtual void accessibility(std::vector<funkgui::A11yItem>&) const = 0;
+        // A screen reader's action on the item `id`: true when it is this item's. A focus (A11yAction::focus) is the
+        // reader moving onto it: it may give it the keys or bring it into view, and never presses it.
         virtual bool a11yAction(uint32_t id, funkgui::A11yAction, double value, funkgui::GestureController&) = 0;
         virtual void specLine(char* out, std::size_t n) const = 0;
         virtual bool settled() const { return true; }

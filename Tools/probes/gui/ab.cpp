@@ -22,13 +22,15 @@
 //   SCROLL   Tab shows the next file; the wheel and End scroll a long diff, Home back; as the code scrolls
 //            (editor/Scroll.h): a notch three lines, reversed set (a built WheelEvent: HeadlessHost cannot set it) the
 //            same way, its thumb dragged in proportion; the versions' list, which fits, takes no wheel
-//   A11Y     the card's items: the versions' rows and chips, the files' tabs, Play A and Play B, Keep B; its ids in a
+//   A11Y     (a screen reader moving over the card, at OPEN, presses nothing)
+//            the card's items: the versions' rows and chips, the files' tabs, Play A and Play B, Keep B; its ids in a
 //            range of their own, apart from the other cards' (PROJECTS', EXPORT's, Settings')
 //   KEEP     Keep B: the card closes, the status says so, the editor shows B's files and one Cmd-Z gives the files before
 //            it back (one undo step across the tabs), the project open is that version
 //   ESCAPE   opened again, Escape closes it and what played before plays again
 //   ENDED    opened again, another program run: the card closes on its own, the status says why
 #include "Probe.h"
+#include "Reader.h"
 
 #include "editor/AbCard.h"
 #include "editor/ExportCard.h"
@@ -205,6 +207,12 @@ PROBE(gui, ab)
         for (const funkgui::A11yItem& it : host.accessibility())
             group = group || (it.role == funkgui::a11yrole::group && it.title == "A/B");
         P.eq("open.a11y_group", group ? 1 : 0, 1);
+        // A screen reader moving over the card (Keep A, Close, a version's chips) presses nothing.
+        const std::string text = panel.editor().text();
+        probe::focusEvery(host, panel);
+        const pg::AbState now = card.state();
+        P.eq("open.a11y_focus_presses_nothing", card.isOpen() && now.on && now.playing == st.playing && now.sides[0].version == st.sides[0].version
+                                                    && now.sides[1].version == st.sides[1].version && panel.editor().text() == text ? 1 : 0, 1);
     }
     P.eq("open.first_changed_shown", card.file() == tabOf(card, "program.fm") ? 1 : 0, 1);
 

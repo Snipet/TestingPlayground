@@ -395,9 +395,10 @@ place (its `products/<key>.cmake`, and its names in the docs).
   `skipped`, `checkedMs`, `latest` and `prices`; every write reads it again under the folder's `.lock` and sets only
   the fields this process changed, keeping the rest (What's new's `seen`). The editor (`editor/UpdateCards.h`): the
   offer, made once both answers are read and neither is given (`UpdateState::offer`), in an editor's Panel alone, not
-  modal (a press in its box is its own, the rest and every key the panel's), not drawn under a modal card; the top
-  bar's pill while `newer` (not skipped, the check on), which alone opens the update card; the status line's notice
-  once a process (`announceUpdate`). Nothing opens by itself. `plugin.updates` and `gui.updates` check it all.
+  modal (the pointer in its box, a press, a double-click or the wheel, is its own, the rest and every key the panel's),
+  not drawn under a modal card; the top bar's pill while `newer` (not skipped, the check on), which alone opens the
+  update card; the status line's notice once a process (`announceUpdate`). Nothing opens by itself. `plugin.updates`
+  and `gui.updates` check it all.
 - **What's new** (`plugin/Changelog.h`, `editor/UpdateCards.h`'s `WhatsNewCard`, `editor/Markdown.h`; docs/plan/
   08-updates-and-whats-new.md, section 2.5): CHANGELOG.md compiled in at configure (never `docs/changelog/`: a release
   folds the entries first), read by release (`## Version X.Y.Z (YYYY-MM-DD)` over its days; `## Unreleased` on top).
@@ -864,7 +865,8 @@ place (its `products/<key>.cmake`, and its names in the docs).
 
 ## The settings card and its Debug page
 
-- **One card, every host** (`editor/SettingsCard.h`, `SettingsPages.h`): the gear opens it everywhere; the Audio and
+- **One card, every host** (`editor/SettingsCard.h`, `SettingsPages.h`): the gear opens it everywhere (the code window's in
+  the editor's window, whose chat it reads: `Panel::openSettings`); the Audio and
   MIDI page is listed only while there are devices (the Standalone). A page is a file and a row in `settings::pages()`
   (`UsagePage.cpp` the Usage page, `SettingsNetwork.cpp` the Network page, both before Debug; the Git rows on Projects,
   `SettingsGit.cpp`; the code text size on Editor, its stepper `Builder::stepper`), never a change inside the card. Each
@@ -1491,7 +1493,8 @@ place (its `products/<key>.cmake`, and its names in the docs).
     8. logs: nothing of the chat is logged (the MCP server's stderr says protocol events only).
   - **The list** (`ChatPort::chatList`, the chat card's pill, `Panel::openChats`): the owner's chats, the newest first,
     the one shown dotted, each one's time in the shortcut column; New chat, Rename (the key dialog's box,
-    `renaming_`) and Delete (asked first). `plugin.chats`, `gui.chat` CHATS and `gui.menus` CHATS check it all.
+    `renaming_`) and Delete (asked first), each for the chat it was asked about alone (its id: with another shown by
+    the answer, nothing is touched and the status says so). `plugin.chats`, `gui.chat` CHATS and `gui.menus` CHATS check it all.
 <!-- origin -->
 - **No accounts.** Until 2026-10-28 the chat could also sign in to a TestingPlayground server and go through it
   instead of a key. That is gone (the repository is open source): the agent deletes what it kept when it starts
@@ -2529,6 +2532,9 @@ place (its `products/<key>.cmake`, and its names in the docs).
   rate between steps. Only a shown item keeps the full rate (`wantsFullRate`), and a display settles when what it draws
   stands still (`DisplayItem`: a scope within half a px); gui.styles RATE and gui.panel SETTLE check, at the frame
   pump's cadence (`Tools/probes/common/Cadence.h`).
+  A screen reader's focus on an item (`A11yAction::focus`, which JUCE runs as the reader arrives) presses nothing: its
+  `a11yAction` may take the keys there or bring it into view, a card's too (gui.explorer A11Y;
+  `Tools/probes/common/Reader.h`).
 - **A card** (a modal over the panel, as PROJECTS, EXPORT, COMPARE, the presets' list, Settings): while it is open the
   Panel routes every event to it (`dialogOpen`), and its press through `Panel::pressCard` (the card's press, then its
   after-hook): when the card that took the press is no longer open, the press closed it, goes no further, and

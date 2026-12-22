@@ -1297,7 +1297,8 @@ To add one, add a file there whose first line is `// <Title>: what it is`.
 - **The status**, left of the card's actions (its light green while the program plays as written), says whether the
   program plays, whether the text has changed since it was run, and how many errors the last run had; a program that
   does not compile leaves the last one that did playing. The top bar has the audio thread's load (the busiest recent
-  block's share of its time), red while the output guard acts.
+  block's share of its time); while the output guard acts, its words stand there in red (NAN, CLIPPED), and the status
+  bar says them whole with the load under the pointer.
 - **The text** of the file shown is a code editor (FunkGui's TextEditor, made one by `Source/editor/CodeAssist`):
   FMinus highlighted (keywords, types and the program's module names, functions, members, numbers, constants (the
   enumerations' and the top level's tables and scalars, in any of the program's files; a local, an argument or a field
@@ -1569,8 +1570,8 @@ To add one, add a file there whose first line is `// <Title>: what it is`.
   it. It is the same editor, not a copy: its tabs, the tab shown, the caret, what Cmd-Z undoes, the find bar, the IR
   tab and a netlist's drawing go with it and come back with it. Out there it has the top bar and the program's card
   (Examples, Library, Random, Run) but no chat and no panel under the code; its **Panel** half brings the editor's
-  window to the front, and the editor's window's **Code** half brings it. **Run**, Cmd-Return and Cmd-S in the
-  editor's window run and save its files. The window button in either window, or the code window's close button, brings the editor
+  window to the front, its gear opens Settings there, and the editor's window's **Code** half brings it. **Run**,
+  Cmd-Return and Cmd-S in the editor's window run and save its files. The window button in either window, or the code window's close button, brings the editor
   back; the view you had chosen comes back with it. The session keeps whether it is out, its size and its place: it
   opens where you left it (beside the editor's window the first time, or when that display is gone), and an editor
   closed while it is out (a host's plug-in window) opens it again. In a host it floats over the host's windows, as

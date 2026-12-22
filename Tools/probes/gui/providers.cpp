@@ -21,7 +21,8 @@
 //              shown (a combo box to a screen reader)
 //   KEYS       Tab goes from the key to Provider, Cancel and Save (no Remove key while none is stored) and back,
 //              Shift-Tab the other way; Space or Return on Provider opens its menu, Space on Cancel cancels, a
-//              character on a button types nothing; the wheel is the dialog's
+//              character on a button types nothing; the wheel is the dialog's; a screen reader moving over its items
+//              presses none (Remove key, at REMOVE, keeps the key), and its press on the field takes the keys there
 //   MENU       the pill's menu lists every provider, the one shown dotted; choosing OpenRouter shows its address,
 //              its key and its model fields, the keys going to the key
 //   SAVE       nothing typed and no key stored: refused, saying why (said to a screen reader too); a key pasted
@@ -52,6 +53,7 @@
 //   BACK       Anthropic again: Save with nothing typed and no Anthropic key refused; a key pasted saves it, and
 //              the thinking pill is back
 #include "Probe.h"
+#include "Reader.h"
 
 #include "../plugin/FakeClaude.h"
 
@@ -269,6 +271,20 @@ PROBE(gui, providers)
         clickAt(host, panel.centreOfKey());
         host.settle();
         P.eq("keys.reopened_on_the_key", panel.keyDialogOpen() && panel.keyDialogControl() == 0 ? 1 : 0, 1);
+        // A screen reader: moving over the dialog's items presses none of its buttons, and takes the keys to each; a
+        // press on the field takes them off a button, so what is typed goes there.
+        probe::focusEvery(host, panel);
+        P.eq("keys.a11y_focus_presses_nothing", panel.keyDialogOpen() && host.pendingMenu() == nullptr && panel.keyDialogWhy().empty()
+                                                    && panel.keyDialogPreset() == presetIndex("anthropic") ? 1 : 0, 1);
+        if (const auto cancel = a11yTitled(host, "Cancel"))
+            panel.a11yAction(cancel->id, funkgui::A11yAction::focus);
+        P.eq("keys.a11y_focus_takes_the_button", panel.keyDialogOpen() ? panel.keyDialogControl() : -1, 3);
+        if (const auto field = a11yTitled(host, "Key"))
+            panel.a11yAction(field->id, funkgui::A11yAction::press);
+        type(host, "abc");
+        P.eq("keys.a11y_press_on_the_field", panel.keyDialogControl() == 0 && panel.keyDialogShown().size() == 3 ? 1 : 0, 1);
+        host.keys("cmd+a,backspace");
+        host.settle();
     }
 
     // ---- MENU --------------------------------------------------------------------------------------------------------------
@@ -633,6 +649,9 @@ PROBE(gui, providers)
         host.settle();
         const auto remove = panel.centreOfKeyRemove();
         P.eq("remove.shown", remove && panel.keyDialogPreset() == presetIndex("gemini") ? 1 : 0, 1);
+        probe::focusEvery(host, panel);                  // a screen reader over Remove key, Save and Cancel
+        P.eq("remove.focus_keeps_it", pg::chatstore::hasProviderKey("gemini", "https://generativelanguage.googleapis.com")
+                                          && panel.keyDialogOpen() ? 1 : 0, 1);
         if (remove)
             clickAt(host, *remove);
         host.tick(2);

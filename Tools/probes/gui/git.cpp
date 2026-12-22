@@ -24,7 +24,7 @@
 //   gui.git.small.png         the least window, linked (graphite only), and gui.git.small.add.png
 // and checks:
 //   OPEN     PROJECTS' Git... opens it for the chosen project (none chosen: Add from Git), the pill's menu's Git... too;
-//            Escape and a click outside close it
+//            Escape and a click outside close it, and so does Close, each giving the editor its caret back
 //   CONNECT  Connect waits for an address; Return presses it; the card says what runs, then the outcome; linked after
 //   CANCEL   Cancel kills git: nothing linked, the folder it made gone
 //   FAIL     a push refused: behind, "pull first", the line in the danger colour's place (failed)
@@ -33,8 +33,11 @@
 //            the Git card back, diverged
 //   ASK      Disconnect asks first (its line names the folder that stays), Escape withdraws it, the second click
 //            disconnects: the project and its folder left
-//   MARK     the explorer's row and the pill carry the mark; their accessibility says "linked to"
-//   KEYS     Tab moves between the fields; the card's accessibility: the fields, the buttons, its ids its own
+//   MARK     the explorer's row and the pill carry the mark; their accessibility says "linked to"; with the explorer
+//            away (the PANEL view) the pill's is still the project open's: none for one not linked, back for one that is,
+//            and there in an editor opened so
+//   KEYS     Tab moves between the fields; the card's accessibility: the fields, the buttons, its ids its own, and a
+//            screen reader moving over them pressing none
 //   NOGIT    a chosen git that is no git: the card says so, nothing else changes
 //   WHATSNEW What's new never opens over the card, nor the card over What's new; while it is up a click is its own
 //   SETTINGS the page's Git line in each state of the record, its words exact: never, chosen not looked at, chosen
@@ -49,6 +52,7 @@
 //            Git held so shows, with its Cancel, whichever project the card opens on, and Back goes to that project
 //   COMMITS  eight commits, eight rows (and in the least window as many as its box holds), each inside the box
 #include "Probe.h"
+#include "Reader.h"
 
 #include "editor/DiffCard.h"
 #include "editor/GitCard.h"
@@ -67,6 +71,7 @@
 #include <funkgui/panel/HeadlessGuiScope.h>
 #include <funkgui/panel/HeadlessHost.h>
 #include <funkgui/prefs/UiPreferences.h>
+#include <funkgui/widgets/TextEditor.h>
 
 #include <juce_core/juce_core.h>
 
@@ -538,6 +543,11 @@ PROBE(gui, git)
                 commits = commits || it.title == "Recent commits";
             }
             P.eq(row + "a11y.items", own && push && commits ? 1 : 0, 1);
+            const std::string line = card.line();
+            const uint64_t ended = port.gitState().ended;
+            probe::focusEvery(host, panel);
+            P.eq(row + "a11y.focus_presses_nothing", card.isOpen() && card.link().linked && card.line() == line && !port.gitState().busy
+                                                         && port.gitState().ended == ended ? 1 : 0, 1);
         }
 
         // ---- CLOSE, the mark ----------------------------------------------------------------------------------------------
@@ -560,6 +570,30 @@ PROBE(gui, git)
             std::printf("mark: %d items say linked\n", linked);
             P.ge(row + "mark.said", static_cast<double>(linked), 2.0);   // the explorer's row and the pill
         }
+        {
+            const std::string remote = panel.projectBranch().remote;
+            panel.setPanelView(true);
+            host.settle();
+            d = port.draft();
+            d.files.front().text += "// a project of its own\n";
+            port.setDraft(d);
+            port.saveVersion("Plain Pad", saved, why);
+            pump(processor, host, [&] { return !panel.projectBranch().on; });
+            P.eq(row + "mark.none_unlinked", port.project().name == "Plain Pad" && !panel.projectBranch().on ? 1 : 0, 1);
+            port.openProject("Glass Bloom", 0, why);
+            pump(processor, host, [&] { return panel.projectBranch().on; });
+            P.eq(row + "mark.back_linked", port.project().name == "Glass Bloom" && panel.projectBranch().on && !remote.empty()
+                                               && panel.projectBranch().remote == remote ? 1 : 0, 1);
+            {
+                pg::ui::Panel other(processor.ports(), port);
+                funkgui::HeadlessHost otherHost(other, theme, 2.0f);
+                pump(processor, otherHost, [&] { return other.projectBranch().on; });
+                P.eq(row + "mark.opened_away", !other.explorerShown() && other.projectBranch().on ? 1 : 0, 1);
+            }
+            panel.setPanelView(false);
+            port.deleteProject("Plain Pad", why);
+            host.settle();
+        }
         panel.openProjects();
         host.settle();
         pump(processor, host, [&] { return browser.rowOf("Glass Bloom") >= 0; });
@@ -576,6 +610,27 @@ PROBE(gui, git)
         P.eq(row + "open.from_pill", chosen && card.isOpen() && card.project() == "Glass Bloom" ? 1 : 0, 1);
         clickAt(host, { 4.0f, H - 4.0f });
         P.eq(row + "open.outside_closes", card.isOpen() ? 0 : 1, 1);
+        {
+            const funkgui::Rect text = panel.editor().textArea();
+            int back = 0;
+            for (const int way : { 0, 1, 2 })
+            {
+                clickAt(host, { text.x + 30.0f, text.y + 4.0f });
+                const bool had = panel.editor().focused();
+                panel.openGit("Glass Bloom");
+                host.settle();
+                const bool away = had && card.isOpen() && !panel.editor().focused();
+                if (way == 0)
+                    host.keys("escape");
+                else if (way == 1)
+                    press(GC::Button::close);
+                else
+                    clickAt(host, { 4.0f, H - 4.0f });
+                host.tick(2);
+                back += away && !card.isOpen() && panel.editor().focused() ? 1 : 0;
+            }
+            P.eq(row + "open.closed_caret_back", back, 3);
+        }
 
         // ---- WHATSNEW: What's new never opens over the card, nor the card over What's new (openGit refuses while any card
         // is up: a menu's late answer); while What's new is up a click is its own (it closes it and goes no further) -----

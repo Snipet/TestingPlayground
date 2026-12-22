@@ -29,7 +29,7 @@
 //            field (CATEGORY), an empty Return refused, a typed one set; New category... of another row while one is
 //            named keeps the search as it was (Escape: every row); a factory project's Category greyed
 //   A11Y     the list a group with its search field, a list, its captions and its rows (each "n of 4", the current
-//            "applied"); a row pressed applies it; the header's items: Previous preset, Preset (its value the name, its
+//            "applied"); a row pressed applies it, a screen reader moving over them none; the header's items: Previous preset, Preset (its value the name, its
 //            place, "edited"), Next preset
 //   LEAST    in the least window the pill, the arrows and the name sit side by side between the product's name and
 //            the Code / Panel switch, none over another
@@ -40,6 +40,7 @@
 //            click asks again, nothing deleted); an editor opened afterwards says none of it again
 #include "FactorySet.h"
 #include "Probe.h"
+#include "Reader.h"
 
 #include "editor/Panel.h"
 #include "editor/PresetPicker.h"
@@ -391,6 +392,9 @@ PROBE(gui, presets)
         P.eq("a11y.rows", rows, 4);
         P.eq("a11y.captions", captions, 3);
         P.eq("a11y.applied", applied && field ? 1 : 0, 1);
+        const std::string applying = nameNow(port);
+        probe::focusEvery(host, panel);                  // a screen reader moving over the rows applies none
+        P.eq("a11y.focus_applies_none", list.isOpen() && nameNow(port) == applying ? 1 : 0, 1);
         panel.a11yAction(base + 0x100 + static_cast<uint32_t>(list.rowOf("Airy")), funkgui::A11yAction::press, 0.0);
         host.settle();
         P.eq("a11y.press_applies", !list.isOpen() && nameNow(port) == "Airy" ? 1 : 0, 1);

@@ -27,8 +27,12 @@
 //            number's name; the subtitle); Escape leaves it; an empty name gives its number's back
 //   LIVE     a call (listen, 4 s) on the socket: the last call's row lit ("Listen live", now) and the subtitle "Claude
 //            Desktop: Listen live" while it runs; then "just now", not lit; its click opens a folded chat
-//   A11Y     the section's rows are buttons, Use with Claude Desktop checked; the badge a button
+//   WINDOW   the code in a window of its own: that window's explorer has the same rows, and the last call's opens the
+//            chat in the editor's window and brings it to the front
+//   A11Y     the section's rows are buttons, Use with Claude Desktop checked; the badge a button; a screen reader moving
+//            over the name card (at RENAME) presses nothing
 #include "Probe.h"
+#include "Reader.h"
 
 #include "editor/Explorer.h"
 #include "editor/Panel.h"
@@ -293,6 +297,8 @@ PROBE(gui, desktop)
         clickAt(host, ex.centreOfRow(S::desktop, 0));
         pg::ui::NameCard& card = panel.nameCard();
         P.eq("rename.opens", card.isOpen() && card.text().empty() ? 1 : 0, 1);
+        probe::focusEvery(host, panel);                  // a screen reader moving over it: Save and Cancel not pressed
+        P.eq("rename.focus_presses_nothing", card.isOpen() && card.text().empty() && card.why().empty() ? 1 : 0, 1);
         typeText(host, second);
         host.keys("return");
         host.tick(2);
@@ -350,6 +356,34 @@ PROBE(gui, desktop)
         host.settle();
         clickAt(host, ex.centreOfRow(S::desktop, find(ex, S::desktop, "Listen live")));
         P.eq("live.opens_chat", panel.chatOpen() ? 1 : 0, 1);
+    }
+
+    // ---- WINDOW --------------------------------------------------------------------------------------------------------
+    // The code in a window of its own, whose explorer is then the only one: the same rows there; the last call's opens
+    // the chat in the editor's window, and brings that window to the front.
+    {
+        const int rows = ex.rows(S::desktop);
+        pg::ui::Panel code(a.ports(), port, pg::ui::Panel::Role::code);
+        int raised = 0;
+        pg::ui::Panel::WindowHooks hooks;
+        hooks.out = [](bool) {};
+        hooks.raise = [&raised] { ++raised; };
+        code.setWindowHooks(std::move(hooks));
+        panel.lendEditor(code);
+        {
+            funkgui::HeadlessHost codeHost(code, 0, 2.0f);
+            codeHost.tick(4);
+            codeHost.settle();
+            const pg::ui::ExplorerItem& there = code.explorer();
+            P.eq("window.rows", rows >= 3 && there.rows(S::desktop) == rows ? 1 : 0, 1);
+            panel.setChatOpen(false);
+            clickAt(codeHost, there.centreOfRow(S::desktop, find(there, S::desktop, "Listen live")));
+            P.eq("window.opens_chat", panel.chatOpen() && port.chatOpen() && raised == 1 ? 1 : 0, 1);
+            panel.setChatOpen(true);
+            panel.takeEditorBack();
+        }
+        host.tick(2);
+        host.settle();
     }
 
     // ---- A11Y ----------------------------------------------------------------------------------------------------------

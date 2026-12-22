@@ -50,9 +50,12 @@
 //             a press on one of several chosen; the anchor of a Shift-click stays the project clicked last when the order
 //             turns around or a star moves its row; a version's menu compares the version it named and a category's
 //             Rename... gives its title, the lists read again while it was open
+//   UNSAVED   with no project open and a program never saved in the editor, opening a project, or another project's
+//             preset, asks first, the program left as it was; asked again, it opens
 //   A11Y      a group item a group shown (in the projects' list), its header a toggle (checked while open) and its
 //             rows in it, each row's star a toggle in its row; the search a text field, the tag and the order combo
-//             boxes; a header pressed folds its group and a star pressed stars
+//             boxes; a header pressed folds its group and a star pressed stars; a screen reader moving over the card (a
+//             focus on each item) presses nothing, and EXPORT nothing
 //   EXPLORER  the explorer's PROJECTS: a caption a group (FAVOURITES first, the factory's starred one among them,
 //             UNCATEGORISED last), the newest first in each; a click on a caption folds the group there and in
 //             PROJECTS (one view), another opens it
@@ -75,11 +78,14 @@
 //             project's; closed, nothing drawn and the picture held kPictureHoldSeconds of the Panel's clock, then let
 //             go; one image to a screen reader; the least window has no pane, its buttons as they were, and a press
 //             outside still closes the card
+//   ASK       with no project open and files no version holds, Open and another project's preset's Apply ask first, and
+//             open on the second press
 //   READS     PROJECTS and EXPORT read the store's cache: a project another process wrote (a version more, then its
 //             author) is read by the store's Reader alone, none on the message thread, and shows once read (its new
 //             version first in PROJECTS; EXPORT's fields filled, then nothing written as it closes)
 #include "FactorySet.h"
 #include "Probe.h"
+#include "Reader.h"
 
 #include "editor/DiffCard.h"
 #include "editor/Explorer.h"
@@ -98,6 +104,7 @@
 #include <funkgui/panel/HeadlessGuiScope.h>
 #include <funkgui/panel/HeadlessHost.h>
 #include <funkgui/prefs/UiPreferences.h>
+#include <funkgui/widgets/TextEditor.h>
 
 #include <juce_core/juce_core.h>
 
@@ -762,6 +769,7 @@ PROBE(gui, projects)
     // ---- A11Y ------------------------------------------------------------------------------------------------------
     {
         drive.show(0);
+        const std::string openBefore = port.project().name;
         const std::vector<funkgui::A11yItem> items = host.accessibility();
         const uint32_t base = pg::ui::ProjectBrowser::kA11yBase, list = base + 1;
         int groups = 0, headers = 0, rowsIn = 0, stars = 0;
@@ -803,6 +811,18 @@ PROBE(gui, projects)
         host.settle();
         P.eq("a11y.star_press", starredNow(port, "Bright Lead") ? 1 : 0, 1);
         drive.star(b.rowOf("Bright Lead"));              // unstarred again
+        // A screen reader moving over the card presses nothing (the stars, the captions, the rows, the buttons, the tag
+        // and the order), and moves the keys to the search field alone.
+        const auto view = [&] {
+            const pg::ProjectsView v = port.projectsView();
+            return std::to_string(v.favourites.size()) + ' ' + std::to_string(v.folded.size()) + ' ' + b.chosenProject() + ' '
+                 + b.removeLabel() + ' ' + std::to_string(host.log.menuRequests) + ' ' + std::to_string(host.log.fileRequests);
+        };
+        const std::string seen = view();
+        probe::focusEvery(host, panel);
+        P.eq("a11y.focus_presses_nothing", b.isOpen() && view() == seen && port.project().name == openBefore ? 1 : 0, 1);
+        P.eq("a11y.focus_takes_the_search", b.searching() ? 1 : 0, 1);
+        host.keys("escape");                             // the keys back from the search
     }
 
     // ---- EXPLORER --------------------------------------------------------------------------------------------------
@@ -958,6 +978,13 @@ PROBE(gui, projects)
         host.settle();
         P.eq("export.own_category_pill", card.isOpen() && !card.choices().empty() && card.choices().back() == "Ambient Drones"
                                              && card.info().category == "Ambient Drones" ? 1 : 0, 1);
+        {
+            const std::size_t genres = card.info().genres.size();
+            const bool every = card.allVersions();
+            probe::focusEvery(host, panel);              // a screen reader moving over it presses nothing
+            P.eq("export.focus_presses_nothing", card.isOpen() && card.info().category == "Ambient Drones"
+                                                     && card.info().genres.size() == genres && card.allVersions() == every ? 1 : 0, 1);
+        }
         card.close();
         host.settle();
         P.eq("export.kept_as_is", port.projectInfo("Deep Sub").category == "Ambient Drones" ? 1 : 0, 1);
@@ -1544,6 +1571,40 @@ PROBE(gui, projects)
         host.keys("escape");
         host.settle();
         P.eq("ask.export_unkept_closes", !card.isOpen() && panel.statusText().find("INFO NOT KEPT") != std::string::npos ? 1 : 0, 1);
+    }
+
+    // ---- UNSAVED: a program never saved, no project open -----------------------------------------------------------------
+    {
+        std::string why;
+        P.eq("unsaved.preset_kept", port.openProject("Sketch 2", 0, why) && port.savePreset("Half", why) ? 1 : 0, 1);
+        for (const bool preset : { false, true })
+        {
+            port.startAfresh({ { "program.fm", "// Afresh\n" + program() } }, "Afresh");
+            processor.settle();
+            host.tick(4);
+            host.settle();
+            panel.editor().setCaret(panel.editor().endPos());
+            panel.editor().insert("// never saved\n");
+            host.tick(2);
+            const std::string mine = panel.editor().text();
+            panel.openProjects();
+            host.settle();
+            drive.clickName("Sketch 2");
+            if (preset)
+            {
+                const funkgui::Point p = b.centreOfRow(BL::presets, 0, W, H);
+                host.click(p.x, p.y);
+                host.settle();
+            }
+            drive.clickRect(b.places(W, H).open);
+            const std::string row = preset ? "unsaved.preset" : "unsaved.open";
+            P.eq(row + "_asks", b.isOpen() && b.why().find("anyway") != std::string::npos && port.project().name.empty()
+                                    && panel.editor().text() == mine ? 1 : 0, 1);
+            drive.clickRect(b.places(W, H).open);
+            processor.settle();
+            host.tick(4);
+            P.eq(row + "_then_opens", !b.isOpen() && port.project().name == "Sketch 2" ? 1 : 0, 1);
+        }
     }
 
     pg::projectstore::setDirectoryForTests({});

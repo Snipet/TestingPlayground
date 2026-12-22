@@ -44,6 +44,7 @@
 //   TYPE      typed keys go to the editor, which has the caret when the panel opens; the processor's draft follows
 //             the text; the status says the text is edited
 //   RUN       Cmd-Return runs the text: the processor plays it, the status says it runs
+//   MORE      five messages: the last of the list's four rows says one more
 //   ERROR     a program with a syntax error on its line 3: the status counts one error, the problems list shows it
 //             with its line, the editor marks that line (a line mark in its mark column, a squiggle), and the program
 //             that played plays on; a click on the problem puts the caret on that line
@@ -137,6 +138,9 @@
 //             stops, the status says so and that the program before plays again, which the processor plays (its
 //             files), and the problems list has the message at process's line; one that writes outside its array (its
 //             bounds checks) the same, the status naming that, the message at the access's line and column
+//   ALERTS    a program that writes NaN and 100: the output guard's words in the load's place, drawn clear of the CODE /
+//             PANEL switch with the snowflake's room beside them, the whole words with the load for the footer, which
+//             says them after a press on them only while they show (the snowflake's line alike, in FROZEN)
 //   DRAW      unchanged frames (Panel.h), each frame as EditorHost runs one (a tick; a recording only when needsDraw();
 //             a submit only when it differs from the last one: canvas/FrameCompare.h), at a calm editor's 12 Hz: idle,
 //             nothing for most of a second, and over ten seconds at most one recording a second, none submitted; a
@@ -727,6 +731,22 @@ PROBE(gui, dump)
     P.eq("run.plays_text", port.running() == pg::singleFile(typed) ? 1 : 0, 1);
     P.eq("run.status_running", panel.statusText().rfind("RUNNING", 0) == 0 ? 1 : 0, 1);
     std::printf("status: %s\n", panel.statusText().c_str());
+
+    // MORE: five messages in the four rows: the last row says how many more there are than it shows.
+    {
+        std::string five = std::string("// five errors\nmodule ") + (pg::product::kIsInstrument ? "Voice" : "Effect") + "\n{\n    void init(float rate)\n    {\n";
+        for (int k = 1; k <= 5; ++k)
+            five += "        a" + std::to_string(k) + " = 1;\n";
+        five += pg::product::kIsInstrument
+                    ? "    }\n    void start(float note, float v) {}\n    bool process(float* restrict left, float* restrict right, int n) { return false; }\n};\n"
+                    : "    }\n    void process(float* restrict left, float* restrict right, int n) {}\n};\n";
+        editor.selectAll();
+        editor.insert(five);
+        host.keys("cmd+return");
+        settleRun(processor, host);
+        P.eq("more.five", static_cast<int64_t>(panel.problems().size()), 5);
+        P.eq("more.last_row", panel.problemsMore() == "   (and 1 more)" ? 1 : 0, 1);
+    }
 
     // ERROR: line 3 has a syntax error.
     editor.selectAll();
@@ -2062,6 +2082,17 @@ PROBE(gui, dump)
         host.keys("escape");                                      // the focus ring off again
     }
 
+    // The footer's line of an item pressed, the pointer gone from it and the focus nowhere (the item last touched's), as
+    // its text's primitives: 0 when it says nothing.
+    const auto footerOfLast = [&] { return countTag(host.draw(), funkgui::tags::hint); };
+    const auto pressAndLeave = [&](funkgui::Point p) {
+        const funkgui::Point away{ 10.0f, static_cast<float>(pg::ui::kDefaultHeight) - 4.0f };
+        host.click(editor.bounds().x + 200.0f, editor.bounds().y + 40.0f);
+        host.click(away.x, away.y);                               // beside everything: the caret goes
+        host.click(p.x, p.y);
+        host.move(away.x, away.y);
+    };
+
     // FROZEN: blocks with no dial moving until the frozen copy plays (the freezer's delay a quarter second here, as
     // plugin.process has it), then a frame: the snowflake left of the load, the word gone.
     {
@@ -2120,6 +2151,20 @@ PROBE(gui, dump)
             writePng(P, paperHost, "gui.dump.frozen.paper.png", "frozen.paper");
             funkgui::UiPreferences::get().setTheme(0);
         }
+        // The footer keeps the snowflake's line after a press on it, and drops it once the program's own code plays.
+        pressAndLeave(flake);
+        host.tick(1);
+        const int said = panel.frozenShown() ? footerOfLast() : 0;
+        processor.engine().setOwnCode(true);
+        {
+            juce::MidiBuffer none;
+            buffer.clear();
+            processor.processBlock(buffer, none);
+        }
+        host.tick(1);
+        std::printf("frozen: the footer's line %d glyphs, then %d\n", said, footerOfLast());
+        P.eq("frozen.footer_goes_with_it", said > 0 && !panel.frozenShown() && footerOfLast() == 0 ? 1 : 0, 1);
+        processor.engine().setOwnCode(false);
         processor.compiler().setFreezing(true);                  // back to its own delay
     }
 
@@ -2290,6 +2335,66 @@ PROBE(gui, dump)
         P.ge("stopped.bounds_problem_drawn", countTag(bounded, pg::ui::kProblemTag), 1.0);
         P.eq("stopped.bounds_missing_glyphs", static_cast<int64_t>(bounded.missingGlyphs), 0);
         writePng(P, host, "gui.dump.stopped.bounds.png", "stopped_bounds");
+    }
+
+    // ALERTS: a program that writes NaN and 100 (an instrument's low note the NaN, its high one the 100): the alerts'
+    // short words are drawn in the load's place, clear of the CODE / PANEL switch with the snowflake's room beside them,
+    // and the footer's words are whole, with the load.
+    {
+        constexpr bool kInstrument = pg::product::kIsInstrument;
+        constexpr int kBlock = 256;
+        const std::string loud = kInstrument
+            ? "module Voice\n{\n    bool bad;\n    void start(float note, float velocity) { bad = note < 60; }\n"
+              "    bool process(float* restrict left, float* restrict right, int n)\n    {\n        for (int i = 0; i < n; ++i)\n"
+              "        {\n            left[i] += bad ? sqrtf(-1.0f) : 100.0f;\n            right[i] += 100.0f;\n        }\n"
+              "        return true;\n    }\n};\n"
+            : "module Effect\n{\n    void process(float* restrict left, float* restrict right, int n)\n    {\n"
+              "        for (int i = 0; i < n; ++i)\n        {\n            left[i] = i == 0 ? sqrtf(-1.0f) : 100.0f;\n"
+              "            right[i] = 100.0f;\n        }\n    }\n};\n";
+        editor.selectAll();
+        editor.insert(loud);
+        host.keys("cmd+return");
+        settleRun(processor, host);
+        juce::AudioBuffer<float> buffer(2, kBlock);
+        for (int k = 0; k < 60; ++k)
+        {
+            juce::MidiBuffer midi;
+            if (kInstrument && k % 10 == 0)
+            {
+                midi.addEvent(juce::MidiMessage::noteOn(1, 48, static_cast<juce::uint8>(100)), 0);
+                midi.addEvent(juce::MidiMessage::noteOn(1, 72, static_cast<juce::uint8>(100)), 0);
+            }
+            buffer.clear();
+            processor.processBlock(buffer, midi);
+        }
+        processor.settle();
+        host.tick(1, 0.3f);                                       // the meter's next look
+        host.tick(1);
+        const double track = static_cast<double>(panel.centreOfView(true).x) + 42.0 + 3.0;   // as FROZEN's
+        const std::string whole = panel.meterText();
+        std::printf("alerts: \"%s\" from %.1f, the switch ends at %.1f; the footer \"%s\"\n", panel.meterShown().c_str(),
+                    static_cast<double>(panel.meterBox().x), track, whole.c_str());
+        P.eq("alerts.short", panel.meterShown() == "NAN, CLIPPED" ? 1 : 0, 1);
+        P.eq("alerts.whole", whole.rfind("NAN REPLACED   CLIPPED   CPU ", 0) == 0 ? 1 : 0, 1);
+        P.ge("alerts.clear_of_switch", static_cast<double>(panel.meterBox().x) - 6.0 - 11.0, track);   // the snowflake's gap and box
+        double left = 1.0e9;                                      // the top bar's text right of the switch, as drawn
+        for (const funkgui::Prim& p : host.draw().prims)
+            if (p.tag == pg::ui::kHeaderTextTag && static_cast<funkgui::PrimKind>(static_cast<int>(p.d2[2])) == funkgui::PrimKind::text
+                && p.y0 < 60.0f && static_cast<double>(p.x0) > static_cast<double>(panel.centreOfView(false).x) - 42.0)
+                left = std::min(left, static_cast<double>(p.x0));
+        P.in("alerts.drawn_from", left, static_cast<double>(panel.meterBox().x) - 2.0, static_cast<double>(panel.meterBox().x) + 4.0);
+        // Pressed, and the pointer gone: the footer goes on saying them, until the guard has rested and they are gone.
+        pressAndLeave({ panel.meterBox().centreX(), panel.meterBox().centreY() });
+        const int said = footerOfLast();
+        const auto restedBy = std::chrono::steady_clock::now() + probe::kWorkWait;
+        while (panel.meterShown() == "NAN, CLIPPED" && std::chrono::steady_clock::now() < restedBy)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            processor.settle();
+            host.tick(1, 0.3f);
+        }
+        std::printf("alerts: the footer's line %d glyphs, then %d beside \"%s\"\n", said, footerOfLast(), panel.meterShown().c_str());
+        P.eq("alerts.footer_goes_with_them", said > 0 && panel.meterShown().rfind("CPU ", 0) == 0 && footerOfLast() == 0 ? 1 : 0, 1);
     }
     return P.finish();
 }

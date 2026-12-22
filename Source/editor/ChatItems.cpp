@@ -181,7 +181,8 @@ namespace playground::ui
     {
         if (const int i = removeAt({ e.x, e.y }); i >= 0)
         {
-            if (detach_)
+            // A double-click's second press removes nothing: the next tile came to the pointer.
+            if (detach_ && e.clicks < 2)
                 detach_(pictures_[static_cast<std::size_t>(i)]->id);
             return;
         }
@@ -190,13 +191,13 @@ namespace playground::ui
         editor_.pointerDown(e);
     }
 
-    bool InputItem::a11yAction(uint32_t id, funkgui::A11yAction, double, funkgui::GestureController&)
+    bool InputItem::a11yAction(uint32_t id, funkgui::A11yAction a, double, funkgui::GestureController&)
     {
         // The remove buttons: id_ + 2 + 2 i.
         for (int i = 0; i < static_cast<int>(pictures_.size()); ++i)
             if (id == id_ + 2u + 2u * static_cast<uint32_t>(i))
             {
-                if (detach_)
+                if (detach_ && a != funkgui::A11yAction::focus)
                     detach_(pictures_[static_cast<std::size_t>(i)]->id);
                 return true;
             }
@@ -534,7 +535,7 @@ namespace playground::ui
                 spec_.menu();
             return true;
         }
-        if (enabled() && spec_.act)
+        if (enabled() && spec_.act && a != funkgui::A11yAction::focus)
             spec_.act();
         return true;
     }

@@ -34,7 +34,9 @@
 //   openChat()       another chat of the list shown (the one shown is kept); false when it is no longer there, or
 //                    cannot be read (the chat shown says why, and nothing stops)
 //   renameChat()     the chat shown named ("" for its first message's words again)
-//   deleteChat()     the chat shown deleted from this Mac: the newest other one shows, else a new chat
+//   deleteChat()     the chat shown deleted from this Mac: the newest other one shows, else a new chat. Both take the id
+//                    of the chat the user was asked about, and do nothing (false) when another shows by then; "" is the
+//                    one shown
 //   usage()          what the chat's requests used and cost (Usage.h's ledger: every product's, on this Mac) for a range
 //                    of days, as last read: never waits. It returns the last view read (none before the first) and asks
 //                    for a read on the chat's job thread when the range differs, this process's ledger moved
@@ -320,8 +322,8 @@ namespace playground
         virtual void newChat() = 0;
         virtual ChatList chatList() const = 0;
         virtual bool openChat(const std::string& id) = 0;
-        virtual void renameChat(const std::string& title) = 0;
-        virtual void deleteChat() = 0;
+        virtual bool renameChat(const std::string& title, const std::string& id = {}) = 0;
+        virtual bool deleteChat(const std::string& id = {}) = 0;
         virtual std::shared_ptr<const UsageView> usage(usage::Range range) = 0;
         virtual void resetUsage() = 0;
     };

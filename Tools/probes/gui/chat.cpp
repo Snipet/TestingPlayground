@@ -55,7 +55,8 @@
 //   STOP     while Claude works the line under the box says what it is doing and send is stop: a click ends the turn;
 //            a double-click on send sends once and stops nothing (its second press is the same click's), the turn
 //            running to its answer; a click on send leaves the caret in the message box, so Space and Return typed
-//            while Claude works go there and stop nothing; one press on stop ends the turn at once
+//            while Claude works go there and stop nothing; one press on stop ends the turn at once; an editor opened
+//            while Claude works counts the turn's seconds from its opening, over a host's own clock
 //   ASK      Claude's question (ask_user) as a card: the turn waits and the message box says so; each option a button
 //            (to a screen reader a radio button, or a toggle for several); a click marks it (another of one choice
 //            replaces it, several stay); Send answers waits until each question has a pick, then sends the labels and
@@ -65,9 +66,10 @@
 //            thumbnails in the box (drawn, none missing) and their remove buttons take one back; pictures dropped on
 //            the chat's card come too (the card says so while pictures are dragged over the editor, not audio files),
 //            not on the editor, and a text file is no drop the chat takes; a picture alone may be sent with the
-//            send button; six at the least size wrap to a second row, each drawn and removable; sent, the pictures
-//            go before the words and show above the message; FunkGui holds each thumbnail while the chat does,
-//            and a new chat lets them go
+//            send button; six at the least size wrap to a second row, each drawn and removable (a double-click on a
+//            cross removes that one alone); sent, the pictures go before the words and show above the message;
+//            FunkGui holds each thumbnail while the chat does, and a new chat lets them go; one alone with no key
+//            stored asks for the key and goes once it is saved
 //   CHECKS   Claude's checks (set_checks) as a card, a row each (its label, its value against the goal), and the
 //            picture of the sound it looked at (view_sound) under its row, drawn; one fails, the turn goes on, a dial
 //            set and a run fix it: the card brought up to date (every check passing); a check that cannot pass shows
@@ -78,7 +80,8 @@
 //            newest first, the one shown dotted, then New chat, Rename and Delete; an older one chosen shows (its words
 //            back); Rename opens the dialog with its name, selected: typed over and Return, the chat has that name (the
 //            pill says it); a click in the name drops the selection and places the caret; Escape
-//            cancels; Delete asks first, then the chat is gone and the newest other one shows;
+//            cancels; Delete asks first, then the chat is gone and the newest other one shows; with another chat shown
+//            before either is answered, neither chat is deleted or renamed, and the status says so;
 //            another chat shown is another conversation to the view (ChatState::conversation)
 //   SCROLL   a conversation taller than the view scrolls with the wheel, and the round button jumps back to its end; as
 //            the code scrolls (editor/Scroll.h): a notch three body lines, reversed set (a built WheelEvent: HeadlessHost
@@ -93,7 +96,7 @@
 //   COLLAPSE the header's chevron folds the chat into a rail (the processor keeps it, its state too): the editor takes
 //            the room, the chat's items go (the message box among them); an answer while folded lights the rail's dot;
 //            a Panel made while it is folded asks for no frame (but the safety net's) and no layout while idle (two
-//            seconds at the frame pump's cadence); the rail's button opens the chat again, the dot gone, the answer in it, the editor as
+//            seconds at the frame pump's cadence), and has no dot until something is written; the rail's button opens the chat again, the dot gone, the answer in it, the editor as
 //            wide as before, the message box at its height at once
 //   RESIZE   a size below the least is raised to it; at the least size (with sixteen files, the most, their tabs narrowed) and at
 //            a large one every item lies inside the panel, the chat's column right of the editor; the editor and the conversation grow with the height; the
@@ -746,6 +749,17 @@ PROBE(gui, chat)
         host.tick(4);
         P.eq("stop.activity", has(panel.chatActivity(), "Thinking") ? 1 : 0, 1);
         std::printf("activity: %s\n", panel.chatActivity().c_str());
+        {
+            // An editor opened while the turn runs, over a host's own clock: the turn's time from its opening.
+            pg::ui::Panel late(processor.ports(), processor.editorPort());
+            probe::UptimeHost clock;
+            late.attach(clock);
+            late.tick(1.0f / 60.0f);
+            clock.now += 1.0;
+            late.tick(1.0f / 60.0f);
+            std::printf("activity, opened meanwhile: %s\n", late.chatActivity().c_str());
+            P.eq("stop.opened_meanwhile", late.chatActivity() == "Thinking, 1 s" ? 1 : 0, 1);
+        }
         clickAt(host, panel.centreOfSend());
         settleChat(processor, host);
         P.eq("stop.ended", chat(processor).busy ? 1 : 0, 0);
@@ -1040,6 +1054,33 @@ PROBE(gui, chat)
         P.eq("pictures.back_to_two", box.pictureCount(), 2);
         host.resize(pg::ui::kDefaultWidth, pg::ui::kDefaultHeight);
         host.settle();
+        // Two more, on the two's row: a double-click on the third one's cross, with the frames between its presses that
+        // bring the fourth's to the pointer, removes the third alone.
+        host.dropFiles({ third, wide }, onChat.x - 120.0f, onChat.y - 160.0f);
+        settlePictures();
+        P.eq("pictures.four_on_a_row", box.pictureCount() == 4 && box.pictureRect(3).y == box.pictureRect(0).y ? 1 : 0, 1);
+        if (const auto x = box.centreOfRemove(2))
+        {
+            funkgui::PointerEvent e;
+            e.x = x->x;
+            e.y = x->y;
+            e.clicks = 1;
+            panel.pointerDown(e);
+            panel.pointerUp(e);
+            settlePictures();
+            const auto next = box.centreOfRemove(2);
+            P.eq("pictures.next_under_the_pointer", next && next->x == x->x && next->y == x->y ? 1 : 0, 1);
+            e.clicks = 2;
+            panel.pointerDown(e);
+            panel.pointerUp(e);
+            panel.doubleClick(e);
+            settlePictures();
+        }
+        P.eq("pictures.double_click_removes_one", box.pictureCount(), 3);
+        if (const auto x = box.centreOfRemove(2))
+            clickAt(host, *x);
+        settlePictures();
+        P.eq("pictures.two_again", box.pictureCount(), 2);
         // Sent: before the words, and above the message.
         script->add(fake::Response::ok(fake::Sse().start().text("I see a panel and a knob.").end()));
         const int at = script->postCount();
@@ -1071,6 +1112,21 @@ PROBE(gui, chat)
         for (const uint32_t id : pictureIds)
             held = held && funkgui::images::has(id);
         P.eq("pictures.registered", held ? 1 : 0, 1);
+        // A picture alone with no key stored: Send asks for the key, and the message goes once it is saved.
+        processor.chatAgent().forgetKey();
+        host.dropFiles({ third }, onChat.x - 120.0f, onChat.y - 160.0f);
+        settlePictures();
+        host.tick(2, 1.1f);
+        script->add(fake::Response::ok(fake::Sse().start().text("A sketch.").end()));
+        const int posts = script->postCount();
+        clickAt(host, panel.centreOfSend());
+        host.settle();
+        P.eq("pictures.alone_asks_for_the_key", box.pictureCount() == 1 && panel.keyDialogOpen() && script->postCount() == posts ? 1 : 0, 1);
+        host.setClipboard(key);
+        host.keys("cmd+v,return");
+        settleChat(processor, host);
+        P.eq("pictures.alone_goes_with_it", script->postCount() == posts + 1 && box.pictureCount() == 0 ? 1 : 0, 1);
+        dropUnplayed(*script);
     }
 
     // ---- CHECKS --------------------------------------------------------------------------------------------------------
@@ -1261,6 +1317,11 @@ PROBE(gui, chat)
             host.chooseMenuItem(kRename);
         host.tick(2);
         P.eq("chats.rename_opens", panel.renameDialogOpen() && !panel.keyDialogOpen() ? 1 : 0, 1);
+        host.keys("tab");
+        const int button = panel.keyDialogControl();     // Cancel has the keys
+        if (const auto name = a11yTitled(host, "Name"))
+            panel.a11yAction(name->id, funkgui::A11yAction::press);
+        P.eq("chats.rename_a11y_press_on_the_name", button != 0 && panel.keyDialogControl() == 0 ? 1 : 0, 1);
         bool named = false;
         for (const funkgui::A11yItem& a : host.accessibility())
             named = named || (a.title == "Name" && a.value == before);
@@ -1309,6 +1370,45 @@ PROBE(gui, chat)
         P.eq("chats.renamed", !panel.renameDialogOpen() && chat(processor).title == "Glass pad talk" ? 1 : 0, 1);
         const auto renamed = pill();
         P.eq("chats.pill_renamed", renamed && renamed->value == "Glass pad talk" ? 1 : 0, 1);
+        // Another chat shown before the question or the rename is answered (a project Claude Desktop opens, a session the
+        // host loads): neither it nor the one asked about is touched, and the status says so.
+        {
+            const auto titles = [&] {
+                std::string s;
+                for (const pg::chatstore::ChatMeta& meta : pg::chatstore::chatsOf(processor.chatAgent().chatOwner()))
+                    s += meta.id + '=' + meta.title + ' ';
+                return s;
+            };
+            std::string asked;
+            for (const pg::ChatListEntry& e : processor.chatAgent().chatList().chats)
+                if (e.current)
+                    asked = e.id;
+            const std::string kept = titles();
+            clickAt(host, panel.centreOfChats());
+            host.tick(1);
+            if (host.pendingMenu() != nullptr)
+                host.chooseMenuItem(kDelete);
+            host.tick(1);
+            processor.chatAgent().newChat();
+            host.tick(4);
+            const bool answered = host.pendingMenu() != nullptr && host.chooseMenuItem(1);
+            host.tick(2);
+            std::printf("kept %s, after the answer %s (%s)\n", kept.c_str(), titles().c_str(), panel.statusText().c_str());
+            P.eq("chats.delete_the_named_alone", has(kept, "Glass pad talk") && answered && titles() == kept && has(panel.statusText(), "NOT DELETED") ? 1 : 0, 1);
+            clickAt(host, panel.centreOfChats());
+            host.tick(1);
+            if (host.pendingMenu() != nullptr)
+                host.chooseMenuItem(kRename);
+            host.tick(2);
+            const bool back = processor.chatAgent().openChat(asked);
+            host.tick(4);
+            type(host, "Another name");
+            host.keys("return");
+            host.tick(2);
+            host.settle();
+            P.eq("chats.rename_the_named_alone", back && !panel.renameDialogOpen() && titles() == kept
+                                                     && has(panel.statusText(), "NOT RENAMED") ? 1 : 0, 1);
+        }
         // Delete: asked first, then gone; the newest other one shows.
         const std::string owner = processor.chatAgent().chatOwner();
         const std::size_t had = pg::chatstore::chatsOf(owner).size();
@@ -1561,6 +1661,7 @@ PROBE(gui, chat)
                 return again.wantsFullRate();
             });
             P.eq("collapse.made_folded_check_landed", checkLanded(again, h2, processor.editorPort()) ? 1 : 0, 1);
+            P.eq("collapse.made_folded_read", again.chatUnread() ? 1 : 0, 0);   // nothing written since it opened
             h2.settle();
             h2.draw();
             const uint32_t rev = again.a11yRevision();
@@ -1577,6 +1678,10 @@ PROBE(gui, chat)
             std::printf("a Panel made folded: %d of %d calm frames asked to draw\n", asked, idle.frames);
             P.le("collapse.made_folded_quiet", asked, 2.0);   // the safety net's, once a second at most
             P.eq("collapse.made_folded_layout_rests", again.a11yRevision() == rev ? 1 : 0, 1);
+            script->add(fake::Response::ok(fake::Sse().start().text("Another, folded there.").end()));
+            processor.chatAgent().send("folded there");
+            settleChat(processor, h2);
+            P.eq("collapse.made_folded_unread", again.chatUnread() ? 1 : 0, 1);
             clickAt(h2, again.centreOfChatToggle());
             const pg::ui::InputItem& box = again.chatInputItem();
             P.eq("collapse.made_folded_opens", again.chatOpen() ? 1 : 0, 1);

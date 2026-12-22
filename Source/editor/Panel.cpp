@@ -107,8 +107,8 @@ namespace playground::ui
         for (std::size_t i = 0; i < gui.nodes.size(); ++i)
         {
             const GuiNode& n = gui.nodes[i];
-            if (n.kind != GuiKind::tabs)
-                continue;
+            if (n.kind != GuiKind::tabs || n.children.empty())
+                continue;                                // one with no page has no title (guiPageTitles)
             if (t < titles.size())
                 for (std::size_t k = 0; k < n.children.size(); ++k)
                     if (gui.nodes[static_cast<std::size_t>(n.children[k])].text == titles[t])
@@ -2122,6 +2122,8 @@ namespace playground::ui
             const uint32_t files = static_cast<uint32_t>(kMaxFiles);
             if (id == editor().a11yId() || id == id_ + 1)
                 return true;
+            if (a == funkgui::A11yAction::focus && id > id_ && id <= id_ + kFindButtonA11y)
+                return true;                             // Items.h: a focus presses nothing (the drawing's ids are its own)
             if (pillsShown() && (id == id_ + kPillsA11y + 1 || id == id_ + kPillsA11y + 2))
             {
                 setSchematic(id == id_ + kPillsA11y + 2);
@@ -2939,6 +2941,12 @@ namespace playground::ui
             {
                 return { bounds_.x, bounds_.y + kProblemRowH * static_cast<float>(i), bounds_.w, kProblemRowH };
             }
+            // What the last row ends with while there are more messages than rows ("" otherwise).
+            std::string moreText() const
+            {
+                const int hidden = static_cast<int>(problems_.size()) - kProblemRows;
+                return hidden > 0 ? "   (and " + std::to_string(hidden) + " more)" : std::string();
+            }
             void setBounds(funkgui::Rect b) { bounds_ = b; }
 
             void tick(float, bool, bool, funkgui::Point pointer) override { pointer_ = pointer; }
@@ -2967,17 +2975,12 @@ namespace playground::ui
                     c.text(fitText(c, place, type::kMicro, kPlaceW - 8.0f).c_str(), r.x, r.y + 2.0f, type::kMicro,
                            hover ? th.accent : th.ink52);
                     const float x0 = r.x + kPlaceW;
-                    std::string text = p.text;
-                    if (last)
-                    {
-                        char more[32];
-                        std::snprintf(more, sizeof more, "   (and %d more)",
-                                      static_cast<int>(problems_.size()) - kProblemRows + 1);
-                        text += more;
-                    }
+                    // The last row keeps the count of those not shown: its message gives way to it.
+                    const std::string more = last ? moreText() : std::string();
+                    const float room = r.right() - x0 - (last ? c.textWidth(more.c_str(), type::kMicro) : 0.0f);
+                    const std::string text = fitText(c, p.text, type::kMicro, room) + more;
                     const funkgui::Col ink = p.error ? th.signal : th.ink52;
-                    c.text(fitText(c, text, type::kMicro, r.right() - x0).c_str(), x0, r.y + 2.0f, type::kMicro,
-                           hover ? th.accent : ink);
+                    c.text(text.c_str(), x0, r.y + 2.0f, type::kMicro, hover ? th.accent : ink);
                 }
             }
             bool contains(funkgui::Point p) const override { return bounds_.contains(p); }
@@ -3122,11 +3125,11 @@ namespace playground::ui
                 it.value = std::to_string(dials_) + " " + what + (open_ && hidden_ > 0 ? ", " + std::to_string(dials_ - hidden_) + " shown" : "");
                 out.push_back(std::move(it));
             }
-            bool a11yAction(uint32_t id, funkgui::A11yAction, double, funkgui::GestureController&) override
+            bool a11yAction(uint32_t id, funkgui::A11yAction a, double, funkgui::GestureController&) override
             {
                 if (id != id_)
                     return false;
-                if (toggle_)
+                if (toggle_ && a != funkgui::A11yAction::focus)
                     toggle_();
                 return true;
             }
@@ -3150,29 +3153,58 @@ namespace playground::ui
         };
 
         // ---- the top bar's load: the snowflake while the frozen copy plays ---------------------------------------------
-        // The load's text ends left of the theme's button; the snowflake sits just left of it while the dials are
-        // frozen into the code (EditorPort::frozen), and the alerts' words further left.
+        // The load's text ends left of the gear, or, while the output guard acts, the alerts' short words in its place
+        // (the room up to the Code / Panel switch is kMeterRoom: it holds the longest of them and the snowflake); the
+        // snowflake sits just left of it while the dials are frozen into the code (EditorPort::frozen).
+        constexpr float kMeterRoom = 92.0f;              // the gear's left edge less the switch's right one
         constexpr float kFrozenIcon = 11.0f;             // the snowflake's box
-        constexpr float kFrozenGap = 6.0f;               // between it and the load's text
-        constexpr float kAlertsGap = 9.0f;               // between it and the alerts' words
+        constexpr float kFrozenGap = 6.0f;               // between it and the text
 
         struct MeterPlaces
         {
-            float loadRight = 0.0f;                      // the load's text ends here
+            float right = 0.0f;                          // the text ends here
             float flakeX = 0.0f;                         // the snowflake's centre
-            float alertsRight = 0.0f;                    // the alerts' words end here
         };
 
-        // `loadW` and `spaces` measured with Canvas::textWidth (text::width, which layout uses, is the same measure).
-        MeterPlaces meterPlaces(float themeX, float loadW, bool frozen, float spaces)
+        // `textW` measured with Canvas::textWidth (text::width, which layout uses, is the same measure).
+        MeterPlaces meterPlaces(float gearX, float textW)
         {
             MeterPlaces m;
-            m.loadRight = themeX - 10.0f;
-            const float left = m.loadRight - loadW;
-            m.flakeX = left - kFrozenGap - 0.5f * kFrozenIcon;
-            m.alertsRight = frozen ? left - kFrozenGap - kFrozenIcon - kAlertsGap : left - spaces;
+            m.right = gearX - 10.0f;
+            m.flakeX = m.right - textW - kFrozenGap - 0.5f * kFrozenIcon;
             return m;
         }
+
+        // The alerts' words under the pointer (drawn with the top bar's text, Panel::draw): their footer line says them
+        // whole, with the load they stand in for.
+        class AlertsItem final : public Item
+        {
+        public:
+            explicit AlertsItem(const std::string& words) : words_(words) {}
+
+            void place(funkgui::Rect bounds) { bounds_ = bounds; }
+            void setShown(bool shown) { shown_ = shown; }
+
+            void tick(float, bool, bool, funkgui::Point) override {}
+            void draw(funkgui::Canvas&, const funkgui::Theme&, bool) const override {}
+            bool contains(funkgui::Point p) const override { return bounds_.contains(p); }
+            void pointerDown(const funkgui::PointerEvent&, funkgui::GestureController&, funkgui::HostServices&) override {}
+            void accessibility(std::vector<funkgui::A11yItem>&) const override {}
+            bool a11yAction(uint32_t, funkgui::A11yAction, double, funkgui::GestureController&) override { return false; }
+            void specLine(char* out, std::size_t n) const override
+            {
+                // Nothing once the words are gone: the footer keeps asking the item last touched.
+                std::snprintf(out, n, "%s%s", shown_ ? "OUTPUT GUARD   " : "", shown_ ? words_.c_str() : "");
+            }
+            funkgui::Point centre() const override { return { bounds_.centreX(), bounds_.centreY() }; }
+            bool shown() const override { return shown_; }
+            bool focusable() const override { return false; }
+
+        private:
+            const std::string& words_;                   // Panel::meter_
+            funkgui::Rect bounds_;
+            bool shown_ = false;
+        };
 
         // The snowflake as a readout: drawn in the accent, its line in the status bar and its title for VoiceOver.
         class FrozenItem final : public Item
@@ -3205,7 +3237,8 @@ namespace playground::ui
             bool a11yAction(uint32_t, funkgui::A11yAction, double, funkgui::GestureController&) override { return false; }
             void specLine(char* out, std::size_t n) const override
             {
-                std::snprintf(out, n, "FROZEN   THE DIALS ARE COMPILED INTO THE CODE WHILE THEY HOLD STILL");
+                // Nothing once it is away, as AlertsItem.
+                std::snprintf(out, n, "%s", shown_ ? "FROZEN   THE DIALS ARE COMPILED INTO THE CODE WHILE THEY HOLD STILL" : "");
             }
             funkgui::Point centre() const override { return { bounds_.centreX(), bounds_.centreY() }; }
             bool shown() const override { return shown_; }
@@ -3350,7 +3383,7 @@ namespace playground::ui
                                upper(shortcutText(std::string("Projects   save the program on ") + kThisMachine
                                                   + ", a version each save (Cmd-S); open an older one; its presets")));
         static_cast<TB*>(items_[static_cast<std::size_t>(projectsItem_)].get())->setMenu([this] { projectMenu(); });
-        static_cast<TB*>(items_[static_cast<std::size_t>(projectsItem_)].get())->setBranch([this] { return projectBranch(); });
+        static_cast<TB*>(items_[static_cast<std::size_t>(projectsItem_)].get())->setBranch([this] { return branch_; });
         // The project open's presets, right of the pill: the one before, its name (a click: their list), the next.
         {
             const auto any = [this] { return !cycle_.presets.empty(); };
@@ -3670,6 +3703,7 @@ namespace playground::ui
             themeItem_ = add(std::make_unique<TB>(idFor(), std::move(sp)));
         }
         frozenItem_ = add(std::make_unique<FrozenItem>(idFor()));   // left of the load, while the dials are frozen
+        alertsItem_ = add(std::make_unique<AlertsItem>(meter_));    // in the load's place, while the output guard acts
 
         // The zoom (the status bar's right corner): a pill of the zoom in use, its menu the host's steps; shown when the
         // host offers zoom steps (the plugin's editor does).
@@ -3972,7 +4006,7 @@ namespace playground::ui
         const float right = W - kMargin;
         at(themeItem_).setBounds({ right - 8.0f - kIconButton, barMid - 0.5f * kIconButton, kIconButton, kIconButton });
         at(gearItem_).setBounds({ right - 8.0f - 2.0f * kIconButton - kGearGap, barMid - 0.5f * kIconButton, kIconButton, kIconButton });
-        const float segRight = right - 8.0f - 2.0f * kIconButton - kGearGap - 92.0f;   // the load's text between them
+        const float segRight = right - 8.0f - 2.0f * kIconButton - kGearGap - kMeterRoom;   // the load's text between them
         at(panelViewItem_).setBounds({ segRight - 3.0f - kSegmentW, barMid - 0.5f * (kTopButtonH - 6.0f), kSegmentW, kTopButtonH - 6.0f });
         at(viewItem_).setBounds({ segRight - 3.0f - 2.0f * kSegmentW, barMid - 0.5f * (kTopButtonH - 6.0f), kSegmentW, kTopButtonH - 6.0f });
         // The window button left of the switch's track, while there is a code window to have.
@@ -4246,11 +4280,15 @@ namespace playground::ui
     {
         const funkgui::FontAtlasSdf& atlas = funkgui::FontService::get().atlas();
         const funkgui::Rect theme = static_cast<const ButtonItem&>(*items_[static_cast<std::size_t>(gearItem_)]).bounds();   // the gear, left of the theme
-        const MeterPlaces m = meterPlaces(theme.x, funkgui::text::width(atlas, meterLoad_.c_str(), chat::kSmall), frozenShown_,
-                                          funkgui::text::width(atlas, "   ", chat::kSmall));
+        const float w = funkgui::text::width(atlas, meterShown().c_str(), chat::kSmall);
+        const MeterPlaces m = meterPlaces(theme.x, w);
+        meterBox_ = { m.right - w, kTopBarY + 0.5f * kTopBarH - 11.0f, w, 22.0f };
         auto& flake = static_cast<FrozenItem&>(*items_[static_cast<std::size_t>(frozenItem_)]);
         flake.place(m.flakeX, kTopBarY + 0.5f * kTopBarH);
         flake.setShown(frozenShown_);
+        auto& alerts = static_cast<AlertsItem&>(*items_[static_cast<std::size_t>(alertsItem_)]);
+        alerts.place(meterBox_);
+        alerts.setShown(!meterAlerts_.empty());
     }
 
     funkgui::Point Panel::centreOfFrozen() const { return centreOf(frozenItem_); }
@@ -4833,6 +4871,10 @@ namespace playground::ui
         const funkgui::Rect r = p.rowRect(i);
         return { r.x + 20.0f, r.centreY() };
     }
+    std::string Panel::problemsMore() const
+    {
+        return static_cast<const ProblemsItem&>(*items_[static_cast<std::size_t>(problemsItem_)]).moreText();
+    }
 
     funkgui::Point Panel::centreOf(int item) const { return items_[static_cast<std::size_t>(item)]->centre(); }
     funkgui::Point Panel::centreOfSend() const { return centreOf(sendItem_); }
@@ -5078,6 +5120,7 @@ namespace playground::ui
             presetsOf_ = st.name;
             projectsAt_ = now;
             gitSeen_ = gitNow;
+            takeBranch(st, projectList_, gitNow, projectsReadSeen_, now);
         }
         const auto erred = [this](const std::string& file) {
             return std::any_of(problems_.begin(), problems_.end(), [&](const Problem& p) { return p.error && p.file == file; });
@@ -5564,8 +5607,8 @@ namespace playground::ui
             dirty_ = true;
         };
         files().endRename();
-        (void)pushFiles();                               // what "edited" means is what the tabs show
-        if (!port_.project().edited || host_ == nullptr)
+        (void)pushFiles();                               // what "changed" means is what the tabs show
+        if (!port_.project().changed || host_ == nullptr)
         {
             load();
             return;
@@ -5753,6 +5796,11 @@ namespace playground::ui
         files().attach(&host);
         chatView().attach(&host);
         inputItem().attach(&host);
+        // What the constructor's refresh, with no host, left for its clock: a turn under way counts from now, and the
+        // new version's notice, which it did not say (syncUpdates), is looked at again at the first tick.
+        if (chat_.busy)
+            busySince_ = host.nowSeconds();
+        updateSeen_ = ~uint64_t{ 0 };
         dirty_ = true;
         // This Mac's default widths as the host found them: EditorHost reloads the preferences after the Panel is made,
         // just before this, so a width another process set since this one first read them counts (the session's win).
@@ -6295,9 +6343,11 @@ namespace playground::ui
             }
         }
         FP_DIRTY_AT("refresh: the compile's status, the IR, the presets");
-        // The project open, in words.
+        // The project open, in words, and its git mark while the explorer, whose poll reads it, is away.
         {
             const ProjectState st = port_.project();
+            if (!explorerShown_)
+                syncBranch(st, nowSec);
             std::string text;
             if (!st.name.empty())
             {
@@ -6349,9 +6399,8 @@ namespace playground::ui
         {
             meterAt_ = nowSec;
             const uint32_t a = port_.alerts();
-            std::string alerts = (a & Engine::nonFinite) != 0 ? "NAN REPLACED" : "";
-            if ((a & Engine::clipped) != 0)
-                alerts += (alerts.empty() ? "" : "   ") + std::string("CLIPPED");
+            const bool nan = (a & Engine::nonFinite) != 0, clipped = (a & Engine::clipped) != 0;
+            std::string alerts = nan && clipped ? "NAN, CLIPPED" : nan ? "NAN" : clipped ? "CLIPPED" : "";
             char load[32];
             numbers::format(load, sizeof load, "CPU %.1f%%", static_cast<double>(port_.load()) * 100.0);
             if (meterAlerts_ != alerts || meterLoad_ != load || frozen != frozenShown_)
@@ -6359,14 +6408,17 @@ namespace playground::ui
                 meterAlerts_ = std::move(alerts);
                 meterLoad_ = load;
                 frozenShown_ = frozen;
-                meter_ = meterAlerts_.empty() ? meterLoad_ : meterAlerts_ + "   " + meterLoad_;
+                meter_ = std::string(nan ? "NAN REPLACED   " : "") + (clipped ? "CLIPPED   " : "") + meterLoad_;
                 placeMeter();
                 dirty_ = true;
             }
         }
         FP_DIRTY_AT("refresh: the meter");
         if (role_ == Role::code)
+        {
+            syncDesktop();                               // its explorer's CLAUDE DESKTOP
             return;                                      // no settings card and no chat in the code window
+        }
         syncSettings();
         FP_DIRTY_AT("refresh: syncSettings");
         syncRecording(nowSec);
@@ -6513,6 +6565,12 @@ namespace playground::ui
             chat_ = chat.chatState();
             if (chat_.busy && !wasBusy)
                 busySince_ = nowSec;
+            if (seenConversation_ != chat_.conversation)
+            {
+                seenConversation_ = chat_.conversation;  // the first read, or another chat shown: read so far
+                entriesAtFold_ = chat_.entries.size();
+                unread_ = false;
+            }
             syncPictures();
             {
                 const float strip = inputItem().stripHeight();
@@ -6664,7 +6722,15 @@ namespace playground::ui
                 notice(d.chosen ? std::string("CLAUDE DESKTOP: NONE CHOSEN") : "CLAUDE DESKTOP: ITS CALLS COME HERE NOW");
                 break;
             case kDesktopLast:
-                setChatOpen(true);
+                if (role_ == Role::code)                 // the chat is in the editor's window
+                {
+                    if (peer_ != nullptr)
+                        peer_->setChatOpen(true);
+                    if (windowHooks_.raise)
+                        windowHooks_.raise();
+                }
+                else
+                    setChatOpen(true);
                 break;
             case kDesktopOther:
                 for (const DesktopPeer& o : d.others)
@@ -6713,7 +6779,7 @@ namespace playground::ui
                 update_.close();
             layout();                                    // the project's pill gives the pill its room, or takes it back
         }
-        if (u.newer && port_.announceUpdate(u.latest))
+        if (u.newer && host_ != nullptr && port_.announceUpdate(u.latest))   // once a process: never before a host shows it
             notice("VERSION " + upper(u.latest) + " IS OUT");
         decideWhatsNew();
         dirty_ = true;
@@ -6836,7 +6902,7 @@ namespace playground::ui
             return false;
         if (!chat_.ready())
         {
-            pendingSend_ = text;                         // it goes once a key is saved
+            sendAfterKey_ = true;                        // it goes once a key is saved
             openKeyDialog();
             return false;
         }
@@ -6903,7 +6969,12 @@ namespace playground::ui
         dirty_ = true;
     }
 
-    std::string Panel::chatsLabel() const { return asciiText(chat_.title.empty() ? std::string("New chat") : chat_.title); }
+    namespace
+    {
+        std::string chatName(const std::string& title) { return asciiText(title.empty() ? std::string("New chat") : title); }
+    }
+
+    std::string Panel::chatsLabel() const { return chatName(chat_.title); }
 
     // The chat card's title: Claude, or the provider another model runs on.
     std::string Panel::chatTitle() const
@@ -6942,15 +7013,19 @@ namespace playground::ui
         std::vector<std::string> ids;
         for (int i = 0; i < n; ++i)
             ids.push_back(list.chats[static_cast<std::size_t>(i)].id);
-        host_->showMenu(request, [this, ids](int chosen) {
+        ChatListEntry shown;
+        for (const ChatListEntry& c : list.chats)
+            if (c.current)
+                shown = c;
+        host_->showMenu(request, [this, ids, shown](int chosen) {
             if (chosen >= 1 && chosen <= static_cast<int>(ids.size()))
                 port_.chat().openChat(ids[static_cast<std::size_t>(chosen - 1)]);
             else if (chosen == kNew)
                 port_.chat().newChat();
             else if (chosen == kRename)
-                openRenameDialog();
+                openRenameDialog(shown);
             else if (chosen == kDelete)
-                askDeleteChat();
+                askDeleteChat(shown);
             else
                 return;
             chatAt_ = -1.0;
@@ -6958,19 +7033,21 @@ namespace playground::ui
         });
     }
 
-    // Delete asks first, under the pill: the chat goes from this Mac for good.
-    void Panel::askDeleteChat()
+    // Delete asks first, under the pill: the chat goes from this Mac for good. The answer is for the chat named: with
+    // another shown by then (Claude Desktop opened a project, the host loaded a session), nothing is deleted.
+    void Panel::askDeleteChat(const ChatListEntry& chat)
     {
         if (host_ == nullptr)
             return;
         funkgui::MenuRequest request;
-        request.items.push_back({ 1, "Delete \"" + chatsLabel() + "\" from " + kThisMachine + " (it cannot be undone)" });
+        request.items.push_back({ 1, "Delete \"" + chatName(chat.title) + "\" from " + kThisMachine + " (it cannot be undone)" });
         request.anchor = triggerRect(chatsItem_);
         request.theme = productTheme(funkgui::Theme::byIndex(host_->themeIndex()));
-        host_->showMenu(request, [this](int chosen) {
+        host_->showMenu(request, [this, id = chat.id](int chosen) {
             if (chosen != 1)
                 return;
-            port_.chat().deleteChat();
+            if (!port_.chat().deleteChat(id))
+                notice("NOT DELETED: ANOTHER CHAT SHOWS NOW");
             chatAt_ = -1.0;
             dirty_ = true;
         });
@@ -7192,13 +7269,14 @@ namespace playground::ui
     }
 
     // The rename (the chats' menu): the key dialog's box with a plain field, the chat's name in it, selected.
-    void Panel::openRenameDialog()
+    void Panel::openRenameDialog(const ChatListEntry& chat)
     {
         if (keyOpen_)
             return;
         keyOpen_ = true;
         renaming_ = true;
-        keyEdit_.set(chatsLabel(), static_cast<int>(kMaxChatTitle));
+        renameId_ = chat.id;
+        keyEdit_.set(chatName(chat.title), static_cast<int>(kMaxChatTitle));
         keyWhy_.clear();
         dialogControl_ = 0;
         focusBeforeKey_ = focus_;
@@ -7209,7 +7287,8 @@ namespace playground::ui
 
     void Panel::renameFromDialog()
     {
-        port_.chat().renameChat(keyEdit_.buffer);
+        if (!port_.chat().renameChat(keyEdit_.buffer, renameId_))
+            notice("NOT RENAMED: ANOTHER CHAT SHOWS NOW");
         closeKeyDialog();
         chatAt_ = -1.0;
         refreshChat(host_ != nullptr ? host_->nowSeconds() : 0.0);
@@ -7222,7 +7301,8 @@ namespace playground::ui
         keyEdit_.set("", kMaxKeyLength);                 // nothing of the key stays in the panel
         keyWhy_.clear();
         dialogControl_ = 0;
-        pendingSend_.clear();
+        renameId_.clear();
+        sendAfterKey_ = false;
         if (focusBeforeKey_ >= 0)
             setFocus(focusBeforeKey_);
         focusBeforeKey_ = -1;
@@ -7256,11 +7336,11 @@ namespace playground::ui
             refuseInDialog(why);
             return;
         }
-        const std::string pending = pendingSend_;
+        const bool pending = sendAfterKey_;
         closeKeyDialog();
         chatAt_ = -1.0;
         refreshChat(host_ != nullptr ? host_->nowSeconds() : 0.0);
-        if (!pending.empty())
+        if (pending)
         {
             setFocus(inputItem_);
             sendChat();
@@ -7298,7 +7378,7 @@ namespace playground::ui
         if (dialogControl_ != 0)
         {
             if ((e.key == Key::enter || e.key == Key::space) && !e.mods.cmd && !e.mods.ctrl && !e.mods.alt)
-                pressDialogControl();
+                pressDialogControl(dialogControl_);
             return true;
         }
         if (renaming_)
@@ -7513,10 +7593,10 @@ namespace playground::ui
             dialogControl_ = next;
     }
 
-    // Return or Space on the dialog's button with the keys: as its click.
-    void Panel::pressDialogControl()
+    // A dialog's button pressed with no pointer (Return or Space on the one with the keys, a screen reader): as its click.
+    void Panel::pressDialogControl(int control)
     {
-        switch (dialogControl_)
+        switch (control)
         {
             case 1: if (!renaming_) openProviders(); break;
             case 2: if (!renaming_ && dialogHasKey()) removeKeyFromDialog(); break;
@@ -8106,7 +8186,7 @@ namespace playground::ui
 
     // Each frame: the card reads the link and the job again when EditorPort::gitPolled moved; a job that ended while
     // the card was closed (or one it did not start) says its outcome in the status, once.
-    void Panel::syncGit()
+    void Panel::syncGit(bool wasOpen)
     {
         // Part 3: COMPARE opened from the Git card's Compare... and closed with no other card open: the card back on that
         // project (its diverged face), the choice one press away.
@@ -8116,7 +8196,7 @@ namespace playground::ui
             if (!dialogOpen())
                 openGit(project);
         }
-        const bool wasOpen = git_.isOpen();
+        wasOpen = wasOpen || git_.isOpen();
         if (git_.poll())
             dirty_ = true;
         if (const std::string n = git_.takeNotice(); !n.empty())
@@ -8129,13 +8209,9 @@ namespace playground::ui
         {
             // Part 3: COMPARE, the project's newest version against their side (from memory: DiffCard::kTheirs).
             int latest = 0;
-            for (const ProjectEntry& e : projectList_)
+            for (const ProjectEntry& e : port_.projectsPolled())
                 if (e.name == theirs)
                     latest = e.latest;
-            if (latest == 0)
-                for (const ProjectEntry& e : port_.projectsPolled())
-                    if (e.name == theirs)
-                        latest = e.latest;
             git_.close();
             openCompare(theirs, latest, DiffCard::kTheirs);
             if (compare_.isOpen())
@@ -8148,20 +8224,36 @@ namespace playground::ui
         }
     }
 
-    chat::BranchMark Panel::projectBranch() const
+    // The project pill's git mark while the explorer is away: the listing read when the project open or its version, a
+    // link, or what the store's Reader read changed, and every kProjectsPoll s while the project is linked (another
+    // instance's saves).
+    void Panel::syncBranch(const ProjectState& st, double nowSec)
+    {
+        const uint64_t git = port_.gitPolled(), read = port_.projectsRead();   // before the listing: a change meanwhile reads it again
+        if (st.name == branchOf_ && st.version == branchVersion_ && git == branchGit_ && read == branchRead_
+            && !(branch_.on && nowSec - branchAt_ > kProjectsPoll))
+            return;
+        takeBranch(st, st.name.empty() || isFactoryName(st.name) ? std::vector<ProjectEntry>() : port_.projectsPolled(), git, read, nowSec);
+    }
+
+    // The mark from a listing just read (syncExplorer's, or syncBranch's), at these revisions: the project open's entry.
+    void Panel::takeBranch(const ProjectState& st, const std::vector<ProjectEntry>& projects, uint64_t git, uint64_t read, double nowSec)
     {
         chat::BranchMark b;
-        if (presetsOf_.empty())
-            return b;
-        for (const ProjectEntry& e : projectList_)
-            if (e.name == presetsOf_ && e.git)
-            {
-                b.on = true;
-                b.ahead = e.ahead;
-                b.behind = e.behind;
-                b.remote = e.remote;
-            }
-        return b;
+        for (const ProjectEntry& e : projects)
+            if (e.name == st.name && e.git)
+                b = { true, e.ahead, e.behind, e.remote };
+        if (b.on != branch_.on || b.ahead != branch_.ahead || b.behind != branch_.behind || b.remote != branch_.remote)
+        {
+            ++layoutRevision_;                           // the pill's accessibility description
+            dirty_ = true;
+        }
+        branch_ = std::move(b);
+        branchOf_ = st.name;
+        branchVersion_ = st.version;
+        branchGit_ = git;
+        branchRead_ = read;
+        branchAt_ = nowSec;
     }
 
     void Panel::openExport(const std::string& project)
@@ -8331,6 +8423,13 @@ namespace playground::ui
 
     bool Panel::openSettings(const std::string& page)
     {
+        if (role_ == Role::code)                         // the card is the editor's window's: the chat it reads is there
+        {
+            const bool opened = peer_ != nullptr && peer_->openSettings(page);
+            if (windowHooks_.raise)
+                windowHooks_.raise();
+            return opened;
+        }
         if (picker_.isOpen())                            // the app's Settings... over the presets' list: it goes
         {
             picker_.close();
@@ -9390,7 +9489,7 @@ namespace playground::ui
 
         const chat::Palette pal = chat::palette(th);
         // The top bar: the product's mark, its name and kind; the project, the view's switch, the theme (items); the
-        // load (the CPU's share), red while the output guard acts.
+        // load (the CPU's share), or the output guard's words in its place, in red, while it acts.
         {
             const funkgui::Canvas::Scope s(c, kHeaderTextTag, false);
             const funkgui::Rect bar{ kMargin, kTopBarY, contentW, kTopBarH };
@@ -9430,16 +9529,13 @@ namespace playground::ui
             const funkgui::Rect panel = static_cast<const ButtonItem&>(*items_[static_cast<std::size_t>(panelViewItem_)]).bounds();
             c.rrect(code.x - 3.0f, code.y - 3.0f, panel.right() - code.x + 6.0f, code.h + 6.0f, 0.5f * (code.h + 6.0f), pal.raised,
                     1.0f, pal.cardEdge);
-            // The load, the snowflake left of it while the dials are frozen (an item: FrozenItem), the alerts left of that.
+            // The load, or the alerts' words in its place (AlertsItem: the whole words and the load in the footer), the
+            // snowflake left of it while the dials are frozen (an item: FrozenItem).
             const funkgui::Rect theme = static_cast<const ButtonItem&>(*items_[static_cast<std::size_t>(gearItem_)]).bounds();   // the gear, left of the theme
             const bool alarm = port_.alerts() != 0;
             const funkgui::Col ink = alarm ? pal.danger : pal.faint;
-            const MeterPlaces m = meterPlaces(theme.x, c.textWidth(meterLoad_.c_str(), chat::kSmall), frozenShown_,
-                                              c.textWidth("   ", chat::kSmall));
-            const float top = c.capCentreTop(mid, chat::kSmall);
-            c.text(meterLoad_.c_str(), m.loadRight, top, chat::kSmall, ink, funkgui::Align::right);
-            if (!meterAlerts_.empty())
-                c.text(meterAlerts_.c_str(), m.alertsRight, top, chat::kSmall, ink, funkgui::Align::right);
+            const MeterPlaces m = meterPlaces(theme.x, c.textWidth(meterShown().c_str(), chat::kSmall));
+            c.text(meterShown().c_str(), m.right, c.capCentreTop(mid, chat::kSmall), chat::kSmall, ink, funkgui::Align::right);
         }
 
         // The program's card: its header's status (a light, and what the last run did), left of its actions.
@@ -9736,8 +9832,8 @@ namespace playground::ui
     // ---- input --------------------------------------------------------------------------------------------------------
     int Panel::itemAt(funkgui::Point p) const
     {
-        if (dialogOpen())
-            return -1;                                   // the dialog covers the panel
+        if (dialogOpen() || offer_.contains(p, width_, height_))
+            return -1;                                   // the dialog covers the panel, the website's offer its box
         // A band over a card's edge, before the cards' items; but under the code editor's overlays, which the items'
         // order lets reach a point first, as before the edges were.
         if (editorItem_ < 0 || !(items_[static_cast<std::size_t>(editorItem_)]->shown() && files().overlayAt(p)))
@@ -9788,6 +9884,7 @@ namespace playground::ui
         pointer_ = { e.x, e.y };
         hasPointer_ = true;
         windowPress_ = false;
+        guiBarClick_ = false;
         // The middle button (FunkGui F1) reaches only an item that takes it (Item::takesButtons: the Schematic view's
         // canvas pans or zooms with it), its drag and release with it; anywhere else, a card included, it does nothing.
         if (e.button == funkgui::Button::middle)
@@ -9826,7 +9923,7 @@ namespace playground::ui
                           [this] { afterExport(true); });
             else if (git_.isOpen())
                 pressCard([this] { return git_.isOpen(); }, [this] { git_.pointerDown(pointer_, width_, height_); },
-                          [this] { syncGit(); });
+                          [this] { syncGit(true); });
             else if (name_.isOpen())
                 pressCard([this] { return name_.isOpen(); }, [this] { name_.pointerDown(pointer_, width_, height_); },
                           [this] { afterName(true); });
@@ -9864,6 +9961,7 @@ namespace playground::ui
         }
         // A .gui interface's bar (Scroll.h): its thumb drags, a press on its track jumps first.
         guiBarPress_ = !e.popup && !panelSpec_.gui.empty() && guiView_->pressBar(panelSpec_, pointer_);
+        guiBarClick_ = guiBarPress_;
         if (guiBarPress_)
         {
             pressed_ = -1;
@@ -10010,7 +10108,8 @@ namespace playground::ui
                                                          // button's presses were the item's that takes them
         // The double-click's second press went to the window (dragWindow), which may have zoomed or minimised since:
         // its release, and so this, comes where the pointer now is over the panel, and is no click of the panel's.
-        if (windowPress_ || closingPress_)
+        // A press on a .gui interface's bar was the bar's: the control it lies over takes no double-click.
+        if (windowPress_ || closingPress_ || guiBarClick_)
             return;
         if (keyOpen_ || settings_.isOpen())
             return;
@@ -10067,6 +10166,8 @@ namespace playground::ui
             picker_.wheel(e, width_, height_);
             return true;
         }
+        if (offer_.contains({ e.x, e.y }, width_, height_))
+            return true;                                 // its box is its own: nothing behind it turns or scrolls
         const int i = itemAt({ e.x, e.y });
         // A .gui interface taller or wider than its area scrolls, but for a control under the pointer (it takes the
         // wheel itself).
@@ -10144,7 +10245,7 @@ namespace playground::ui
         if (git_.isOpen())
         {
             git_.key(e, host_, width_, height_);
-            syncGit();
+            syncGit(true);
             dirty_ = true;
             return true;
         }
@@ -10208,8 +10309,13 @@ namespace playground::ui
             return true;
         }
         // Cmd-J: the panel under the code shown or hidden (the status line's Panel switch), in the CODE view (the code
-        // window has no panel under its code).
-        if (e.key == funkgui::Key::character && e.mods.cmd && !e.mods.shift && !e.mods.alt && !e.mods.ctrl
+        // window has no panel under its code). Off the Mac the hosts say cmd and ctrl of the one key, Ctrl.
+#if defined(__APPLE__)
+        const bool ctrlToo = e.mods.ctrl;
+#else
+        const bool ctrlToo = false;
+#endif
+        if (e.key == funkgui::Key::character && e.mods.cmd && !e.mods.shift && !e.mods.alt && !ctrlToo
             && (e.ch == 'j' || e.ch == 'J'))
         {
             if (full() || role_ == Role::code)
@@ -10550,20 +10656,26 @@ namespace playground::ui
         }
         if (keyOpen_)
         {
-            if (id == kKeySaveId)
-                saveKeyFromDialog();
-            else if (id == kKeyCancelId)
-                closeKeyDialog();
-            else if (id == kKeyRemoveId && dialogHasKey() && !renaming_)
-                removeKeyFromDialog();
-            else if (id == kKeyProviderId && !renaming_)
-                openProviders();
-            else if (id == kKeyBaseId && !renaming_)
-                dialogField_ = 1;
-            else if (id == kKeyModelId && !renaming_)
-                dialogField_ = 2;
-            else if (id == kKeyFieldId && !renaming_)
-                dialogField_ = 0;
+            // A focus gives a button the keys (Items.h), any other action presses it; a field takes them off a button.
+            const int button = id == kKeyProviderId && !renaming_                  ? 1
+                             : id == kKeyRemoveId && dialogHasKey() && !renaming_ ? 2
+                             : id == kKeyCancelId                                 ? 3
+                             : id == kKeySaveId                                   ? 4
+                                                                                  : 0;
+            const int field = id == kKeyFieldId               ? 0
+                            : id == kKeyBaseId && !renaming_  ? 1
+                            : id == kKeyModelId && !renaming_ ? 2
+                                                              : -1;
+            if (button != 0 && a == funkgui::A11yAction::focus)
+                dialogControl_ = button;
+            else if (button != 0)
+                pressDialogControl(button);
+            else if (field >= 0)
+            {
+                dialogControl_ = 0;
+                if (!renaming_)
+                    dialogField_ = field;
+            }
             dirty_ = true;
             return;
         }
@@ -10576,7 +10688,7 @@ namespace playground::ui
         if (git_.isOpen())
         {
             git_.a11yAction(id, a, width_, height_);
-            syncGit();
+            syncGit(true);
             dirty_ = true;
             return;
         }

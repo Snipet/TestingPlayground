@@ -31,13 +31,15 @@
 //            the keys; the change buttons do the same
 //   SCROLL   the wheel, End and Home scroll the rows as the code does (Scroll.h)
 //   KEYS     Tab the next pill
-//   A11Y     the sides as combo boxes, the swap, the change buttons, the pills; its ids in a range of their own
+//   A11Y     the sides as combo boxes, the swap, the change buttons, the pills; its ids in a range of their own; a
+//            screen reader moving over them presses nothing
 //   OPENS    Open v1 over the editor's changes asks first (Open anyway), the second click opens it and closes the card
 //   AB       A/B... closes it and starts A/B with these two sides
 //   READING  a file another rewrote: "Reading version 1..." in the view's place, nothing read whole on this thread,
 //            then the diff once the Reader has read it
 //   SPEED    the diff of two files of 4,000 lines with changes spread through them, made on this thread: its time
 #include "Probe.h"
+#include "Reader.h"
 
 #include "Audio.h"
 
@@ -493,6 +495,10 @@ PROBE(gui, diff)
         }
         P.eq("a11y.items", left && right && swap && next && pill ? 1 : 0, 1);
         P.eq("a11y.ids_apart", apart && own ? 1 : 0, 1);
+        // A screen reader moving over the card (the sides, the swap, the pills, Open, Close) presses nothing.
+        const int left0 = card.side(0), right0 = card.side(1), menus = host.log.menuRequests, file = v.file();
+        probe::focusEvery(host, panel);
+        P.eq("a11y.focus_presses_nothing", card.isOpen() && card.side(0) == left0 && card.side(1) == right0 && host.log.menuRequests == menus && v.file() == file ? 1 : 0, 1);
     }
 
     // ---- PAPER, sizes ----------------------------------------------------------------------------------------------------

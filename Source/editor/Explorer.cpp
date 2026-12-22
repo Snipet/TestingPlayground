@@ -203,7 +203,8 @@ namespace playground::ui
             ++revision_;
             return;
         }
-        if (const Hit* h = hitAt({ e.x, e.y }))
+        // A double-click's second press closes nothing: the row closed went, and the one under it came to the pointer.
+        if (const Hit* h = hitAt({ e.x, e.y }); h != nullptr && !(h->part == Part::close && e.clicks > 1))
             act(*h, false);
     }
 
@@ -548,7 +549,7 @@ namespace playground::ui
         }
     }
 
-    bool ExplorerItem::a11yAction(uint32_t id, funkgui::A11yAction, double, funkgui::GestureController&)
+    bool ExplorerItem::a11yAction(uint32_t id, funkgui::A11yAction a, double, funkgui::GestureController&)
     {
         if (id <= base_ || id >= base_ + 1 + static_cast<uint32_t>(kSections) * kStride)
             return false;
@@ -568,7 +569,8 @@ namespace playground::ui
                     if (const Row& row = groups_[static_cast<std::size_t>(g)].rows[static_cast<std::size_t>(h.row)];
                         (row.heading && row.fold == 0) || row.note == 1)
                         return false;
-                act(h, false);
+                if (a != funkgui::A11yAction::focus)
+                    act(h, false);
                 return true;
             }
         }

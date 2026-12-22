@@ -409,8 +409,8 @@ namespace playground
         void newChat() override;
         ChatList chatList() const override;
         bool openChat(const std::string& id) override;
-        void renameChat(const std::string& title) override;
-        void deleteChat() override;
+        bool renameChat(const std::string& title, const std::string& id = {}) override;
+        bool deleteChat(const std::string& id = {}) override;
         std::shared_ptr<const UsageView> usage(usage::Range range) override;
         void resetUsage() override;
         // Probes only: how long a view of usage() stands before it is read again with nothing else moved (another

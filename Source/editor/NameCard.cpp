@@ -206,8 +206,8 @@ namespace playground::ui
 
     bool NameCard::a11yAction(uint32_t id, funkgui::A11yAction a, float width, float height)
     {
-        if (a != funkgui::A11yAction::press && a != funkgui::A11yAction::focus)
-            return false;
+        if (a != funkgui::A11yAction::press && !(a == funkgui::A11yAction::focus && id == kFieldId))
+            return false;                                // a focus takes the field and presses nothing (Items.h)
         const Places at = places(width, height);
         if (id == kSaveId)
             pointerDown({ at.save.centreX(), at.save.centreY() }, width, height);

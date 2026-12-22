@@ -7,12 +7,14 @@
 //   OFFER    a new editor with neither question answered shows the offer, both lines ticked; a click unticks one; it
 //            stops nothing (Cmd-J reaches the panel behind it, a click outside it reaches the gear); while a modal card
 //            (Settings) shows it is not drawn; it fits the least window; Allow stores a yes for the ticked line and a no
-//            for the other, closes and says so; a second editor shows none
+//            for the other, closes and says so; a second editor shows none; a dial its box covers keeps its value under
+//            a double-click and the wheel there
 //   NOTNOW   (Paper) Not now: the update check "later", the factory projects unasked, said in the status; no offer in
 //            the next editor; the Network page's switches make either a yes again
 //   PILL     once the check answers with a newer version (the build's next minor, kNewer): the pill in the top bar
 //            ("<newer> is out"), clear of the project's pill, and the status line's "VERSION <newer> IS OUT" once a
-//            process (not again in a second editor); nothing opens by itself
+//            process (not again in a second editor), and so when an earlier check found it before any editor opened,
+//            over a host's own clock; nothing opens by itself
 //   CARD     the pill opens the update card (modal); Escape and a click outside close it (Later); Download hands the
 //            site's /download to the processor's hook and closes; Skip this version takes the pill away
 //   WHEN     the Network page's words for a check's time in a zone whose clocks went forward the day before: today,
@@ -42,6 +44,7 @@
 // .network.failed.png, .network.off.png, .network.least.png, .network.later.paper.png, .whatsnew.png,
 // .whatsnew.scrolled.png, .whatsnew.link.png, .whatsnew.least.png, .whatsnew.settings.paper.png,
 // .whatsnew.several.paper.png, .whatsnew.several.scrolled.paper.png
+#include "Cadence.h"
 #include "Probe.h"
 
 #include "editor/Panel.h"
@@ -602,6 +605,84 @@ PROBE(gui, updates)
             P.eq("notnow.never_again", next.offerCard().isOpen() ? 1 : 0, 0);
         }
         funkgui::UiPreferences::get().setTheme(0);
+    }
+
+    // ---- OFFER over a dial --------------------------------------------------------------------------------------------
+    {
+        Home home(base.getChildFile("over"));
+        pg::Processor processor;
+        pg::EditorPort& port = processor.editorPort();
+        std::string params;
+        for (int k = 0; k < 32; ++k)
+            params += "    param float d" + std::to_string(k) + " [[fminus::range(0, 1)]] [[fminus::default(0)]];\n";
+        const pg::Sources files{ { pg::kProgramName,
+                                   pg::product::kIsInstrument
+                                       ? "module Voice\n{\n" + params + "    void start(float n, float v) {}\n    bool process(float* restrict "
+                                             "left, float* restrict right, int n) { return false; }\n};\n"
+                                       : "module Effect\n{\n" + params + "    void process(float* restrict left, float* restrict right, int n) {}\n};\n" } };
+        port.setDraft({ files, 0 });
+        port.run(files);
+        processor.settle();
+        pg::ui::Panel panel(processor.ports(), port);
+        funkgui::HeadlessHost host(panel, 0, 2.0f);
+        pg::ui::OfferCard& offer = panel.offerCard();
+        (void)tickUntil(host, [&] { return offer.isOpen(); });
+        host.settle();
+        const pg::ui::OfferCard::Places at = offer.places(static_cast<float>(panel.width()), static_cast<float>(panel.height()));
+        int under = -1;
+        for (int c = 0; c < 32 && under < 0; ++c)
+            if (const auto p = panel.centreOfDial(c); p && at.box.contains(*p) && !at.allow.contains(*p) && !at.notNow.contains(*p))
+                under = c;
+        P.eq("offer.over_a_dial", offer.isOpen() && under >= 0 ? 1 : 0, 1);
+        if (under >= 0)
+        {
+            funkgui::ParamPort& dial = *processor.ports()[static_cast<std::size_t>(under)];
+            dial.beginGesture();
+            dial.setValue01(0.7f);
+            dial.endGesture();
+            host.tick(2);
+            const funkgui::Point p = *panel.centreOfDial(under);
+            host.wheel(p.x, p.y, 1.0f);
+            host.tick(2);
+            P.near("offer.wheel_is_its_own", static_cast<double>(dial.value01()), 0.7, 1.0e-4);
+            host.doubleClick(p.x, p.y);
+            host.tick(2);
+            P.near("offer.double_click_is_its_own", static_cast<double>(dial.value01()), 0.7, 1.0e-4);
+            P.eq("offer.over_a_dial_stays", offer.isOpen() ? 1 : 0, 1);
+        }
+    }
+
+    // ---- PILL, the version known before the editor opens (app.json's, from an earlier check) --------------------------
+    {
+        const std::string known = "99.0.1";              // one this process has not said yet
+        const juce::File dir = base.getChildFile("known");
+        (void)dir.createDirectory();
+        dir.getChildFile("app.json").replaceWithText("{\"format\":\"funk-playground-app\",\"version\":1,\"updates\":\"yes\",\"checkedMs\":"
+                                                     "1799999999000,\"latest\":{\"version\":\"" + juce::String(known)
+                                                     + "\",\"date\":\"2026-11-20\",\"summary\":\"x\"}}");
+        dir.getChildFile("factory.json").replaceWithText("{\"format\":\"funk-playground-factory-consent\",\"version\":1,\"factory\":\"no\"}");
+        Home home(dir);
+        pg::Processor processor;
+        pg::EditorPort& port = processor.editorPort();
+        for (const auto by = std::chrono::steady_clock::now() + probe::kWorkWait;
+             !port.updateState().loaded && std::chrono::steady_clock::now() < by;)
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        P.eq("pill.known.before", port.updateState().newer ? 1 : 0, 1);
+        const auto opened = [&] {
+            pg::ui::Panel panel(processor.ports(), port);
+            probe::UptimeHost clock;
+            panel.attach(clock);
+            bool said = false;
+            for (int k = 0; k < 6; ++k)
+            {
+                panel.tick(1.0f / 60.0f);
+                clock.now += 1.0 / 60.0;
+                said = said || panel.statusText() == "VERSION " + known + " IS OUT";
+            }
+            return said && panel.centreOfUpdatePill().has_value();
+        };
+        P.eq("pill.known.said", opened() ? 1 : 0, 1);
+        P.eq("pill.known.once", opened() ? 1 : 0, 0);
     }
 
     // ---- A picture's Panel never makes the offer, nor tells the processor an editor opened ---------------------------
