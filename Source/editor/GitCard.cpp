@@ -64,8 +64,13 @@ namespace playground::ui
             return;
         }
         open_ = true;
-        mode_ = Mode::project;
         project_ = project;
+        if (watching_ && jobProject_.empty() && port_.gitState().busy)
+        {
+            openAdd();                                   // this card's own Add still runs: its Cancel first, then Back
+            return;
+        }
+        mode_ = Mode::project;
         remote_.set({}, kRemoteLength);
         branch_.set("main", kBranchLength);
         branch_.allSelected = false;
@@ -250,6 +255,19 @@ namespace playground::ui
         return s;
     }
 
+    // What runs now (another project's job, or Settings', said to be so), the outcome, a question, or git not found.
+    std::string GitCard::said() const
+    {
+        if (state_.busy)
+        {
+            const std::string doing = state_.doing.empty() ? std::string("Git is running...") : state_.doing;
+            return cancels() ? doing : "Git is busy with something else: " + doing;
+        }
+        if (line_.empty() && state_.looked && state_.gitPath.empty())
+            return state_.gitWhy;
+        return line_;
+    }
+
     std::string GitCard::label(Button b) const
     {
         const bool linked = mode_ == Mode::project && link_.linked;
@@ -261,7 +279,7 @@ namespace playground::ui
             case Button::check: return diverged ? "Compare..." : linked ? "Check" : "";
             case Button::show: return linked && !diverged ? "Show folder" : "";   // diverged: the three ways' room
             case Button::disconnect: return linked ? (askDisconnect_ ? "Disconnect it" : "Disconnect...") : "";
-            case Button::close: return state_.busy && watchingHere() ? "Cancel" : "Close";
+            case Button::close: return cancels() ? "Cancel" : "Close";
             case Button::other: return mode_ == Mode::add ? (project_.empty() ? "" : "Back") : linked ? "" : "Add from Git...";
             case Button::none: break;
         }
@@ -360,7 +378,7 @@ namespace playground::ui
         switch (b)
         {
             case Button::close:
-                if (state_.busy && watchingHere())
+                if (cancels())
                 {
                     port_.cancelGit();
                     line_ = "Cancelling...";
@@ -614,30 +632,17 @@ namespace playground::ui
             }
         }
 
-        // The line over the buttons: what runs now, its outcome, a question, or git not found.
-        std::string said = line_;
-        bool bad = failed_;
-        if (state_.busy)
+        // The line over the buttons: an error's when a job failed or git was not found (said with no line_ of its own).
+        if (const std::string text = said(); !text.empty())
         {
-            said = state_.doing.empty() ? std::string("Git is running...") : state_.doing;
-            if (!watchingHere())
-                said = "Git is busy with something else: " + said;
-            bad = false;
-        }
-        else if (said.empty() && state_.looked && state_.gitPath.empty())
-        {
-            said = state_.gitWhy;
-            bad = true;
-        }
-        if (!said.empty())
-        {
-            const std::vector<std::string> lines = wrapped(c, asciiText(said), chat::kSmall, at.line.w - 4.0f);
+            const bool bad = !state_.busy && (failed_ || line_.empty());
+            const std::vector<std::string> lines = wrapped(c, asciiText(text), chat::kSmall, at.line.w - 4.0f);
             const std::size_t n = std::min<std::size_t>(lines.size(), kLineRows);
             const float y0 = at.line.bottom() - static_cast<float>(n) * 16.0f;
             for (std::size_t i = 0; i < n; ++i)
             {
-                const std::string text = i + 1 == n && lines.size() > n ? fitText(c, lines[i] + " ...", chat::kSmall, at.line.w) : lines[i];
-                c.text(text.c_str(), x + 2.0f, c.capCentreTop(y0 + static_cast<float>(i) * 16.0f + 8.0f, chat::kSmall), chat::kSmall,
+                const std::string shown = i + 1 == n && lines.size() > n ? fitText(c, lines[i] + " ...", chat::kSmall, at.line.w) : lines[i];
+                c.text(shown.c_str(), x + 2.0f, c.capCentreTop(y0 + static_cast<float>(i) * 16.0f + 8.0f, chat::kSmall), chat::kSmall,
                        bad ? p.danger : askDisconnect_ ? p.text : p.soft);
             }
         }
@@ -721,14 +726,14 @@ namespace playground::ui
                 out.push_back(std::move(it));
             }
         }
-        if (!line_.empty() || state_.busy)
+        if (std::string text = said(); !text.empty())
         {
             funkgui::A11yItem it;
             it.id = kLineId;
             it.parent = kBoxId;
             it.role = funkgui::A11yRole::staticText;
             it.bounds = at.line;
-            it.title = state_.busy ? state_.doing : line_;
+            it.title = std::move(text);
             out.push_back(std::move(it));
         }
         const auto button = [&](uint32_t id, Button b) {

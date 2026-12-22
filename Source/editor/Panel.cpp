@@ -9508,8 +9508,9 @@ namespace playground::ui
         else if (export_.isOpen())
             std::snprintf(line, sizeof line, "EXPORT   TAB THE NEXT FIELD   A PILL TOGGLES   ESCAPE KEEPS THE INFO AND CLOSES");
         else if (git_.isOpen())                          // package 05
-            std::snprintf(line, sizeof line, git_.running() ? "GIT   CANCEL STOPS IT   ESCAPE CLOSES (IT GOES ON)"
-                                                            : "GIT   TAB THE NEXT FIELD   RETURN PRESSES THE FIRST BUTTON   ESCAPE CLOSES");
+            std::snprintf(line, sizeof line, git_.cancels()   ? "GIT   CANCEL STOPS IT   ESCAPE CLOSES (IT GOES ON)"
+                                             : git_.running() ? "GIT   ITS BUTTONS WAIT FOR ANOTHER GIT JOB   ESCAPE CLOSES"
+                                                              : "GIT   TAB THE NEXT FIELD   RETURN PRESSES THE FIRST BUTTON   ESCAPE CLOSES");
         else if (name_.isOpen())
             std::snprintf(line, sizeof line, "NAME   RETURN SAVES IT (EMPTY: ITS NUMBER'S)   ESCAPE CANCELS");
         else if (update_.isOpen())
@@ -9746,7 +9747,7 @@ namespace playground::ui
             else if (keyOpen_)
                 pressCard([this] { return keyOpen_; }, [this] { keyDialogPointerDown(pointer_); }, [] {});
             else if (export_.isOpen())
-                pressCard([this] { return export_.isOpen(); }, [this] { export_.pointerDown(pointer_, width_, height_); },
+                pressCard([this] { return export_.isOpen(); }, [this, &e] { export_.pointerDown(pointer_, width_, height_, e.clicks); },
                           [this] { afterExport(true); });
             else if (git_.isOpen())
                 pressCard([this] { return git_.isOpen(); }, [this] { git_.pointerDown(pointer_, width_, height_); },

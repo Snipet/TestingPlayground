@@ -61,6 +61,7 @@
 //             lights the kind's for one kept in another case (writing nothing); sixteen long tags, and one that holds a
 //             comma, kept as they are with nothing typed (nothing said), the latter while the description is edited; edits
 //             it cannot keep (the project deleted meanwhile) hold it open once, saying why, and closing again leaves them
+//             (a held Escape and a double-click, on Done or outside, close once)
 //   BULK      three chosen, Export...: EXPORT for the three (the bulk card), one .zip asked for under a free name, its
 //             progress while the job runs (EXPORTING in the status), then "Exported 3 projects to"; the bundle's path
 //             again refused (an export never replaces a file), the file as it was; Cancel while it runs: no file; the
@@ -1516,7 +1517,30 @@ PROBE(gui, projects)
         host.keys("escape");
         host.settle();
         std::printf("ask: %s\n", card.why().c_str());
-        P.eq("ask.export_unkept_stays_once", gone && card.isOpen() && card.why().find("Not kept") == 0 && card.info().description == "Lost" ? 1 : 0, 1);
+        // What closes it comes first: the line's end is cut when the reason is long.
+        const auto stays = [&](const std::string& description) {
+            return card.isOpen() && card.why().find("Not kept (close again to leave the edits): ") == 0 && card.info().description == description;
+        };
+        P.eq("ask.export_unkept_stays_once", gone && stays("Lost") ? 1 : 0, 1);
+        // One gesture is one close: a held Escape's repeats, and a double-click's second press (on Done, outside the
+        // card), leave no edits; each edit typed since is asked about anew.
+        for (int i = 0; i < 5; ++i)
+        {
+            host.keys("escape");
+            host.tick(i == 0 ? 20 : 2);                  // the wait before the first repeat, then their rate
+        }
+        P.eq("ask.export_unkept_held_escape", stays("Lost") ? 1 : 0, 1);
+        host.settle();
+        typeText(host, "s");
+        const funkgui::Rect done = card.places(W, H).done;
+        host.doubleClick(done.centreX(), done.centreY());
+        host.settle();
+        P.eq("ask.export_unkept_double_done", stays("Losts") ? 1 : 0, 1);
+        typeText(host, "s");
+        host.doubleClick(4.0f, H - 4.0f);
+        host.settle();
+        P.eq("ask.export_unkept_double_outside", stays("Lostss") ? 1 : 0, 1);
+        host.tick(60);
         host.keys("escape");
         host.settle();
         P.eq("ask.export_unkept_closes", !card.isOpen() && panel.statusText().find("INFO NOT KEPT") != std::string::npos ? 1 : 0, 1);

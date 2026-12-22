@@ -10,7 +10,8 @@
 //   Export source (.zip)       the code, a README and project.json, to read and edit anywhere
 //   Export package (.fmpack)   everything in one compressed file, for another playground's PROJECTS, Import...
 //   Done         or Escape: the info kept with the project (when a field was edited), the card closed. Edits that cannot
-//                be kept hold it open once, saying why; closing again leaves them
+//                be kept hold it open once, saying why; closing again leaves them, by a press of its own (a double-click's
+//                second press and a held Escape's repeats are the first one's)
 // An export keeps the info first, then asks the Panel for a save chooser (takeWant); the Panel writes the file and says
 // how it went (exported). Tab moves between the fields; Return to the next. While it is open it takes every pointer
 // event and key. A factory project's (isFactoryName) is read-only: its info shown as it is, no field or pill taking an
@@ -70,7 +71,8 @@ namespace playground::ui
         bool isOpen() const noexcept { return open_; }
         void open(const std::string& project);           // its info and versions read (the store's cache)
         void open(const std::vector<std::string>& projects);   // one: open(project); more: the bulk card
-        void close();                                    // the info kept when a field was edited
+        void close(bool again = true);                   // the info kept when a field was edited; `again`: this may be the
+                                                         // second close, which leaves the edits that cannot be kept
         // While open, each frame: once the store's Reader has read a file (EditorPort::projectsRead), the info again from
         // the cache: a project it lacked when the card opened is filled in, one another process changed shows as it is
         // now, unless the fields have been edited since (they stay as typed). Whether it changed.
@@ -86,7 +88,7 @@ namespace playground::ui
         };
         Places places(float width, float height) const;
 
-        void pointerDown(funkgui::Point p, float width, float height);
+        void pointerDown(funkgui::Point p, float width, float height, int clicks = 1);
         void key(const funkgui::KeyEvent& e, funkgui::HostServices* host, float width, float height);
         funkgui::Cursor cursor(funkgui::Point p, float width, float height) const;
         void draw(funkgui::Canvas& c, const funkgui::Theme& th, float width, float height, funkgui::Point pointer,
@@ -124,7 +126,8 @@ namespace playground::ui
         void focusOn(Field f);
         void read();                                      // its info and counts, from the store's cache
         bool locked() const noexcept { return readOnly_ || reading_ || bulk(); }   // no field takes an edit
-        bool keepInfo();                                  // setProjectInfo when a field was edited; false, with why_, on failure
+        // setProjectInfo when a field was edited; false on failure, with why_: `lead`, then the store's reason.
+        bool keepInfo(const char* lead = "Not kept: ");
         void ask(Want w);
 
         EditorPort& port_;
@@ -143,6 +146,7 @@ namespace playground::ui
         ProjectInfo shown_;                               // ... as the fields give it with nothing typed since (a tag that
                                                           // holds a comma reads as two there)
         std::optional<ProjectInfo> unkept_;               // the edits the last close could not keep: the next leaves them
+        double escapeAt_ = -1.0e9;                        // when Escape last came, by the host's clock
         funkgui::text::LineEdit description_, author_, tags_;
         std::string category_;
         std::vector<std::string> genres_;

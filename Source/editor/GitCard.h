@@ -15,7 +15,8 @@
 //               repository it pulls from is said, as its program plays when opened
 //   Close       or Escape, or a press outside the card: a job under way goes on, its outcome in the status line, and git's
 //               words on the card the next time it opens on that project (Add from Git's own, on that face); opened again
-//               before it ends, the card has the job as it left it
+//               before it ends, the card has the job as it left it: a project's on that project, an Add from Git whichever
+//               project the card opens on (its Cancel is on no project's face), Back to that project once it has ended
 // While a job runs (EditorPort::gitState) the card says what it is doing, its buttons wait and Close is Cancel (git
 // killed; what a Connect or an Add made is removed again). After: its outcome, or git's own words when it failed (with
 // what may help: a sandboxed host, an SSH key, a credential helper). Git runs only when a button here is pressed (and
@@ -84,7 +85,8 @@ namespace playground::ui
         const std::string& project() const noexcept { return project_; }
         const GitLink& link() const noexcept { return link_; }
         const GitState& state() const noexcept { return state_; }
-        bool running() const noexcept { return state_.busy; }
+        bool running() const noexcept { return state_.busy; }   // any git job, another project's or Settings' too
+        bool cancels() const { return state_.busy && watchingHere(); }   // Close is Cancel: the job shown is this card's
         const std::string& line() const noexcept { return line_; }
         bool failed() const noexcept { return failed_; }
         bool asking() const noexcept { return askDisconnect_; }
@@ -109,6 +111,7 @@ namespace playground::ui
         void press(Button b);
         void start(const GitJob& job, const std::string& doing);
         std::string stateText() const;                   // "3 versions to push", "Up to date, checked 14:02"
+        std::string said() const;                        // the line over the buttons, drawn and spoken alike
         funkgui::Rect rectOf(const Places& at, Button b) const;
         int commitsShown(const Places& at) const;        // the rows of its box: the newest of the link's
 

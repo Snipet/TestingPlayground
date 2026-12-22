@@ -250,15 +250,14 @@ namespace playground::ui
         return true;
     }
 
-    void ExportCard::close()
+    void ExportCard::close(bool again)
     {
         const ProjectInfo now = info();
         const bool changed = !(now == shown_);
-        const bool kept = keepInfo();
-        if (!kept && unkept_ != now)
+        const bool kept = keepInfo("Not kept (close again to leave the edits): ");   // what to do first: a long reason is cut
+        if (!kept && (unkept_ != now || !again))
         {
             unkept_ = now;                               // the card stays, once, with the edits still in it
-            why_ += " Close again to leave the edits.";
             return;
         }
         if (changed)
@@ -272,7 +271,7 @@ namespace playground::ui
         return { description_.buffer, author_.buffer, category_, split(tags_.buffer), genres_ };
     }
 
-    bool ExportCard::keepInfo()
+    bool ExportCard::keepInfo(const char* lead)
     {
         ProjectInfo now = info();
         if (locked() || now == shown_)                   // a factory project's info stays as it is (and one not read yet
@@ -282,7 +281,7 @@ namespace playground::ui
         std::string why;
         if (!port_.setProjectInfo(project_, now, why))
         {
-            why_ = "Not kept: " + why + ".";
+            why_ = lead + why + ".";
             failed_ = true;
             ++revision_;
             return false;
@@ -433,12 +432,12 @@ namespace playground::ui
         return at;
     }
 
-    void ExportCard::pointerDown(funkgui::Point p, float width, float height)
+    void ExportCard::pointerDown(funkgui::Point p, float width, float height, int clicks)
     {
         const Places at = places(width, height);
         if (!at.box.contains(p))
         {
-            close();                                     // as Done: the Panel drops the press
+            close(clicks <= 1);                          // as Done: the Panel drops the press
             return;
         }
         if (!locked() && at.description.contains(p))
@@ -454,7 +453,7 @@ namespace playground::ui
             if (running_)
                 cancel_ = true;                          // Cancel: the Panel cancels the job, the card stays
             else
-                close();
+                close(clicks <= 1);
         }
         else if (at.source.contains(p))
             ask(Want::source);
@@ -485,7 +484,15 @@ namespace playground::ui
         const int most = focus_ == Field::description ? kDescriptionLength : focus_ == Field::author ? kAuthorLength : kTagsLength;
         funkgui::text::LineEdit& f = field(focus_);
         if (e.key == Key::escape)
-            close();
+        {
+            // A key's event does not say it is a repeat: held, they come closer together than this (about half a second
+            // before the first).
+            constexpr double kHeld = 0.75;
+            const double now = host != nullptr ? host->nowSeconds() : 0.0;
+            const bool held = host != nullptr && now - escapeAt_ < kHeld;
+            escapeAt_ = now;
+            close(!held);
+        }
         else if (locked())
             return;                                      // no field takes a key
         else if (e.key == Key::tab || e.key == Key::enter)

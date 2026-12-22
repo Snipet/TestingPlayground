@@ -1172,7 +1172,7 @@ To add one, add a file there whose first line is `// <Title>: what it is`.
   `project.json` keeps one item a line and no version number, time or note, so two sides that changed different dials
   or files merge cleanly. **Check** fetches and counts. Closing the card lets what git is doing go on: the status line
   says how it went, and the card opened on that project again has it still under way (**Cancel** too) or says how it
-  ended, in git's own words when it failed.
+  ended, in git's own words when it failed. An Add from Git under way shows whichever project the card is opened on.
   **Show folder** shows the working folder, **Disconnect** (asked first) removes the link and leaves the project and the
   folder. **Add from Git...** (the card's other face, or Git... with no project chosen) clones a repository into a new
   folder and adds its newest commit as a new project, linked. A linked project has a small branch mark after its name
