@@ -3,7 +3,8 @@
 // plugin.mcp: Claude Desktop's way into the plugin (plugin/McpLink.h, mcp/Main.cpp), in a folder of the probe's own:
 //   CLAIM    a socket's number: an instance listening and never accepting, its queue full, skipped at once (the next
 //            number; skipped, saying why, where a full queue refuses as nobody listening does: macOS); a socket removed by its own instance alone; the folder's claim lock one at a time, a scan
-//            clearing nothing while a claim holds it, and a stale socket once it is free
+//            clearing nothing while a claim holds it, and a stale socket once it is free; no program this process
+//            starts holds a socket of ours (close-on-exec: listening, connected, accepted, the wake-up's pair)
 //   LINK     a processor listens on a private socket in the folder (0600, the folder 0700) and leaves tools.json and
 //            guide.md there; info names its kind, plugin and files; a request whose handling throws (fminus/Failure.h's
 //            seam) is answered in words and the next is answered; tools are the chat's, but ask_user and
@@ -43,7 +44,8 @@
 //   CALL     write_file through the socket writes the processor's draft (the chat's card notes Claude Desktop once);
 //            run_program compiles and plays it; a dial set reads back at once (before the message thread applies it);
 //            read_file gives it back (after its line count and version); view_panel answers with a PNG (drawn by the
-//            GPU, its text says; on Linux by SoftRaster, saying why); an unknown tool, and ask_user, are errors;
+//            GPU, its text says; on Linux by SoftRaster, saying why), its arguments an empty array (an empty map as some
+//            languages write it) no harm; an unknown tool, and ask_user, are errors;
 //            tune_dials refuses a metric that is none, naming the plugin's
 //   WAVE     on a second connection, with a slow program in the editor: get_status and info answered while a tune runs
 //            (each reply a whole line); the tune cancelled, its dial as it was (another call cancelled right after it
@@ -64,7 +66,8 @@
 //            true), the annotations without a title or a read-only tool's destructiveHint; a client of 2025-03-26 gets each title in the annotations; the reply's line, what
 //            Claude Desktop receives,
 //            at most kToolsBound bytes: its size and the slack printed), list_instances naming this processor by its name,
-//            get_status and write_file routed to it, playground_guide (its start, a part, and the debugging part naming the
+//            get_status and write_file routed to it, arguments that are an empty array taken as none,
+//            playground_guide (its start, a part, and the debugging part naming the
 //            headless renderer beside the server with its path); the processor then knows
 //            Claude Desktop is connected, and its port says so with its name; the prompts (Make a sound, Improve the
 //            sound, Explain the sound, Fix what I hear), one filled in with the user's words, fix_what_i_hear naming no
@@ -73,14 +76,16 @@
 //            list_instances and get_status answer meanwhile; the plugin stops the tune (its dial as it was) and stays
 //            reachable
 //   STUCK    an instance that never reads (a socket nobody accepts on): a large call to it waits in the server's
-//            outbox, a ping is answered meanwhile, and the call is answered at its deadline
+//            outbox, a ping is answered meanwhile, and the call is answered at its deadline; one whose queue is full
+//            when the server looks for it passed over (skipped where such a queue refuses: macOS); one whose number
+//            another took while its old connection stays open (a program its host started holds it): the new one reached
 //   MATCH    a second processor, on the track "Bass Line" with the project "Moog Bass": `instance` reaches it by its
 //            name, by "2", by its track's name in another case, by part of its project's; a word matching nothing
 //            describes both so that Claude asks; a number's name no open instance has ("3", "Synth 3", "Bass (Synth
 //            3)") reaches none, though a track's name holds the digit; a track named in Cyrillic reached in another case
 //            and by its words; a fresh server, with both open and none named, asks which one; to that server (of
 //            2025-03-26) a batch answered as one array (a request, a notification, an unknown method, a number), and
-//            JSON that is no request an invalid request
+//            JSON that is no request an invalid request, alone or in a batch (an array too)
 //   TARGET   Claude Desktop's target (mcp/McpTarget.h): two open and none chosen, a call naming none is refused with
 //            both described, never guessed (though the server's calls went to the second just before), and
 //            list_instances says none is; the second chosen in its plugin (EditorPort::chooseDesktop), such calls go
@@ -387,6 +392,45 @@ namespace
         return out;
     }
 
+    // The queue of the listening socket at `path`, whose owner never accepts, filled: the connections that wait in it
+    // (closed by the caller), and in `error` the errno of the connect the full queue refused, 0 when it never filled.
+    std::vector<int> fillQueue(const std::string& path, int& error)
+    {
+        std::vector<int> queued;
+        error = 0;
+        for (int k = 0; k < 128 && error == 0; ++k)      // listenFresh's backlog is 8: Linux queues 9, macOS about 12
+        {
+            const int c = socket(AF_UNIX, SOCK_STREAM, 0);
+            sockaddr_un addr{};
+            addr.sun_family = AF_UNIX;
+            std::strncpy(addr.sun_path, path.c_str(), sizeof addr.sun_path - 1);
+            fcntl(c, F_SETFL, fcntl(c, F_GETFL, 0) | O_NONBLOCK);
+            if (connect(c, reinterpret_cast<const sockaddr*>(&addr), sizeof addr) != 0)
+                error = errno;
+            queued.push_back(c);
+        }
+        return queued;
+    }
+
+    // The next call the listening socket `listener` gets, answered with the text `says`, as an instance would: its
+    // connection, left open, or -1 when none comes within `ms`.
+    int answerCall(int listener, const char* says, int ms)
+    {
+        pollfd p{ listener, POLLIN, 0 };
+        if (poll(&p, 1, ms) <= 0)
+            return -1;
+        const int c = pg::mcp::acceptOn(listener);
+        std::string got;
+        if (pg::mcp::LineReader reader(c); c >= 0 && reader.next(got, ms) > 0)
+        {
+            const juce::var asked = juce::JSON::parse(juce::String::fromUTF8(got.c_str()));
+            juce::Array<juce::var> content;
+            content.add(object({ { "type", "text" }, { "text", says } }));
+            pg::mcp::writeLine(c, line(object({ { "id", asked["id"] }, { "result", object({ { "content", content }, { "isError", false } }) } })));
+        }
+        return c;
+    }
+
     bool hasTool(const juce::var& tools, const char* name)
     {
         if (const juce::Array<juce::var>* a = tools.getArray())
@@ -533,24 +577,8 @@ PROBE(plugin, mcp)
         // An instance whose host is stopped: it listens and never accepts, its queue full. A claim skips it at once.
         const std::string one = cdir + "/1.sock";
         const int stuck = pg::mcp::listenFresh(one);
-        std::vector<int> queued;
         int fullErrno = 0;                               // the connect the full queue refused: its errno
-        for (int k = 0; k < 128; ++k)                    // listenFresh's backlog is 8: Linux queues 9, macOS about 12
-        {
-            const int c = socket(AF_UNIX, SOCK_STREAM, 0);
-            sockaddr_un addr{};
-            addr.sun_family = AF_UNIX;
-            std::strncpy(addr.sun_path, one.c_str(), sizeof addr.sun_path - 1);
-            fcntl(c, F_SETFL, fcntl(c, F_GETFL, 0) | O_NONBLOCK);
-            const bool in = connect(c, reinterpret_cast<const sockaddr*>(&addr), sizeof addr) == 0;
-            const int e = errno;
-            queued.push_back(c);
-            if (!in)
-            {
-                fullErrno = e;                           // the queue is full
-                break;
-            }
-        }
+        const std::vector<int> queued = fillQueue(one, fullErrno);
         std::atomic<bool> done{ false };
         int number = 0, fd = -1;
         std::string path;
@@ -579,6 +607,18 @@ PROBE(plugin, mcp)
                         fullErrno == 0 ? "the stuck instance's queue never filled, so there is nothing to skip"
                                        : "this system refuses a connect to a full queue as it refuses one nobody listens on, "
                                          "so a stuck instance reads as gone here");
+        {
+            // No program the host starts holds one of ours: it would answer for the instance once that has gone.
+            const auto own = [](int f) { return f >= 0 && (fcntl(f, F_GETFD, 0) & FD_CLOEXEC) != 0; };
+            const int c = fd >= 0 ? pg::mcp::connectTo(path) : -1;
+            const int accepted = c >= 0 ? pg::mcp::acceptOn(fd) : -1;
+            int pair[2] = { -1, -1 };
+            const bool paired = pg::mcp::socketPair(pair);
+            P.eq("claim.close_on_exec", own(fd) && own(c) && own(accepted) && paired && own(pair[0]) && own(pair[1]) ? 1 : 0, 1);
+            for (const int f : { c, accepted, pair[0], pair[1] })
+                if (f >= 0)
+                    close(f);
+        }
         // Its socket removed by its own instance alone: one another bound in its place stays.
         const std::string mine = pg::mcp::pathIdentity(path);
         if (fd >= 0)
@@ -1120,6 +1160,8 @@ PROBE(plugin, mcp)
         P.eq("call.picture_gpu", has(firstText(res), "Drawn by the GPU as the user's screen draws it") ? 1 : 0, 1);
     else   // Linux: SoftRaster's picture, saying why
         P.eq("call.picture_gpu", has(firstText(res), "Drawn without the GPU (" + noGpu + ")") ? 1 : 0, 1);
+    res = ask(*a, r, 10, "call", object({ { "name", "view_panel" }, { "arguments", juce::Array<juce::var>() } }))["result"];
+    P.eq("call.array_is_none", res["content"].size() == 2 && !static_cast<bool>(res["isError"]) ? 1 : 0, 1);
     res = ask(*a, r, 8, "call", object({ { "name", "no_such_tool" }, { "arguments", juce::var(new juce::DynamicObject()) } }))["result"];
     P.eq("call.unknown", static_cast<bool>(res["isError"]) ? 1 : 0, 1);
     res = ask(*a, r, 9, "call", object({ { "name", "ask_user" }, { "arguments", juce::var(new juce::DynamicObject()) } }))["result"];
@@ -1327,6 +1369,9 @@ PROBE(plugin, mcp)
         rep = s.request({ a.get() }, "tools/call", object({ { "name", "get_status" }, { "arguments", juce::var(new juce::DynamicObject()) } }));
         std::printf("get_status: %s\n", firstText(rep["result"]).substr(0, 160).c_str());
         P.eq("server.routes", !static_cast<bool>(rep["result"]["isError"]) && !firstText(rep["result"]).empty() ? 1 : 0, 1);
+        // Arguments that are an array: none given.
+        rep = s.request({ a.get() }, "tools/call", object({ { "name", "get_status" }, { "arguments", juce::Array<juce::var>() } }));
+        P.eq("server.array_is_none", !static_cast<bool>(rep["result"]["isError"]) && has(firstText(rep["result"]), "Dials:") ? 1 : 0, 1);
         rep = s.request({ a.get() }, "tools/call", object({ { "name", "playground_guide" }, { "arguments", juce::var(new juce::DynamicObject()) } }));
         P.eq("server.guide", firstText(rep["result"]) == guide ? 1 : 0, 1);
         rep = s.request({ a.get() }, "tools/call", object({ { "name", "playground_guide" }, { "arguments", object({ { "part", "interface" } }) } }));
@@ -1443,6 +1488,59 @@ PROBE(plugin, mcp)
             }
             if (deaf >= 0)
                 close(deaf);
+
+            // Its queue full when a server looks for it: passed over for now, and everything else answered.
+            const int full = pg::mcp::listenAt(stuckDir + "/1.sock");
+            int fullErrno = 0;
+            const std::vector<int> queued = fillQueue(stuckDir + "/1.sock", fullErrno);
+            setenv(var.c_str(), stuckDir.c_str(), 1);
+            Server q;
+            const bool qstarted = full >= 0 && q.start(serverPath);
+            if (fullErrno != EAGAIN && fullErrno != EWOULDBLOCK)
+                probe::skip(P, "stuck.full_passed_over", "this system refuses a connect to a full queue (claim.stuck_skipped)");
+            else if (qstarted)
+            {
+                q.request({}, "initialize", object({ { "protocolVersion", "2025-11-25" } }));
+                const juce::var listed = q.wait({}, q.post("tools/list", {}), 5000);
+                const juce::var pong = q.wait({}, q.post("ping", juce::var(new juce::DynamicObject())), 5000);
+                P.eq("stuck.full_passed_over", hasTool(listed["result"]["tools"], "gui_sandbox") && pong.hasProperty("result")
+                                                   && pg::mcp::pathExists(stuckDir + "/1.sock") ? 1 : 0, 1);
+            }
+            q.kill();
+            q.stop();
+            for (const int c : queued)
+                close(c);
+            if (full >= 0)
+                close(full);
+
+            // Its number another's while its old connection stays open (a program its host started holds it): the calls
+            // go to the new one.
+            const int before = pg::mcp::listenAt(stuckDir + "/1.sock");
+            setenv(var2.c_str(), "2000", 1);
+            Server n;
+            const bool nstarted = before >= 0 && n.start(serverPath);
+            setenv(var.c_str(), dir.c_str(), 1);
+            unsetenv(var2.c_str());
+            if (nstarted)
+            {
+                n.request({}, "initialize", object({ { "protocolVersion", "2025-11-25" } }));
+                const juce::var status = object({ { "name", "get_status" }, { "arguments", juce::var(new juce::DynamicObject()) } });
+                const int one = n.post("tools/call", status);
+                const int held = answerCall(before, "the first", 5000);
+                const std::string said = firstText(n.wait({}, one, 5000)["result"]);
+                close(before);
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));   // past a coarse file clock's tick
+                const int after = pg::mcp::listenAt(stuckDir + "/1.sock");
+                const int two = n.post("tools/call", status);
+                const int taken = answerCall(after, "the second", 1000);
+                const std::string then = firstText(n.wait({}, two, 5000)["result"]);
+                std::printf("a number taken again: %s, then %s\n", said.c_str(), then.c_str());
+                P.eq("stuck.number_taken_again", said == "the first" && then == "the second" ? 1 : 0, 1);
+                n.stop();
+                for (const int f : { held, taken, after })
+                    if (f >= 0)
+                        close(f);
+            }
             juce::File(juce::String::fromUTF8(stuckDir.c_str())).deleteRecursively();
         }
 
@@ -1569,6 +1667,8 @@ PROBE(plugin, mcp)
                     P.eq("server.batch", answers.isArray() && answers.size() == 3 && pinged && unknown && invalid ? 1 : 0, 1);
                     const juce::var number = lineOf("5");
                     P.eq("server.not_a_request", static_cast<int>(number["error"]["code"]) == -32600 ? 1 : 0, 1);
+                    const juce::var nested = lineOf("[[]]");
+                    P.eq("server.batch_of_array", nested.size() == 1 && static_cast<int>(nested[0]["error"]["code"]) == -32600 ? 1 : 0, 1);
                 }
                 fresh.stop();
             }

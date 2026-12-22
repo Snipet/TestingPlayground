@@ -298,7 +298,7 @@ namespace playground::sandbox
                 d.def = plain;
             else
                 d.def = d.min;
-            d.unit = v["unit"].toString().trim().toStdString().substr(0, sizeof(Control{}.unit) - 1);
+            d.unit = cutText(v["unit"].toString().trim().toStdString(), sizeof(Control{}.unit) - 1);
             d.style = lower(v["style"].toString().trim().toStdString());
             if (!d.style.empty() && d.style != "knob" && d.style != "slider" && d.style != "switch" && d.style != "buttons"
                 && d.style != "menu")

@@ -2,11 +2,11 @@
 // program Claude Desktop starts) find and talk to each other.
 //
 //   the folder   one per user and plugin, private (0700): <the user's temp folder>/Funk-<plugin>-mcp/ (Linux:
-//                $XDG_RUNTIME_DIR, else $TMPDIR or /tmp's funk-<uid>/, a folder of the user's own), or
-//                <ENV_PREFIX>MCP_DIR when set (the probes' own). In it each instance's socket, <n>.sock: the lowest
-//                number free when it started, its number's name to the user ("Synth 2", unless the user named it);
-//                its card, <n>.json, and Claude Desktop's target, target.json (mcp/McpTarget.h); and what the newest
-//                instance wrote for a server that finds none running: tools.json and guide.md
+//                $XDG_RUNTIME_DIR (not set: /run/user/<uid>), else $TMPDIR or /tmp's funk-<uid>/, a folder of the
+//                user's own), or <ENV_PREFIX>MCP_DIR when set (the probes' own). In it each instance's socket,
+//                <n>.sock: the lowest number free when it started, its number's name to the user ("Synth 2", unless
+//                the user named it); its card, <n>.json, and Claude Desktop's target, target.json (mcp/McpTarget.h);
+//                and what the newest instance wrote for a server that finds none running: tools.json and guide.md
 //   a request    one JSON object a line: { "id": 1, "method": "info" | "tools" | "guide" | "call" | "cancel",
 //                "params": { ... } }; several may be in flight on one connection
 //   a reply      one line: { "id": 1, "result": ... } or { "id": 1, "error": "why" }, exactly one a request, in the
@@ -91,6 +91,15 @@ namespace playground::mcp
 
     inline int asFd(SOCKET s) { return s == INVALID_SOCKET ? -1 : static_cast<int>(s); }
     inline SOCKET asSocket(int fd) { return static_cast<SOCKET>(static_cast<unsigned int>(fd)); }
+
+    // `fd` (-1: none), held by no program this process starts: a host's browser that inherited an instance's socket
+    // would keep it answering for nobody once the instance has gone.
+    inline int ownFd(int fd)
+    {
+        if (fd >= 0)
+            SetHandleInformation(reinterpret_cast<HANDLE>(asSocket(fd)), HANDLE_FLAG_INHERIT, 0);
+        return fd;
+    }
 
     inline std::wstring wide(const std::string& utf8)
     {
@@ -223,8 +232,8 @@ namespace playground::mcp
         BOOL one = TRUE;
         setsockopt(c, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof one);
         setsockopt(d, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof one);
-        out[0] = asFd(d);
-        out[1] = asFd(c);
+        out[0] = ownFd(asFd(d));
+        out[1] = ownFd(asFd(c));
         return true;
     }
 
@@ -309,6 +318,14 @@ namespace playground::mcp
     using PollFd = pollfd;
 
     inline bool netStarted() { return true; }
+    // `fd` (-1: none), held by no program this process starts: a host's browser that inherited an instance's socket
+    // would keep it answering for nobody once the instance has gone. Linux makes its descriptors so as it opens them.
+    inline int ownFd(int fd)
+    {
+        if (fd >= 0)
+            fcntl(fd, F_SETFD, FD_CLOEXEC);
+        return fd;
+    }
     inline void closeFd(int fd) { close(fd); }
     inline void removePath(const std::string& path) { unlink(path.c_str()); }
     // `from` renamed over `to` in one step (rename(2)): a reader finds the old file or the new one, never none.
@@ -350,11 +367,36 @@ namespace playground::mcp
     }
 
     // A pipe: what one end gets written, the other reads (the link's wake-up).
-    inline bool socketPair(int out[2]) { return pipe(out) == 0; }
+    inline bool socketPair(int out[2])
+    {
+#if defined(__linux__)
+        return pipe2(out, O_CLOEXEC) == 0;
+#else
+        if (pipe(out) != 0)
+            return false;
+        ownFd(out[0]);
+        ownFd(out[1]);
+        return true;
+#endif
+    }
     inline long long pairWrite(int fd, const char* data, std::size_t n) { return write(fd, data, n); }
 
     inline int stdinFd() { return 0; }
     inline long long writeFd(int fd, const char* data, std::size_t n) { return write(fd, data, n); }
+#endif
+
+#if defined(__linux__)
+    // The user's runtime folder, "" for none: $XDG_RUNTIME_DIR, their own (0700, gone at logout), when it is one
+    // (fminus/Xdg.h). Not set, the session's own in `users`, <uid>, when it is one: many MCP clients start the server
+    // with a few variables alone (HOME, PATH, USER ...), not this one, which the plugin's host has, and both must name
+    // one folder.
+    inline std::string runtimeDir(const std::string& users = "/run/user")
+    {
+        if (const char* v = std::getenv("XDG_RUNTIME_DIR"); v != nullptr && *v != '\0')
+            return xdg::runtimeDir();
+        const std::string own = users + "/" + std::to_string(getuid());
+        return xdg::ownPrivateFolder(own, true) ? own : std::string();
+    }
 #endif
 
     // The folder (made private when missing): "" when there is none to be had.
@@ -381,11 +423,10 @@ namespace playground::mcp
                 if (c == '\\')
                     c = '/';
 #else
-            // Linux: $XDG_RUNTIME_DIR, the user's own (0700, gone at logout), when it is one (fminus/Xdg.h); else a
-            // folder of the user's own in $TMPDIR (else /tmp), funk-<uid>, which must be a real folder of theirs that
-            // no one else may write into (made so when missing): one another account made first, or a link, is
-            // refused, and there is no MCP folder.
-            dir = xdg::runtimeDir();
+            // Linux: the user's runtime folder; else a folder of the user's own in $TMPDIR (else /tmp), funk-<uid>,
+            // which must be a real folder of theirs that no one else may write into (made so when missing): one
+            // another account made first, or a link, is refused, and there is no MCP folder.
+            dir = runtimeDir();
             if (dir.empty())
             {
                 const char* t = std::getenv("TMPDIR");
@@ -450,17 +491,25 @@ namespace playground::mcp
 #endif
     }
 
+    // A Unix-domain socket of this process's own (ownFd), or -1.
+    inline int newSocket()
+    {
+#if defined(_WIN32)
+        return ownFd(asFd(socket(AF_UNIX, SOCK_STREAM, 0)));
+#elif defined(__linux__)
+        return socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+#else
+        return ownFd(socket(AF_UNIX, SOCK_STREAM, 0));
+#endif
+    }
+
     // A listening socket at `path` when no file is there (another instance's, or one left by an instance gone, which
-    // claim() clears first), or -1.
+    // claim() clears first), or -1. The file is as it stays (pathIdentity) before anyone can connect.
     inline int listenFresh(const std::string& path)
     {
         if (!fits(path) || !netStarted())
             return -1;
-#if defined(_WIN32)
-        const int fd = asFd(socket(AF_UNIX, SOCK_STREAM, 0));
-#else
-        const int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-#endif
+        const int fd = newSocket();
         if (fd < 0)
             return -1;
         sockaddr_un addr{};
@@ -473,12 +522,17 @@ namespace playground::mcp
             return -1;
         }
 #else
-        if (bind(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof addr) != 0 || listen(fd, 8) != 0)
+        if (bind(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof addr) != 0)
         {
             close(fd);
             return -1;
         }
         chmod(path.c_str(), 0600);
+        if (listen(fd, 8) != 0)
+        {
+            close(fd);
+            return -1;
+        }
 #endif
         return fd;
     }
@@ -490,17 +544,13 @@ namespace playground::mcp
         return listenFresh(path);
     }
 
-    // A connection to the socket at `path`, or -1.
-    // A connection to the socket at `path`, or -1 (refused() then says whether nothing listens there).
+    // A connection to the socket at `path` (blocking), or -1 (refused() then says whether nothing listens there). Made
+    // without waiting, as stale() asks: an instance whose queue is full cannot be reached now.
     inline int connectTo(const std::string& path)
     {
         if (!fits(path) || !netStarted())
             return -1;
-#if defined(_WIN32)
-        const int fd = asFd(socket(AF_UNIX, SOCK_STREAM, 0));
-#else
-        const int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-#endif
+        const int fd = newSocket();
         if (fd < 0)
             return -1;
         noSigpipe(fd);
@@ -516,7 +566,9 @@ namespace playground::mcp
             return -1;
         }
 #else
-        if (connect(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof addr) != 0)
+        const int flags = fcntl(fd, F_GETFL, 0);
+        if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0
+            || connect(fd, reinterpret_cast<const sockaddr*>(&addr), sizeof addr) != 0 || fcntl(fd, F_SETFL, flags) != 0)
         {
             const int e = errno;
             close(fd);
@@ -531,9 +583,11 @@ namespace playground::mcp
     inline int acceptOn(int fd)
     {
 #if defined(_WIN32)
-        return asFd(accept(asSocket(fd), nullptr, nullptr));
+        return ownFd(asFd(accept(asSocket(fd), nullptr, nullptr)));
+#elif defined(__linux__)
+        return accept4(fd, nullptr, nullptr, SOCK_CLOEXEC);
 #else
-        return accept(fd, nullptr, nullptr);
+        return ownFd(accept(fd, nullptr, nullptr));
 #endif
     }
 
@@ -553,7 +607,7 @@ namespace playground::mcp
 #else
         if (!fits(path))
             return false;
-        const int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        const int fd = newSocket();
         if (fd < 0)
             return false;
         noSigpipe(fd);

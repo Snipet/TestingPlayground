@@ -429,7 +429,7 @@ namespace playground::sandbox
     {
         std::string from = text(r["from"]);
         if (from.empty())
-            from = r.hasProperty("text") ? "text" : "blank";
+            from = r["text"].isString() ? "text" : "blank";
         std::string notes;
         const std::vector<Dial> given = parseDials(r["dials"], notes);
         Sources files;
@@ -888,7 +888,7 @@ namespace playground::sandbox
         std::string& gui = files_[static_cast<std::size_t>(gui_)].text;
         const std::string before = gui;
         std::string next = gui;
-        if (r.hasProperty("text"))
+        if (r["text"].isString())
         {
             next = text(r["text"]);
             if (next.size() > kMaxFileBytes)
@@ -917,9 +917,9 @@ namespace playground::sandbox
                 next.replace(at, from.size(), to);
             }
         }
-        else if (!r.hasProperty("dials"))
+        else if (r["dials"].isVoid())
             return fail("edit takes text (the .gui whole), edits ([{ old_text, new_text }]) or dials. Nothing changed.");
-        if (r.hasProperty("dials"))
+        if (!r["dials"].isVoid())
         {
             std::string notes;
             const std::vector<Dial> given = parseDials(r["dials"], notes);
