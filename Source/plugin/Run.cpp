@@ -451,11 +451,13 @@ namespace playground::run
             if (r.cancel != nullptr && r.cancel->load(std::memory_order_relaxed))
             {
                 res.ended = Ended::cancelled;
+                res.forced = true;                       // a job is terminated: there is no telling it to end
                 stop();
             }
             else if (r.timeoutMs > 0 && msSince(start) > r.timeoutMs)
             {
                 res.ended = Ended::timedOut;
+                res.forced = true;
                 stop();
             }
         }
@@ -603,6 +605,7 @@ namespace playground::run
         posix_spawnattr_setsigmask(&attr, &none);
         sigemptyset(&defaults);
         sigaddset(&defaults, SIGPIPE);               // a host that ignores SIGPIPE: the child gets the default
+        sigaddset(&defaults, SIGTERM);               // and SIGTERM, which ends it below
         posix_spawnattr_setsigdefault(&attr, &defaults);
 
         pid_t pid = -1;
@@ -624,11 +627,21 @@ namespace playground::run
         Kept out{ {}, r.outLimit, false, false }, err{ {}, r.errLimit, true, false };
         bool reaped = false;
         Clock::time_point reapedAt{};
+        Clock::time_point toldToEnd{};
+        // Told to end first (Run.h), made to once kEndMs passed.
         const auto stop = [&](Ended why) {
             if (res.ended == Ended::notStarted)
+            {
                 res.ended = why;
-            ::kill(-pid, SIGKILL);
-            ::kill(pid, SIGKILL);
+                toldToEnd = Clock::now();
+                ::kill(-pid, SIGTERM);
+            }
+            else if (!res.forced && msSince(toldToEnd) > kEndMs)
+            {
+                res.forced = true;
+                ::kill(-pid, SIGKILL);
+                ::kill(pid, SIGKILL);
+            }
         };
         for (;;)
         {

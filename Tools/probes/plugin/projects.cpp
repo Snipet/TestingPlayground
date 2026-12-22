@@ -62,7 +62,8 @@
 //            older build ("saved", "name", no "reverse") reads as it did; a word an older build would read as by name
 //            ("size") read by that build's rule (anything but "saved") is by name, and an unknown word here is by name
 //   DELETE   a preset deleted (no longer applied); a version deleted, never the only one; a project deleted: gone from
-//            the list, project() none
+//            the list, project() none; the newest version deleted, its number is not given again (the file's "lastNumber",
+//            there only while it is above the newest kept version's, never in an export or a copy)
 //   PANEL    a panel dial (Controls.h's isPanelDial: the 34th of 34, past the host's 32) is kept by name as a host
 //            dial is: a version saved with it at 7 has it in its JSON's dials; moved through its port (the editor's
 //            way) the project notices it; a preset saved at 2; the version opened again plays 7, the preset applied 2
@@ -107,6 +108,7 @@
 #include "fminus/Failure.h"
 #include "plugin/EditorPort.h"
 #include "plugin/Json.h"
+#include "plugin/ProjectExport.h"
 #include "plugin/ProjectStore.h"
 #include "plugin/Processor.h"
 
@@ -594,11 +596,11 @@ PROBE(plugin, projects)
         P.eq("byname.removed", c.editorPort().deleteProject("Reordered", why) ? 1 : 0, 1);
     }
 
-    // SAME: one name, case aside.
-    P.eq("same.saved", pa.saveVersion("glass bloom", saved, why) && saved.number == 5 ? 1 : 0, 1);
+    // SAME: one name, case aside. Version 6: 5 was POLL's, deleted since, and a number is given once.
+    P.eq("same.saved", pa.saveVersion("glass bloom", saved, why) && saved.number == 6 ? 1 : 0, 1);
     P.eq("same.one_project", listed(pa, "glass bloom").has_value() && !listed(pa, "Glass Bloom").has_value() && pa.projects().size() == 1
                                  ? 1 : 0, 1);
-    P.eq("same.open", pa.project().name == "glass bloom" && pa.project().version == 5 ? 1 : 0, 1);
+    P.eq("same.open", pa.project().name == "glass bloom" && pa.project().version == 6 ? 1 : 0, 1);
 
     // SESSION
     {
@@ -608,7 +610,7 @@ PROBE(plugin, projects)
         d.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
         st = d.editorPort().project();
         std::printf("session: %s v%d, preset %s\n", st.name.c_str(), st.version, st.preset.c_str());
-        P.eq("session.keeps_it", st.name == "glass bloom" && st.version == 5 && st.preset == "Dark" && !st.edited ? 1 : 0, 1);
+        P.eq("session.keeps_it", st.name == "glass bloom" && st.version == 6 && st.preset == "Dark" && !st.edited ? 1 : 0, 1);
         // One saved with changes no version holds opens with them, edited (a dial's: plugin.presets); not once the
         // version's own files are back.
         {
@@ -624,7 +626,7 @@ PROBE(plugin, projects)
             pg::Processor g;
             g.setStateInformation(unsaved.getData(), static_cast<int>(unsaved.getSize()));
             const pg::ProjectState opened = g.editorPort().project();
-            P.eq("session.unsaved_edited", opened.name == "glass bloom" && opened.version == 5 && opened.edited && opened.changed
+            P.eq("session.unsaved_edited", opened.name == "glass bloom" && opened.version == 6 && opened.edited && opened.changed
                                                && g.editorPort().draft().files == more.files ? 1 : 0, 1);
             g.editorPort().setDraft(whole);
             P.eq("session.unsaved_undone", !g.editorPort().project().edited && !g.editorPort().project().changed ? 1 : 0, 1);
@@ -983,6 +985,43 @@ PROBE(plugin, projects)
     std::printf("only version: %s\n", why.c_str());
     P.eq("delete.project", pa.deleteProject("glass bloom", why) && !listed(pa, "glass bloom") ? 1 : 0, 1);
     P.eq("delete.none_open", pa.project().name.empty() ? 1 : 0, 1);
+    {
+        const auto save = [](const std::string& text) {
+            const auto r = ps::saveVersion("Counted", { { pg::kProgramName, text } }, 0, {});
+            return r ? r->number : -1;
+        };
+        const auto inFile = [&] {
+            const juce::var root = juce::JSON::parse(dir.getChildFile("Counted.fmproject").loadFileAsString());
+            return root.hasProperty("lastNumber") ? static_cast<int>(root["lastNumber"]) : 0;
+        };
+        save("// 1\n");
+        save("// 2\n");
+        save("// 3\n");
+        const int none = inFile();
+        const bool removed = ps::removeVersion("Counted", 3) && ps::removeVersion("Counted", 2);
+        const int kept = inFile();
+        const std::optional<ps::Project> counted = ps::load("Counted");
+        bool exported = counted.has_value();
+        for (const bool package : { true, false })
+        {
+            const juce::File to = dir.getChildFile(package ? "counted.fmpack" : "counted.zip");
+            pg::projectexport::Result r;
+            exported = exported && (package ? pg::projectexport::writePackage(*counted, true, to, r) : pg::projectexport::writeSource(*counted, true, to, r));
+            const std::optional<ps::Project> back = pg::projectexport::read(to);
+            exported = exported && back && back->lastNumber == 0;
+            to.deleteFile();
+        }
+        const std::optional<std::string> copy = counted ? ps::add(*counted) : std::nullopt;
+        const auto copied = copy ? ps::saveVersion(*copy, { { pg::kProgramName, "// copy\n" } }, 0, {}) : std::nullopt;
+        const int next = save("// 4\n");
+        std::printf("delete: the file's lastNumber %d, then %d after 3 and 2 went, the next save v%d, then %d; a copy's v%d\n", none, kept,
+                    next, inFile(), copied ? copied->number : -1);
+        P.eq("delete.number_not_reused", removed && none == 0 && kept == 3 && next == 4 && inFile() == 0 ? 1 : 0, 1);
+        P.eq("delete.number_not_exported", exported && copied && copied->number == 2 ? 1 : 0, 1);
+        ps::remove("Counted");
+        if (copy)
+            ps::remove(*copy);
+    }
 
     // CIRCUITS
     {

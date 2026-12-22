@@ -269,7 +269,7 @@ namespace playground::projecttree
         out.push_back({ kManifest, manifest(p, v) });
         for (const SourceFile& f : v.files)
         {
-            if (!validFileName(f.name) || f.name == kManifest || f.name == kReadme)
+            if (!validFileName(f.name) || projectstore::sameName(f.name, kManifest) || projectstore::sameName(f.name, kReadme))
             {
                 fail(why, "a file's name, \"" + f.name + "\", cannot be one in the repository");
                 return false;
@@ -286,6 +286,15 @@ namespace playground::projecttree
             }
             out.push_back({ "samples/" + r.name, s->bytes });
         }
+        for (std::size_t i = 0; i < out.size(); ++i)
+            for (std::size_t j = 0; j < i; ++j)
+                if (projectstore::sameName(out[i].path, out[j].path))
+                {
+                    fail(why, out[j].path + " and " + out[i].path + " in version " + std::to_string(v.number)
+                                  + " differ only in case, which a disk that ignores case (macOS's and Windows' do) takes as one "
+                                    "name: rename one, save, then delete version " + std::to_string(v.number));
+                    return false;
+                }
         return true;
     }
 
@@ -315,6 +324,17 @@ namespace playground::projecttree
                 fail(why, std::string(once) + " in " + folder + " is a link: nothing was written");
                 return false;
             }
+        // Whether `old` is one of this tree's files in another case: one file where the disk ignores case.
+        const auto respelled = [&](const std::string& old) {
+            return std::any_of(files.begin(), files.end(), [&](const File& f) {
+                std::error_code none;
+                return f.path != old && projectstore::sameName(f.path, old)
+                       && fs::equivalent(root / files::pathOf(old), root / files::pathOf(f.path), none);
+            });
+        };
+        for (const std::string& old : before)
+            if (validPath(old) && noLinkOnWay(root, old) && respelled(old))
+                fs::remove(root / files::pathOf(old), ec);
         for (std::size_t i = 0; i < files.size(); ++i)
         {
             const fs::path at = root / files::pathOf(files[i].path);
@@ -339,7 +359,7 @@ namespace playground::projecttree
         for (const std::string& old : before)
         {
             if (std::find(written.begin(), written.end(), old) != written.end() || !validPath(old) || old == kReadme
-                || old == kAttributes || !noLinkOnWay(root, old))
+                || old == kAttributes || !noLinkOnWay(root, old) || respelled(old))
                 continue;
             const fs::path at = root / files::pathOf(old);
             if (fs::is_regular_file(fs::symlink_status(at, ec)))

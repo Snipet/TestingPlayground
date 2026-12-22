@@ -403,6 +403,16 @@ namespace playground::projectstore
         }
         void sortPresets(std::vector<Preset>& presets);
 
+        // The next version's number: past every number given, a removed version's too (ProjectStore.h, "lastNumber"), and
+        // past the one a git link has as committed: a build before "lastNumber" may have removed that version.
+        constexpr int kMostNumber = 1000000000;          // a file's lastNumber past it is damaged
+        int nextNumber(const Project& p)
+        {
+            const std::optional<Link> l = linkOf(p.id);
+            const int committed = l ? std::min(l->committed, kMostNumber) : 0;
+            return p.versions.empty() ? 1 : std::max({ p.latest().number, p.lastNumber, committed }) + 1;
+        }
+
         std::optional<Project> parseRoot(const juce::var& root, const std::string& name, const std::string& label, std::string* why)
         {
             if (!root.isObject() || root["format"].toString() != kFormat)
@@ -482,6 +492,7 @@ namespace playground::projectstore
             p.createdMs = static_cast<int64_t>(static_cast<juce::int64>(root["created"]));
             if (p.createdMs <= 0)
                 p.createdMs = p.versions.front().savedMs;
+            p.lastNumber = std::clamp(static_cast<int>(root["lastNumber"]), 0, kMostNumber);
             sortPresets(p.presets);                      // by name, case aside, whoever wrote the file (their numbers)
             return p;
         }
@@ -715,6 +726,8 @@ namespace playground::projectstore
                 root->setProperty("id", str(p.id));
             if (p.createdMs > 0)
                 root->setProperty("created", static_cast<juce::int64>(p.createdMs));
+            if (!p.versions.empty() && p.lastNumber > p.latest().number)
+                root->setProperty("lastNumber", p.lastNumber);
             juce::Array<juce::var> versions;
             for (const Version& v : p.versions)
             {
@@ -1403,7 +1416,7 @@ namespace playground::projectstore
             saved.created = true;
         p.name = tidy;
         Version v;
-        v.number = p.versions.empty() ? 1 : p.latest().number + 1;
+        v.number = nextNumber(p);
         v.savedMs = juce::Time::currentTimeMillis();
         v.midi = maps;
         v.samples = refs;
@@ -1502,6 +1515,7 @@ namespace playground::projectstore
                 fail(why, "it is the project's only version (delete the project instead)");
                 return false;
             }
+            p.lastNumber = std::max(p.lastNumber, p.latest().number);   // its number is never given again
             p.versions.erase(it);
             keepNamedSamples(p);                         // its sample files no other version names go with it
             return true;
@@ -1789,6 +1803,7 @@ namespace playground::projectstore
         }
         p.name = name;
         p.id = newProjectId();                           // a copy of its own: never the id it came with
+        p.lastNumber = 0;                                // nor what was removed from the one it was copied from
         p.info = tidyInfo(std::move(p.info));
         if (!write(std::move(p), why))
             return std::nullopt;
@@ -2195,7 +2210,7 @@ namespace playground::projectstore
                 return std::nullopt;
             return saved;
         }
-        v.number = last.number + 1;
+        v.number = nextNumber(p);
         v.savedMs = savedMs > 0 ? savedMs : juce::Time::currentTimeMillis();
         v.note = describeChange(&last, v.files, v.dials, &v.midi, &v.samples);
         if (const std::string l = noteLead(lead); !l.empty())
