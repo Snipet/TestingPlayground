@@ -458,6 +458,8 @@ namespace playground
         ChatRef chatRef() const;
         void keep();
         void keepIdle();
+        void pollChoices();                                         // the processor's poll(): chat.json's choices taken
+                                                                    // once they can be read (settleChoices, below)
         // The id adoptChat gives a session's conversation (32 hex digits from its text); a session from before has no
         // instance id either, so the processor takes this one for it when the conversation is adoptable and kept with
         // the instance: the same session loaded again is the same owner. adoptable: whether a session's conversation
@@ -613,7 +615,17 @@ namespace playground
         // turn takes it: picksFirst); a model no list described, as the provider's (its levels by its name, none after
         // a refusal); the thinking level chosen for the provider's model ("" for none), and its key in otherEfforts_.
         void otherState(ChatState& s, bool kept) const;
-        void saveProviderChoice() const;
+        // The choices kept in chat.json (ChatStore.h), mutex held. readChoices takes them as the agent begins; false when
+        // the file is there and cannot be read now (held by another program): the agent then has what an agent begins
+        // with, writes none of it (it would replace what the file holds), and settleChoices reads the file again at each
+        // poll with no turn running and before they are used or changed (a message sent, a choice), what was chosen here
+        // meanwhile standing. settleChoices also keeps what a save could not (tried again with the next choice and at
+        // keep()); sayUnkept says so in the chat, once.
+        bool readChoices();
+        void settleChoices();
+        void saveChoice();
+        void saveProviderChoice();
+        void sayUnkept(bool failed, const std::string& why);
         const ChatModel* otherModel(const std::string& id) const;
         std::string otherModelNow() const;
         ChatModel otherPlain(const std::string& id) const;
@@ -785,6 +797,9 @@ namespace playground
         std::size_t turnTextBytes_ = 0;                             // the request's text (its pictures aside), bytes
         bool cutNoted_ = false;                                     // the chat said a server cut the conversation
         bool picturesNoted_ = false;                                // the chat said the model gets no pictures
+        bool choicesUnread_ = false;                                // chat.json could not be read (readChoices)
+        bool choiceDue_ = false, providerDue_ = false;              // a choice of each not kept yet
+        bool choicesSaid_ = false;                                  // the chat said so
         std::map<std::string, uint64_t> seen_;                      // file name -> the text the chat's Claude saw
                                                                     // (hashText; Claude Desktop's: mcpMarks_)
         struct FileVersion

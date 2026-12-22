@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cstdlib>
@@ -48,6 +49,7 @@ namespace playground::projectstore
         std::atomic<juce::int64> maxBytes{ kMaxBytes };       // the one in use (setMaxBytesForTests). Twice it as read: a
                                                               // larger file is no project, and one past it opens, so
                                                               // that its versions can be deleted
+        constexpr int kReadAgainMs = 1000;               // after a file the Reader could not read (Reader::State::again)
 
         // A file's identity: its device and inode where a look gives them (POSIX), so that two spellings of one name
         // (case aside, on a volume that ignores case) are known for one file; none on Windows (0, 0).
@@ -165,6 +167,22 @@ namespace playground::projectstore
                 return false;
             fail(why, "another copy of the plugin is writing in the projects' folder: try again");
             return true;
+        }
+
+        // What a process that ended in the middle of a write left in the folder (files::besideFor's name for a project's
+        // file), each as large as its project, removed. Only while this one holds the folder's lock, when no other is
+        // writing one.
+        void removeLeftBeside()
+        {
+            if (folderLock == nullptr || !folderLock->held())
+                return;
+            std::error_code ec;
+            for (std::filesystem::directory_iterator it(pathOf(directory()), ec), end; !ec && it != end; it.increment(ec))
+                if (files::isBeside(files::utf8Of(it->path().filename()), kExtension))
+                {
+                    std::error_code e;
+                    std::filesystem::remove(it->path(), e);
+                }
         }
 
         // The file of the project named so: the one spelt so, else one of the name in another case (a disk that tells
@@ -556,8 +574,9 @@ namespace playground::projectstore
             return p;
         }
 
-        // The project in `f`.
-        std::optional<Project> parse(const juce::File& f, std::string* why)
+        // The project in `f`. `unread` set when the file is there and cannot be read now (FileReplace.h's missing()):
+        // nothing is known of it then, so its caller keeps nothing of that read, and the file is read again when asked for.
+        std::optional<Project> parse(const juce::File& f, std::string* why, bool& unread)
         {
             parsed.fetch_add(1, std::memory_order_relaxed);
             if (f.getSize() > 2 * maxBytes.load())
@@ -565,8 +584,16 @@ namespace playground::projectstore
                 fail(why, f.getFileName().toStdString() + " is too large to be a project");
                 return std::nullopt;
             }
-            return parseRoot(juce::JSON::parse(f.loadFileAsString()), f.getFileNameWithoutExtension().toStdString(),
-                             f.getFileName().toStdString(), why);
+            const std::optional<std::string> text = files::readWhole(pathOf(f));
+            if (!text && !files::missing(pathOf(f)))
+            {
+                unread = true;
+                fail(why, "cannot read " + f.getFullPathName().toStdString() + " now: try again");
+                return std::nullopt;
+            }
+            const std::string_view bytes = text ? std::string_view(*text) : std::string_view();
+            return parseRoot(juce::JSON::parse(juce::String::createStringFromData(bytes.data(), static_cast<int>(bytes.size()))),
+                             f.getFileNameWithoutExtension().toStdString(), f.getFileName().toStdString(), why);
         }
 
         // A file's time (ms), size and identity from one look at it (a stat), or false when it is no file. On Windows,
@@ -667,7 +694,8 @@ namespace playground::projectstore
         // What a read of `f` (a parse of the file as a look before it found it, `modified` and `size`) leaves in the
         // cache: its entry, or `p` none (no project of this plugin's) a broken mark, unless the file has changed since
         // that look: then nothing, and the next listing reads it again. So a read never puts an older file's entry over
-        // a newer one's (a write's own, write() below, or another read's). The caller holds cacheMutex.
+        // a newer one's (a write's own, write() below, or another read's). Never called for a file parse() could not
+        // read: a broken mark would hide it until it changed. The caller holds cacheMutex.
         void keepRead(const juce::File& f, const std::optional<Project>& p, juce::int64 modified, juce::int64 size)
         {
             juce::int64 m = 0, s = 0;
@@ -693,8 +721,9 @@ namespace playground::projectstore
             juce::int64 modified = 0, size = 0;
             FileId id;
             const bool looked = look(f, modified, size, id);
-            std::optional<Project> p = parse(f, why);
-            if (looked)
+            bool unread = false;
+            std::optional<Project> p = parse(f, why, unread);
+            if (looked && !unread)
             {
                 const std::lock_guard<std::mutex> lock(cacheMutex);
                 keepRead(f, p, modified, size);
@@ -751,6 +780,7 @@ namespace playground::projectstore
             }
             if (folderBusy(why))
                 return false;
+            removeLeftBeside();                          // first: a full disk has their room again
             sortPresets(p.presets);
             std::string json = toJson(p);
             std::erase(json, '\r');                      // JUCE's line ends (a text's own are escaped): LF alone
@@ -1060,14 +1090,15 @@ namespace playground::projectstore
         // The folder listed (readdir and a look a file), each project's entry from the cache where it holds the file as
         // it is now. A file it does not hold so: with `unread` none, read whole here (outside the cache's lock, so a
         // listing that reads a large file holds up no other caller) and kept; else not read, but listed as the cache
-        // last held it (a file never read: not listed) and its path added to `unread`. The cache then forgets the
-        // files that are gone. A broken file is not listed, nor read again while it stays as it is.
+        // last held it (a file never read: not listed) and its path added to `unread`. A file that cannot be read now
+        // is listed as last held too. The cache then forgets the files that are gone. A broken file is not listed, nor
+        // read again while it stays as it is.
         std::vector<Entry> listing(std::vector<std::string>* unread)
         {
             listed.fetch_add(1, std::memory_order_relaxed);
             const std::vector<Found> found = projectFiles(directory());
             std::vector<Entry> out;
-            std::vector<const Found*> misses;
+            std::vector<std::pair<const Found*, std::optional<Entry>>> misses;   // each with its entry as last held
             {
                 const std::lock_guard<std::mutex> lock(cacheMutex);
                 std::map<std::string, Cached> kept;
@@ -1087,24 +1118,37 @@ namespace playground::projectstore
                             out.push_back(c.entry);
                         kept.emplace(path, std::move(c));
                     }
-                    else if (unread != nullptr)
+                    else
                     {
+                        std::optional<Entry> was;
                         if (it != cache.end())
                         {
                             if (!it->second.broken)
-                                out.push_back(it->second.entry);   // as it was: the Reader brings it up to date
+                                was = it->second.entry;
                             kept.emplace(path, it->second);
                         }
-                        unread->push_back(path);
+                        if (unread == nullptr)
+                            misses.emplace_back(&fd, std::move(was));
+                        else
+                        {
+                            if (was)
+                                out.push_back(std::move(*was));    // as it was: the Reader brings it up to date
+                            unread->push_back(path);
+                        }
                     }
-                    else
-                        misses.push_back(&fd);
                 }
                 cache.swap(kept);
             }
-            for (const Found* fd : misses)
+            for (auto& [fd, was] : misses)
             {
-                std::optional<Project> p = parse(fd->file, nullptr);
+                bool held = false;
+                std::optional<Project> p = parse(fd->file, nullptr, held);
+                if (held)
+                {
+                    if (was)
+                        out.push_back(std::move(*was));
+                    continue;
+                }
                 {
                     const std::lock_guard<std::mutex> lock(cacheMutex);
                     keepRead(fd->file, p, fd->modified, fd->size);
@@ -1204,7 +1248,10 @@ namespace playground::projectstore
             if (const Cached* c = heldLocked(f.getFullPathName().toStdString(), modified, size, id); c != nullptr && !c->broken)
                 return c->presets;
         }
-        std::optional<Project> p = parse(f, why);
+        bool unread = false;
+        std::optional<Project> p = parse(f, why, unread);
+        if (unread)
+            return std::nullopt;
         {
             const std::lock_guard<std::mutex> lock(cacheMutex);
             keepRead(f, p, modified, size);
@@ -1601,6 +1648,7 @@ namespace playground::projectstore
         const Writing writing;
         if (folderBusy(why))
             return false;
+        removeLeftBeside();
         const juce::File f = fileOf(name);
         if (f == juce::File() || !f.deleteFile())
         {
@@ -2064,6 +2112,9 @@ namespace playground::projectstore
         std::set<std::string> asked;                     // queued or being read (keyOf): each asked once until read
         bool stop = false;
         std::atomic<uint64_t> revision{ 0 };
+        // When whoever asked for a file that could not be read asks again (the revision moves, though nothing was read):
+        // a while later, so that a file which stays so costs a look now and then. This thread's own.
+        std::optional<std::chrono::steady_clock::time_point> again;
         std::thread thread;
 
         void run()
@@ -2075,7 +2126,15 @@ namespace playground::projectstore
                 std::vector<std::string> keys;
                 {
                     std::unique_lock<std::mutex> lock(mutex);
-                    wake.wait(lock, [this] { return stop || !queue.empty(); });
+                    const auto work = [this] { return stop || !queue.empty(); };
+                    if (!again)
+                        wake.wait(lock, work);
+                    else if (!wake.wait_until(lock, *again, work))
+                    {
+                        again.reset();
+                        revision.fetch_add(1, std::memory_order_release);
+                        continue;
+                    }
                     if (stop)
                         return;
                     job = std::move(queue.front());
@@ -2111,19 +2170,25 @@ namespace playground::projectstore
             }
         }
 
-        // parse(), an exception (out of memory: fminus/Failure.h) read as a file it cannot read (Cached::broken), as a
-        // damaged one is: never the process's end.
-        static std::optional<Project> parsed(const juce::File& f)
+        // parse(), an exception (out of memory: fminus/Failure.h) read as a damaged file is (Cached::broken): never the
+        // process's end.
+        static std::optional<Project> parsed(const juce::File& f, bool& unread)
         {
             try
             {
                 failure::at("reader");
-                return parse(f, nullptr);
+                return parse(f, nullptr, unread);
             }
             catch (...)
             {
                 return std::nullopt;
             }
+        }
+
+        void askAgain()
+        {
+            if (!again)
+                again = std::chrono::steady_clock::now() + std::chrono::milliseconds(kReadAgainMs);
         }
 
         // The file read whole into the cache, unless the cache holds it as it is already (another caller read it since
@@ -2143,7 +2208,10 @@ namespace playground::projectstore
                     return;
             }
             readerParsed.fetch_add(1, std::memory_order_relaxed);
-            const std::optional<Project> p = parsed(f);
+            bool unread = false;
+            const std::optional<Project> p = parsed(f, unread);
+            if (unread)
+                return askAgain();
             const std::lock_guard<std::mutex> lock(cacheMutex);
             keepRead(f, p, modified, size);
             revision.fetch_add(1, std::memory_order_release);
@@ -2171,7 +2239,10 @@ namespace playground::projectstore
                     return;
             }
             readerParsed.fetch_add(1, std::memory_order_relaxed);
-            const std::optional<Project> p = parsed(f);
+            bool unread = false;
+            const std::optional<Project> p = parsed(f, unread);
+            if (unread)
+                return askAgain();
             const std::lock_guard<std::mutex> lock(cacheMutex);
             keepRead(f, p, modified, size);
             keepVersions(f, p, modified, size, numbers);

@@ -1,6 +1,7 @@
 // Source/plugin/FileReplace.cpp: see FileReplace.h.
 #include "plugin/FileReplace.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <fstream>
@@ -8,6 +9,7 @@
 #include <thread>
 
 #if defined(_WIN32)
+#include <io.h>
 #include <windows.h>
 #else
 #include <cerrno>
@@ -18,16 +20,34 @@
 
 namespace playground::files
 {
-    bool replace(const std::filesystem::path& from, const std::filesystem::path& to, std::error_code& ec)
+    namespace
     {
-        ec.clear();
+        constexpr std::string_view kBeside = ".saving";
+        constexpr std::size_t kTagDigits = 16;           // besideFor's random tag, hex
+
+        // What was written to `file` is on the disk. A volume that has no such call says nothing by refusing it.
+        bool synced(std::FILE* file)
+        {
 #if defined(_WIN32)
+            return _commit(_fileno(file)) == 0;
+#else
+            while (::fsync(fileno(file)) != 0)
+                if (errno != EINTR)
+                    return errno == EINVAL || errno == ENOTSUP || errno == ENOSYS;
+            return true;
+#endif
+        }
+    }
+
+#if defined(_WIN32)
+    bool moveFile(const std::filesystem::path& from, const std::filesystem::path& to, unsigned long flags, std::error_code& ec)
+    {
         // std::filesystem::path holds the wide string Windows takes.
         const std::wstring f = from.wstring(), t = to.wstring();
         const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(kWaitMs);
         for (;;)
         {
-            if (MoveFileExW(f.c_str(), t.c_str(), MOVEFILE_REPLACE_EXISTING) != 0)
+            if (MoveFileExW(f.c_str(), t.c_str(), flags) != 0)
             {
                 ec.clear();                              // a try before may have failed: a success says nothing of it
                 return true;
@@ -39,6 +59,14 @@ namespace playground::files
                 return false;
             std::this_thread::sleep_for(std::chrono::milliseconds(kRetryMs));
         }
+    }
+#endif
+
+    bool replace(const std::filesystem::path& from, const std::filesystem::path& to, std::error_code& ec)
+    {
+        ec.clear();
+#if defined(_WIN32)
+        return moveFile(from, to, MOVEFILE_REPLACE_EXISTING, ec);
 #else
         std::filesystem::rename(from, to, ec);
         return !ec;
@@ -47,13 +75,15 @@ namespace playground::files
 
     bool writeWhole(const std::filesystem::path& temp, std::string_view bytes)
     {
-        bool written = false;
-        {
-            std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-            out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-            out.close();
-            written = static_cast<bool>(out);
-        }
+#if defined(_WIN32)
+        std::FILE* const out = _wfopen(temp.c_str(), L"wb");
+#else
+        std::FILE* const out = std::fopen(temp.c_str(), "wb");
+#endif
+        bool written = out != nullptr && std::fwrite(bytes.data(), 1, bytes.size(), out) == bytes.size()
+                    && std::fflush(out) == 0 && synced(out);
+        if (out != nullptr)
+            written = std::fclose(out) == 0 && written;
         std::error_code ec;
         const std::uintmax_t size = written ? std::filesystem::file_size(temp, ec) : 0;
         if (written && !ec && size == bytes.size())
@@ -68,7 +98,20 @@ namespace playground::files
         char tag[24];
         std::snprintf(tag, sizeof tag, ".%08x%08x", static_cast<unsigned>(random()), static_cast<unsigned>(random()));
         const std::string name = utf8Of(to.filename());
-        return to.parent_path() / pathOf((name.starts_with('.') ? "" : ".") + name + tag + ".saving");
+        return to.parent_path() / pathOf((name.starts_with('.') ? "" : ".") + name + tag + std::string(kBeside));
+    }
+
+    bool isBeside(std::string_view name, std::string_view ending)
+    {
+        if (!name.starts_with('.') || !name.ends_with(kBeside))
+            return false;
+        name.remove_suffix(kBeside.size());
+        if (name.size() <= kTagDigits)
+            return false;
+        const std::string_view tag = name.substr(name.size() - kTagDigits);
+        name.remove_suffix(kTagDigits);
+        return std::all_of(tag.begin(), tag.end(), [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); })
+            && name.ends_with('.') && name.substr(0, name.size() - 1).ends_with(ending);
     }
 
     bool write(const std::filesystem::path& to, std::string_view bytes)

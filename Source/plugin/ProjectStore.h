@@ -84,12 +84,14 @@
 // (a full disk, a crash, a file another program holds) leaves the project as it was, and the write says why. One writer
 // at a time in the folder: a mutex in this process, and between the processes that share it a lock on kLockFile (hidden,
 // empty), which a write waits for half a second at most and is refused past it, in words; a folder without locks is
-// written without. A file is 128 MB at most as written (a save past it is refused); one an older build left past that
+// written without. The next write in the folder removes what a process that ended in the middle of one left beside
+// (files::isBeside). A file is 128 MB at most as written (a save past it is refused); one an older build left past that
 // opens, up to 256 MB, and may be written again smaller.
 //
 // Any thread; the functions do their own I/O. They hold no state but the folder override and a cache of the listing
 // and of each project's presets (a file read again only when its size or its time changes; what this process writes
-// or reads whole, it keeps there as it is), and the Reader below.
+// or reads whole, it keeps there as it is; one that cannot be read now, held by another program, is kept and listed as
+// it was, and read again when it is next asked for), and the Reader below.
 #pragma once
 
 #include "plugin/MidiLearn.h"
@@ -303,9 +305,10 @@ namespace playground::projectstore
     // one at a time, each path asked once until it is read; revision() counts the files it read into the cache, so a
     // caller lists again when it moves. A read keeps what it read only if the file is still as a look before it found
     // it (a file that changed meanwhile is asked for by the next listing; a write's own entry is never replaced by an
-    // older read). The process has one (reader()), made when first asked for; it goes, its thread joined, with its last
-    // holder. readerParses() counts the files it read whole (of parses()), listings() the listings, cached or not
-    // (probes).
+    // older read). A file that is there and cannot be read now changes nothing in the cache, and revision() moves about a
+    // second later, so whoever waits for it asks again. The process has one (reader()), made when first asked for; it
+    // goes, its thread joined, with its last holder. readerParses() counts the files it read whole (of parses()),
+    // listings() the listings, cached or not (probes).
     struct VersionAsk;
     class Reader
     {

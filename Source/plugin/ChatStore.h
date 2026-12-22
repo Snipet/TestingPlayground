@@ -90,8 +90,11 @@ namespace playground::chatstore
         bool web = false;                            // web search and fetch (ChatAgent.h)
         std::string planner = {};                    // the planning model ("" for none)
     };
-    Choice loadChoice();
-    void saveChoice(const Choice& choice);
+    // Read from chat.json; `unread` set (else left as it was) when the file is there and cannot be read now, held by
+    // another program: its choice is not known then, which is not "none". Kept there beside its other fields; false, with
+    // why, when it could not be: an unreadable chat.json is never written over.
+    Choice loadChoice(bool* unread = nullptr);
+    bool saveChoice(const Choice& choice, std::string* why = nullptr);
 
     // ---- the other providers (Providers.h) -------------------------------------------------------------------------
     // A provider's key, bound to its server: key-<kind>-<16 hex digits of the server's origin>.bin (0600), sealed as
@@ -116,8 +119,8 @@ namespace playground::chatstore
         std::map<std::pair<std::string, std::string>, std::string> efforts = {};   // (modelKey, model) -> level
     };
     std::string modelKey(std::string_view kind, std::string_view base);
-    ProviderChoice loadProvider();
-    void saveProvider(const ProviderChoice& choice);
+    ProviderChoice loadProvider(bool* unread = nullptr);         // as loadChoice and saveChoice
+    bool saveProvider(const ProviderChoice& choice, std::string* why = nullptr);
 
     // History: until 2026-10-28 the chat could also sign in to a TestingPlayground server instead of using a key, and
     // kept that sign-in here (account-token.bin, and chat.json's "account" and "use"). Deletes what is left of it: the

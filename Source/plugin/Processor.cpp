@@ -1440,6 +1440,7 @@ namespace playground
         pollExport();                                            // an export that ended: its thread joined
         pollGit();                                               // package 05: a git job that ended, a pulled version
         pollFactoryWaiting();                                    // a session's factory project, once the set has it
+        chat_.pollChoices();                                     // the chat's model and provider, while they are unread
         journalPoll();                                           // what moved since the last poll (ProcessorLive.cpp)
         abSessionLoaded();                                       // a session loaded since ends the A/B (ProcessorAb.cpp)
         if (compiler_.revision() != seen_)

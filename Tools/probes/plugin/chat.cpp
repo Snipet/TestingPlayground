@@ -335,6 +335,12 @@
 //   MODELS   /v1/models gave no list (a Stop while it was asked, a 529, no connection): the turn goes with the
 //            built-in values and the next turn asks again; once listed, the model's own max_tokens, level and
 //            compaction go and it is not asked again; a turn of several requests asks once
+//   CHOICES  chat.json that cannot be read (DiskFaults.h) while the agent begins, and can afterwards: a level picked
+//            then changes that level alone, the model, web search and the planner kept there in use from then on and still
+//            in the file, the chat saying so; one picked while the file is held stands here, is said not kept, once, leaves
+//            the file as it was and is kept with the session's next save, the rest of the file with it; with nothing
+//            picked the processor's poll takes them; and the message of an agent that could not read the provider goes to
+//            the provider kept there, never to Anthropic
 //   NEW      newChat forgets the conversation
 #include "DiskFaults.h"
 #include "Pictures.h"
@@ -349,6 +355,7 @@
 #include "plugin/ChatImages.h"
 #include "plugin/ChatStore.h"
 #include "plugin/ClaudeApi.h"
+#include "plugin/FileReplace.h"
 #include "plugin/Processor.h"
 
 #include "dsp/Export.h"
@@ -378,6 +385,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <thread>
@@ -6682,6 +6690,92 @@ PROBE(plugin, chat)
         P.eq("models.once_a_turn", s2->count(gets) == 5 && s2->postCount() == 6 ? 1 : 0, 1);
         pg::chatstore::saveChoice(chosen);
     }
+
+    // ---- CHOICES: chat.json held by another program as the agent begins ------------------------------------------------
+    if (const std::string no = probe::noUnreadable(); no.empty())
+    {
+        const pg::chatstore::Choice chosen = pg::chatstore::loadChoice();
+        const pg::chatstore::ProviderChoice provider = pg::chatstore::loadProvider();
+        const juce::File chatJson = keys.getChildFile("chat.json");
+        const std::filesystem::path path = pg::files::pathOf(chatJson.getFullPathName().toStdString());
+        const pg::chatstore::Choice kept{ "claude-sonnet-5-5", "high", false, true, "claude-fable-5-2" };
+        const auto isKept = [&](const pg::chatstore::Choice& c, const std::string& effort) {
+            return c.model == kept.model && c.effort == effort && !c.fast && c.web && c.planner == kept.planner;
+        };
+        const auto shown = [](const pg::ChatState& s) { return pg::chatstore::Choice{ s.model, s.effort, s.fast, s.web, s.planner }; };
+        const auto begun = [&] {                             // a plugin opened while the file is held
+            const probe::Unreadable held(path);
+            return std::make_unique<pg::Processor>();
+        };
+        const auto notes = [](const pg::ChatState& s, const char* words) {
+            return static_cast<int>(std::count_if(s.entries.begin(), s.entries.end(), [&](const pg::ChatEntry& e) {
+                return e.kind == pg::ChatEntry::Kind::note && has(e.text, words);
+            }));
+        };
+        pg::chatstore::saveProvider({});
+        pg::chatstore::saveChoice(kept);
+        {
+            const auto late = begun();
+            pg::ChatAgent& a = late->chatAgent();
+            const std::string before = a.chatState().model;
+            a.setEffort("low");
+            const pg::ChatState s = a.chatState();
+            P.eq("choices.pick_keeps_the_rest", before != kept.model && isKept(pg::chatstore::loadChoice(), "low") && isKept(shown(s), "low")
+                                                    && notes(s, "are in use now") == 1 ? 1 : 0, 1);
+        }
+        pg::chatstore::saveChoice(kept);
+        {
+            const auto late = begun();
+            pg::ChatAgent& a = late->chatAgent();
+            const juce::String was = chatJson.loadFileAsString();
+            {
+                const probe::Unreadable held(path);
+                a.setEffort("low");
+                a.setEffort("max");
+            }
+            const pg::ChatState s = a.chatState();
+            P.eq("choices.held_pick_said", s.effort == "max" && notes(s, "could not be kept") == 1 && was.isNotEmpty()
+                                               && chatJson.loadFileAsString() == was ? 1 : 0, 1);
+            juce::MemoryBlock session;
+            late->getStateInformation(session);
+            P.eq("choices.held_pick_kept_later", isKept(pg::chatstore::loadChoice(), "max") && isKept(shown(a.chatState()), "max") ? 1 : 0, 1);
+        }
+        pg::chatstore::saveChoice(kept);
+        {
+            const auto late = begun();
+            pg::ChatAgent& a = late->chatAgent();
+            bool still = false;
+            {
+                const probe::Unreadable held(path);
+                late->poll();
+                still = a.chatState().model != kept.model && a.chatState().entries.empty();
+            }
+            late->poll();
+            late->poll();
+            const pg::ChatState s = a.chatState();
+            P.eq("choices.poll_takes_them", still && isKept(shown(s), "high") && notes(s, "are in use now") == 1 ? 1 : 0, 1);
+        }
+        {
+            pg::ChatProvider ollama{ "openai", "http://localhost:11434/v1", "" };
+            pg::chatstore::saveProvider({ ollama.kind, ollama.base, { { pg::chatstore::modelKey(ollama.kind, ollama.base), "qwen-probe:32b" } }, {} });
+            const auto late = begun();
+            pg::ChatAgent& a = late->chatAgent();
+            auto there = std::make_shared<fake::Script>();
+            a.setTransport(std::make_unique<fake::Transport>(there));
+            a.send("hello");
+            a.waitIdle();
+            const pg::ChatState s = a.chatState();
+            const bool anthropic = std::find(there->hosts.begin(), there->hosts.end(), std::string(claude::kHost)) != there->hosts.end();
+            P.eq("choices.message_to_the_provider", there->postCount() > 0 && !anthropic && s.provider.base == ollama.base
+                                                        && s.model == "qwen-probe:32b" ? 1 : 0, 1);
+        }
+        pg::chatstore::saveProvider(provider);
+        pg::chatstore::saveChoice(chosen);
+    }
+    else
+        for (const char* row : { "choices.pick_keeps_the_rest", "choices.held_pick_said", "choices.held_pick_kept_later",
+                                 "choices.poll_takes_them", "choices.message_to_the_provider" })
+            probe::skip(P, row, no);
 
     // ---- NEW -----------------------------------------------------------------------------------------------------------
     {

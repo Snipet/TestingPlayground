@@ -36,6 +36,7 @@
 #include <limits>
 #include <set>
 #include <sstream>
+#include <tuple>
 #include <utility>
 
 namespace playground
@@ -61,6 +62,7 @@ namespace playground
         constexpr bool kInstrument = product::kIsInstrument;
         constexpr const char* kDefaultModel = "claude-opus-5-5";
         constexpr const char* kDefaultEffort = "medium";
+        constexpr const char* kChoicesUnread = "chat.json cannot be read now";
         constexpr const char* kFallbackBeta = "server-side-fallback-2026-07-01";
 
         // Server-side compaction (the compaction docs): once a request's input reaches the trigger, the API summarizes
@@ -1261,18 +1263,36 @@ namespace playground
         : host_(host), transport_(std::move(transport))
     {
         models_ = builtInModels();
-        const chatstore::Choice choice = chatstore::loadChoice();
-        model_ = choice.model.empty() ? std::string(kDefaultModel) : choice.model;
-        effort_ = choice.effort.empty() ? std::string(kDefaultEffort) : choice.effort;
-        fast_ = choice.fast;
-        web_ = choice.web;
-        planner_ = choice.planner;
+        model_ = kDefaultModel;
+        effort_ = kDefaultEffort;
+        (void)readChoices();
+        chatstore::forgetOldSignIn();              // what an earlier version kept of a sign-in (ChatStore.h)
+    }
+
+    // ---- the choices kept in chat.json (ChatAgent.h) ------------------------------------------------------------------
+    bool ChatAgent::readChoices()
+    {
+        bool unread = false;
+        const chatstore::Choice choice = chatstore::loadChoice(&unread);
+        const chatstore::ProviderChoice provider = chatstore::loadProvider(&unread);
+        choicesUnread_ = unread;
+        if (unread)
+            return false;
+        // Each over what an agent begins with; what is no longer that was chosen here since, and stays.
+        if (model_ == kDefaultModel && !choice.model.empty())
+            model_ = choice.model;
+        if (effort_ == kDefaultEffort && !choice.effort.empty())
+            effort_ = choice.effort;
+        fast_ = fast_ || choice.fast;
+        web_ = web_ || choice.web;
+        if (planner_.empty())
+            planner_ = choice.planner;
         // The provider chosen last (none: Anthropic, as before), and the model and thinking levels chosen with each other
         // one.
-        const chatstore::ProviderChoice provider = chatstore::loadProvider();
-        otherChosen_ = provider.models;
-        otherEfforts_ = provider.efforts;
-        if (const providers::Kind k = providers::kindOf(provider.kind); k != providers::Kind::anthropic)
+        otherChosen_.insert(provider.models.begin(), provider.models.end());
+        otherEfforts_.insert(provider.efforts.begin(), provider.efforts.end());
+        if (const providers::Kind k = providers::kindOf(provider.kind);
+            k != providers::Kind::anthropic && provider_.kind == "anthropic")
         {
             ChatProvider p;
             p.kind = providers::idOf(k);
@@ -1281,11 +1301,66 @@ namespace playground
             {
                 provider_ = p;
                 otherModel_ = otherChosen_[chatstore::modelKey(p.kind, p.base)];
+                otherModels_.clear();
                 if (!otherModel_.empty())
                     otherModels_.push_back(providers::plainModel(p, otherModel_));
             }
         }
-        chatstore::forgetOldSignIn();              // what an earlier version kept of a sign-in (ChatStore.h)
+        return true;
+    }
+
+    void ChatAgent::settleChoices()
+    {
+        if (choicesUnread_)
+        {
+            const auto before = std::make_tuple(model_, effort_, fast_, web_, planner_, provider_);
+            if (!readChoices())
+                return;
+            if (before != std::tie(model_, effort_, fast_, web_, planner_, provider_))
+            {
+                addEntry(ChatEntry::Kind::note, std::string("The chat's settings kept on ") + kThisMachine
+                                                    + ", which could not be read when the plugin opened, are in use now.");
+                touch();
+            }
+        }
+        if (choiceDue_)
+            saveChoice();
+        if (providerDue_)
+            saveProviderChoice();
+    }
+
+    void ChatAgent::pollChoices()
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        if (choicesUnread_ && !busy_)
+            settleChoices();
+    }
+
+    void ChatAgent::saveChoice()
+    {
+        std::string why = kChoicesUnread;
+        choiceDue_ = choicesUnread_ || !chatstore::saveChoice({ model_, effort_, fast_, web_, planner_ }, &why);
+        sayUnkept(choiceDue_, why);
+    }
+
+    void ChatAgent::saveProviderChoice()
+    {
+        std::string why = kChoicesUnread;
+        providerDue_ = choicesUnread_
+                    || !chatstore::saveProvider({ provider_.kind, provider_.base, otherChosen_, otherEfforts_ }, &why);
+        sayUnkept(providerDue_, why);
+    }
+
+    void ChatAgent::sayUnkept(bool failed, const std::string& why)
+    {
+        if (!failed)
+            choicesSaid_ = choicesSaid_ && (choiceDue_ || providerDue_);
+        else if (!std::exchange(choicesSaid_, true))
+        {
+            addEntry(ChatEntry::Kind::note, std::string("The chat's settings could not be kept on ") + kThisMachine + " (" + why
+                                                + "). They hold here, and keeping them is tried again.");
+            touch();
+        }
     }
 
     ChatAgent::~ChatAgent()
@@ -1473,6 +1548,7 @@ namespace playground
     void ChatAgent::setModel(const std::string& id)
     {
         const std::lock_guard<std::mutex> lock(mutex_);
+        settleChoices();
         if (provider_.kind != "anthropic")
         {
             // Another provider's: one of its list, kept with it.
@@ -1493,25 +1569,27 @@ namespace playground
             const auto medium = std::find(it->efforts.begin(), it->efforts.end(), std::string(kDefaultEffort));
             effort_ = medium != it->efforts.end() ? *medium : it->efforts.front();
         }
-        chatstore::saveChoice({ model_, effort_, fast_, web_, planner_ });
+        saveChoice();
         touch();
     }
 
     void ChatAgent::setPlanner(const std::string& id)
     {
         const std::lock_guard<std::mutex> lock(mutex_);
+        settleChoices();
         if (provider_.kind != "anthropic")
             return;                                // Anthropic's alone (its models plan)
         if (!id.empty() && std::none_of(models_.begin(), models_.end(), [&](const ChatModel& m) { return m.id == id; }))
             return;
         planner_ = id;
-        chatstore::saveChoice({ model_, effort_, fast_, web_, planner_ });
+        saveChoice();
         touch();
     }
 
     void ChatAgent::setEffort(const std::string& effort)
     {
         const std::lock_guard<std::mutex> lock(mutex_);
+        settleChoices();
         if (provider_.kind != "anthropic")
         {
             // Another provider's: a level its model in effect takes, kept for that model ("": none, its own default).
@@ -1532,27 +1610,29 @@ namespace playground
         if (it != models_.end() && std::find(it->efforts.begin(), it->efforts.end(), effort) == it->efforts.end())
             return;                                // a level this model does not take
         effort_ = effort;
-        chatstore::saveChoice({ model_, effort_, fast_, web_, planner_ });
+        saveChoice();
         touch();
     }
 
     void ChatAgent::setFast(bool on)
     {
         const std::lock_guard<std::mutex> lock(mutex_);
+        settleChoices();
         if (provider_.kind != "anthropic")
             return;
         fast_ = on;
-        chatstore::saveChoice({ model_, effort_, fast_, web_, planner_ });
+        saveChoice();
         touch();
     }
 
     void ChatAgent::setWeb(bool on)
     {
         const std::lock_guard<std::mutex> lock(mutex_);
+        settleChoices();
         if (provider_.kind != "anthropic")
             return;
         web_ = on;
-        chatstore::saveChoice({ model_, effort_, fast_, web_, planner_ });
+        saveChoice();
         touch();
     }
 
@@ -1652,6 +1732,7 @@ namespace playground
             const std::lock_guard<std::mutex> lock(mutex_);
             if (busy_ || nothing())
                 return false;
+            settleChoices();                       // the turn's model and provider
         }
         joinWorker();                              // a finished turn's thread
         const std::string context = contextBlock();
@@ -1795,6 +1876,7 @@ namespace playground
             const std::lock_guard<std::mutex> lock(mutex_);
             if (busy_ || asking_.empty())
                 return;
+            settleChoices();
         }
         joinWorker();
         const std::string context = contextBlock();
@@ -3489,7 +3571,7 @@ namespace playground
                         {
                             turnWeb_ = false;
                             web_ = false;
-                            chatstore::saveChoice({ model_, effort_, fast_, web_, planner_ });
+                            saveChoice();
                             dropThinking();
                             historyWeb_ = false;
                             addEntry(ChatEntry::Kind::note, "Web search is not open to this request (" + error
@@ -3508,7 +3590,7 @@ namespace playground
                         if (fastRefused)
                         {
                             fast_ = false;
-                            chatstore::saveChoice({ model_, effort_, fast_, web_, planner_ });
+                            saveChoice();
                             addEntry(ChatEntry::Kind::note, "Fast mode is not open to this request (" + error
                                                                 + "): it is off now, and this turn goes on at "
                                                                   "standard speed.");

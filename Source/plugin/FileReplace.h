@@ -30,13 +30,24 @@ namespace playground::files
     // `from` renamed over `to`; false with `ec` set when it did not move.
     bool replace(const std::filesystem::path& from, const std::filesystem::path& to, std::error_code& ec);
 
-    // `bytes` (none: an empty file) written to `temp`, made or emptied first, and known to be there once it is closed: by
-    // the stream's word and by the file's size, since a full disk or a quota may cut a write short without an error
-    // (JUCE's replaceWithText and replaceWithData say nothing of either). On a failure `temp` is removed.
+#if defined(_WIN32)
+    // replace()'s move and its tries, with MoveFileExW's `flags` as they are: 0 refuses a file at `to` (at once, `ec`
+    // ERROR_ALREADY_EXISTS), for ProjectExport.h's place.
+    bool moveFile(const std::filesystem::path& from, const std::filesystem::path& to, unsigned long flags, std::error_code& ec);
+#endif
+
+    // `bytes` (none: an empty file) written to `temp`, made or emptied first, and known to be there: by each call's word,
+    // the last of them the disk's own (fsync; Windows' _commit), so that a rename which reaches the disk first, before a
+    // power cut, never leaves an empty file under the name; and by the file's size once it is closed, since a full disk
+    // or a quota may cut a write short without an error (JUCE's replaceWithText and replaceWithData say nothing of
+    // either). On a failure `temp` is removed.
     bool writeWhole(const std::filesystem::path& temp, std::string_view bytes);
     // A name beside `to` for one write of it: hidden (a leading dot) and its own (a random tag), so that two processes
     // which write one file at once never write into one temporary.
     std::filesystem::path besideFor(const std::filesystem::path& to);
+    // Whether `name` is one of besideFor's for a file whose name ends in `ending`: what a process that ended in the
+    // middle of a write leaves, which nothing else removes. Only its caller knows that no such write is under way.
+    bool isBeside(std::string_view name, std::string_view ending);
     // Both, and replace: `bytes` written whole beside `to`, then renamed over it. On a failure nothing is left beside it
     // and `to` is as it was. Its folder must be there.
     bool write(const std::filesystem::path& to, std::string_view bytes);

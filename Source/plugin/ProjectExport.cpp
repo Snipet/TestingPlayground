@@ -563,10 +563,12 @@ namespace playground::projectexport
             return false;
         };
 #if defined(_WIN32)
-        // Without MOVEFILE_REPLACE_EXISTING a file there fails the move.
-        if (MoveFileExW(temp.getFullPathName().toWideCharPointer(), to.getFullPathName().toWideCharPointer(), 0) != 0)
+        // Without MOVEFILE_REPLACE_EXISTING a file there fails the move; a temporary a scanner has open for a moment is
+        // waited for (FileReplace.h).
+        std::error_code ec;
+        if (files::moveFile(pathOf(temp), pathOf(to), 0, ec))
             return true;
-        if (GetLastError() == ERROR_ALREADY_EXISTS || GetLastError() == ERROR_FILE_EXISTS)
+        if (ec.value() == ERROR_ALREADY_EXISTS || ec.value() == ERROR_FILE_EXISTS)
             return taken();
         fail(why, "cannot write " + target);
         return false;
