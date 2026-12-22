@@ -503,7 +503,9 @@ place (its `products/<key>.cmake`, and its names in the docs).
   keep dials: `Learn::bind` follows the controls on every `apply`, a mapping with no dial of its name waits), a channel
   and a control, 7 or 14 bits; one control a dial and one dial a control (`tidy`). The audio thread only notes control
   changes (`Processor::midiControls`, in `hostBlock`, bypassed or not, only while `listening()`: atomics, no lock, no
-  allocation): learning's first control and the controls seen (for a 14-bit pair), and each mapped slot's newest value.
+  allocation): learning's first control and the controls seen (for a 14-bit pair), where each pair's MSB stands (its
+  LSB may come alone), and each mapped slot's newest value, with the binding it came under (`rebind`: a slot may mean
+  another dial after a bind, so `tick` drops a value of an older one).
   The message thread writes them (`pollMidi`, on a timer of its own at 60 Hz that poll() starts while there is
   anything to listen for and that stops itself when idle; the probes call it with their own clock) through the dial's
   port, as the editor's hand writes: a touch one gesture (begun by the first value that moves the dial, ended
