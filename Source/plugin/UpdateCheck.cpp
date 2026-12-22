@@ -3,6 +3,7 @@
 
 #include "fminus/Failure.h"
 #include "plugin/FileReplace.h"
+#include "plugin/Json.h"
 
 #include "plugin/ClaudeApi.h"
 #include "plugin/FactoryStore.h"
@@ -94,16 +95,16 @@ namespace playground::updates
         }
 
         // The folder's lock (.lock, the factory store's and the ledger's too): flock on its own open file, on Windows an
-        // open that shares nothing; tried every few milliseconds for a few seconds at most, or until `cancel`.
+        // open that shares nothing; tried every few milliseconds for `most`, or until `cancel`.
         class FolderLock
         {
         public:
-            FolderLock(const fs::path& dir, const std::atomic<bool>& cancel)
+            FolderLock(const fs::path& dir, const std::atomic<bool>& cancel, std::chrono::milliseconds most)
             {
                 std::error_code ec;
                 fs::create_directories(dir, ec);
                 const fs::path p = dir / ".lock";
-                const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                const auto until = std::chrono::steady_clock::now() + most;
                 while (!cancel.load() && std::chrono::steady_clock::now() < until)
                 {
 #if defined(_WIN32)
@@ -153,7 +154,7 @@ namespace playground::updates
         {
             if (text.size() > 0x7fffffff || !juce::CharPointer_UTF8::isValidString(text.data(), static_cast<int>(text.size())))
                 return false;
-            return juce::JSON::parse(juce::String::fromUTF8(text.data(), static_cast<int>(text.size())), out).wasOk();
+            return json::parse(juce::String::fromUTF8(text.data(), static_cast<int>(text.size())), out).wasOk();
         }
 
         std::string str(const juce::var& v) { return v.isString() ? v.toString().toStdString() : std::string(); }
@@ -522,8 +523,9 @@ namespace playground::updates
         }
 
         // The fields this process changed, set on app.json as it is now (read again under the folder's lock): what the
-        // other product (or another process) wrote meanwhile, and every field this one does not know, are kept.
-        void writeApp()
+        // other product (or another process) wrote meanwhile, and every field this one does not know, are kept. `most`:
+        // how long another holder of the lock is waited for.
+        void writeApp(std::chrono::milliseconds most = std::chrono::seconds(5))
         {
             bool a = false, s = false, r = false, w = false;
             Answer ans;
@@ -546,7 +548,7 @@ namespace playground::updates
             if (!a && !s && !r && !w)
                 return;
             const std::atomic<bool> never{ false };
-            const FolderLock lock(file.parent_path(), never);
+            const FolderLock lock(file.parent_path(), never, most);
             if (!lock.held())
                 return;                                  // tried again with the next write
             juce::var v = readApp();
@@ -624,11 +626,12 @@ namespace playground::updates
                 {
                     const std::lock_guard<std::mutex> lock(m);
                     checking = false;
+                    triedMs = 0;                         // not tried: a yes after the no that ended it asks again
                 }
                 bump();
                 return;
             }
-            if (res.status == 0)
+            if (res.status == 0 || res.cut)
                 return fail("no connection to " + claude::hostName(config.site));
             if (res.status >= 300 && res.status < 400)
                 return fail("the site sent the request elsewhere (" + std::to_string(res.status) + "), and the plugin follows no redirect");
@@ -682,7 +685,21 @@ namespace playground::updates
                     std::unique_lock<std::mutex> lock(m);
                     cv.wait(lock, [&] { return stop || loadWanted || checkWanted || writeWanted || seenWanted; });
                     if (stop)
+                    {
+                        // What the user answered while the last pass ran (a request on a slow line) is written before
+                        // the thread goes; the closing plugin waits for it, so not long for another holder of the lock.
+                        const bool answered = answerDirty || skippedDirty || seenDirty;
+                        lock.unlock();
+                        try
+                        {
+                            if (answered)
+                                writeApp(std::chrono::milliseconds(500));
+                        }
+                        catch (...)
+                        {
+                        }
                         return;
+                    }
                     doLoad = std::exchange(loadWanted, false);
                     doCheck = std::exchange(checkWanted, false);
                     doForce = std::exchange(forced, false);
@@ -813,7 +830,11 @@ namespace playground::updates
             if (a == Answer::yes)
                 s_->checkWanted = true;                  // when an editor has opened and the last is a day old
             if (a != Answer::yes)
+            {
                 s_->why.clear();
+                if (s_->busy)
+                    s_->cancel.store(true);              // a request under way ends, and the answer is written at once
+            }
         }
         s_->bump();
         s_->cv.notify_all();

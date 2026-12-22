@@ -8485,7 +8485,7 @@ namespace playground::ui
     // added chosen in PROJECTS, opened over the panel. The status says how many came in and what was refused, by name.
     void Panel::importFiles(const std::vector<std::string>& paths)
     {
-        std::vector<std::string> added, refused;
+        std::vector<std::string> added, refused, held;
         for (const std::string& p : paths)
         {
             Imported in;
@@ -8493,6 +8493,7 @@ namespace playground::ui
             const bool any = port_.importProjects(p, in, why);
             added.insert(added.end(), in.names.begin(), in.names.end());
             refused.insert(refused.end(), in.refused.begin(), in.refused.end());
+            held.insert(held.end(), in.held.begin(), in.held.end());
             if (!any && in.refused.empty())                // the file itself refused (not an export, damaged)
                 refused.push_back(juce::File(juce::String::fromUTF8(p.c_str())).getFileName().toStdString() + ": " + why);
         }
@@ -8510,7 +8511,11 @@ namespace playground::ui
             return;
         }
         const std::string count = added.size() == 1 ? "IMPORTED: " + upper(added.back()) : "IMPORTED " + std::to_string(added.size()) + " PROJECTS";
-        notice(refused.empty() ? count : count + "; REFUSED " + upper(left));
+        // What the editor does not hold of a file brought in (Imported::held): the first project's, and how many more.
+        const std::string changed = held.empty() ? std::string()
+                                                 : "; " + upper(held.front())
+                                                       + (held.size() > 1 ? "; AND " + std::to_string(held.size() - 1) + " MORE" : "");
+        notice((refused.empty() ? count : count + "; REFUSED " + upper(left)) + changed);
         if (!dialogOpen())
         {
             openProjects();

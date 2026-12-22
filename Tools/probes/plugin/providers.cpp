@@ -74,7 +74,10 @@
 //             retry-after; a stream stopped by `cancel` ends soon, "stopped"; a 200's body reaches onChunk piece by
 //             piece as it comes (the first event before the server sends the next, an event split in a line whole to
 //             the SSE parser once its line ends), the pieces joined the body exactly; a burst of 1 MB that came at
-//             once joined exactly, the event after it before the close, the reader's CPU time for it bounded
+//             once joined exactly, the event after it before the close, the reader's CPU time for it bounded; a
+//             download (getLimited) whose connection closes before its length is `cut`, one that is whole or that
+//             onChunk stopped is not; on Linux, a request cancelled while its host's name is looked up returns with the
+//             lookup still out (getaddrinfo is this probe's: it answers "stalled.test" once let go)
 #include "Probe.h"
 
 #include "FakeClaude.h"
@@ -93,6 +96,11 @@
 
 #include <juce_graphics/juce_graphics.h>
 
+#if defined(__linux__)
+#include <dlfcn.h>
+#include <netdb.h>
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -101,6 +109,30 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#if defined(__linux__)
+namespace
+{
+    std::atomic<int> lookupsOut{ 0 };                    // lookups of stalled.test under way
+    std::atomic<bool> lookupsHeld{ false };              // while true they do not answer (three seconds at most)
+}
+
+// The probes' program's own getaddrinfo, which libcurl's lookups reach: the C library's but for one name.
+extern "C" int getaddrinfo(const char* node, const char* service, const addrinfo* hints, addrinfo** result)
+{
+    if (node != nullptr && std::string(node) == "stalled.test")
+    {
+        ++lookupsOut;
+        for (int i = 0; i < 1500 && lookupsHeld.load(); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        --lookupsOut;
+        return EAI_NONAME;
+    }
+    using Lookup = int (*)(const char*, const char*, const addrinfo*, addrinfo**);
+    static const Lookup system = reinterpret_cast<Lookup>(dlsym(RTLD_NEXT, "getaddrinfo"));
+    return system(node, service, hints, result);
+}
+#endif
 
 namespace pg = playground;
 namespace claude = playground::claude;
@@ -1686,6 +1718,59 @@ PROBE(plugin, providers)
             P.eq("transport.burst_then_event", burstRead.load() && lastBeforeClose.load() ? 1 : 0, 1);
             P.le("transport.burst_cpu_ms", burstMs, 20000.0);
         }
+        // A download, 40 bytes of what its length says (100, then 40), and the connection closed.
+        {
+            const auto download = [](int length, bool declines) {
+                juce::StreamingSocket listener;
+                const bool listening = listener.createListener(0, "127.0.0.1");
+                std::thread server([&] {
+                    if (!listening || listener.waitUntilReady(true, 20000) != 1)
+                        return;
+                    const std::unique_ptr<juce::StreamingSocket> c(listener.waitForNextConnection());
+                    if (c == nullptr || readRequest(*c).empty())
+                        return;
+                    sendText(*c, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: " + std::to_string(length)
+                                 + "\r\nConnection: close\r\n\r\n" + std::string(40, 'x'));
+                });
+                const std::atomic<bool> cancel{ false };
+                std::size_t got = 0;
+                const claude::HttpResult r = claude::httpsTransport()->getLimited(
+                    "http://127.0.0.1:" + std::to_string(listener.getBoundPort()), "/file", {},
+                    [&](std::string_view piece) {
+                        got += piece.size();
+                        return !declines;
+                    },
+                    4096, cancel);
+                server.join();
+                std::printf("transport: a download of %d, %zu bytes read, status %d, cut %d\n", length, got, r.status, r.cut ? 1 : 0);
+                return r.status == 200 && got == 40 ? (r.cut ? 1 : 0) : -1;
+            };
+            P.eq("transport.cut", download(100, false), 1);
+            P.eq("transport.whole_not_cut", download(40, false), 0);
+            P.eq("transport.declined_not_cut", download(100, true), 0);
+        }
+#if defined(__linux__)
+        // Cancelled during the lookup: the call returns with the lookup still out (it is let go only then).
+        {
+            lookupsHeld = true;
+            std::atomic<bool> cancel{ false };
+            claude::HttpResult r;
+            std::atomic<bool> outAtReturn{ false };
+            std::thread client([&] {
+                r = claude::httpsTransport()->get("http://stalled.test", "/", {}, cancel);
+                outAtReturn = lookupsOut.load() == 1;
+            });
+            for (int i = 0; i < 2000 && lookupsOut.load() == 0; ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            const bool reached = lookupsOut.load() == 1;
+            cancel = true;
+            client.join();
+            lookupsHeld = false;
+            for (int i = 0; i < 5000 && lookupsOut.load() > 0; ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            P.eq("transport.cancel_during_lookup", reached && outAtReturn.load() && r.error == "stopped" ? 1 : 0, 1);
+        }
+#endif
     }
     pg::chatstore::setDirectoryForTests(juce::File());
     return P.finish();

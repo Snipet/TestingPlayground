@@ -19,12 +19,17 @@
 //   UPDATE    good-1 then good-2 (one added, one changed, one withdrawn: only the new files asked for, the withdrawn
 //             one's file gone from the disk), then good-1 again refused as older (the set and the disk as they were),
 //             then key-change (signed with the next key) taken
-//   NEWER     needs-newer: the entry that needs 99.0.0 left out, its file never asked for (the synth's fixture)
+//   CLOCK     a set fetched with the clock 60 days ahead, the clock then right again: an editor's open of a new store asks
+//             for the index, and the disk's time is the right one's
+//   NEWER     needs-newer: the entry that needs 99.0.0 left out, its file never asked for (the synth's fixture); that
+//             folder read by a plugin 99.0.0 (updated since): offline, and with a no, the two projects as they were;
+//             online, an editor's open asks for the index and that file alone, and all three are there
 //   OFFLINE   no connection with no set (failed, "no connection") and with one (the set kept, ready)
 //   THROWN    a pass that throws (fminus/Failure.h's seam): failed, its reason in words, nothing fetching; the next
 //             pass fetches the set
 //   RESUME    a fetch cut short by a file's request failing leaves no set and the files that passed; the next asks
-//             only for the rest
+//             only for the rest; a file, and the index, whose body the connection cut: no connection, never a failed
+//             check, the same
 //   CORRUPT   a file on disk changed between runs: the set on disk refused (step file), then fetched afresh, that file
 //             alone asked for
 //   TWO       two stores on one folder fetching at once (one set on disk, no temporary left), and racing an older set
@@ -32,6 +37,8 @@
 //   CAP       a file larger than its entry says is read no further than a little past it, and refused
 //   REDIRECT  a redirect answer is refused and not followed
 //   CANCEL    destroying a store whose fetch is in flight returns promptly; cancel() ends one and leaves no failure
+//   ANSWER    a no given while a fetch is in flight ends it and is in factory.json, as it is when the store goes at once;
+//             a yes after it, and an editor's open, ask again
 //   SEAM      factory::current() is an empty set with no store's set (the binary holds none); a processor's store with a
 //             set on disk
 //             publishes it (current(), the port's FACTORY list, ProjectStore's load, exists, presets, read-only);
@@ -102,6 +109,11 @@ namespace
             const std::lock_guard<std::mutex> lock(m_);
             redirect_ = path;
         }
+        void cutOn(const std::string& path)
+        {
+            const std::lock_guard<std::mutex> lock(m_);
+            cut_ = path;
+        }
         void stallOn(const std::string& path)
         {
             const std::lock_guard<std::mutex> lock(m_);
@@ -162,7 +174,7 @@ namespace
                                           const std::atomic<bool>& cancel) override
         {
             juce::File root;
-            bool fail = false, redirect = false, stall = false;
+            bool fail = false, redirect = false, stall = false, cut = false;
             std::size_t extra = 0;
             {
                 const std::lock_guard<std::mutex> lock(m_);
@@ -173,6 +185,7 @@ namespace
                 fail = path == fail_;
                 redirect = !redirect_.empty() && path == redirect_;
                 stall = !stall_.empty() && path == stall_;
+                cut = !cut_.empty() && path == cut_;
                 if (const auto it = extra_.find(path); it != extra_.end())
                     extra = it->second;
             }
@@ -195,6 +208,8 @@ namespace
             (void)file.loadFileAsData(data);
             std::string body(static_cast<const char*>(data.getData()), data.getSize());
             body.append(extra, 'z');
+            if (cut)
+                body.resize(body.size() / 2);            // the connection went in the middle of it
             constexpr std::size_t kChunk = 256;
             for (std::size_t at = 0; at < body.size(); at += kChunk)
             {
@@ -208,14 +223,14 @@ namespace
                 if (!onChunk(std::string_view(body).substr(at, n)))
                     break;
             }
-            return { 200, {}, {}, -1, {} };
+            return { 200, {}, {}, -1, {}, cut };
         }
 
     private:
         mutable std::mutex m_;
         juce::File root_;
         std::atomic<bool> offline_{ false };
-        std::string fail_, redirect_, stall_;
+        std::string fail_, redirect_, stall_, cut_;
         std::map<std::string, std::size_t> extra_;
         std::map<std::string, std::size_t> delivered_;
         std::vector<std::string> paths_;
@@ -738,6 +753,27 @@ PROBE(plugin, factorystore)
                                      && s->state().failure == fsx::Failure::connection ? 1 : 0, 1);
     }
 
+    // ---- CLOCK ---------------------------------------------------------------------------------------------------------
+    {
+        const juce::File home = freshHome();
+        auto site = std::make_shared<Site>(fixtures().getChildFile("good-1"));
+        const int64_t right = clockMs.load();
+        clockMs += int64_t{ 60 } * 24 * 3600 * 1000;
+        {
+            const std::unique_ptr<fsx::Store> s = storeOf(me, home, site);
+            s->refreshNow();
+            (void)settle(*s);
+        }
+        clockMs.store(right);
+        site->clearRequests();
+        const std::unique_ptr<fsx::Store> s = storeOf(me, home, site);
+        s->editorOpened();
+        (void)settle(*s);
+        P.eq("clock.asked_again", s->state().status == fsx::Status::ready && site->requests() == std::vector<std::string>{ indexPath(own) } ? 1 : 0, 1);
+        P.eq("clock.time_right_on_disk", static_cast<int64_t>(static_cast<juce::int64>(readJson(folderOf(home, own).getChildFile("state.json"))["checked"])),
+             right);
+    }
+
     // ---- NEWER ---------------------------------------------------------------------------------------------------------
     if (fixtures().getChildFile("needs-newer" + indexPath(own)).existsAsFile())
     {
@@ -756,6 +792,37 @@ PROBE(plugin, factorystore)
             }
         P.eq("newer.left_out", s->state().status == fsx::Status::ready && leftOut ? 1 : 0, 1);
         P.eq("newer.file_never_asked", neverAsked ? 1 : 0, 1);
+
+        // The plugin updated to 99.0.0 over that folder.
+        const std::vector<std::string> before = ownNames(s->set());
+        const std::vector<FixtureEntry> all = entriesOf("needs-newer", own);
+        const auto updated = [&](fsx::Answer answer) {
+            fsx::Config c = configOf(me, home, site);
+            c.version = "99.0.0";
+            auto u = std::make_unique<fsx::Store>(c);
+            u->setAnswer(answer);
+            u->start();
+            (void)settle(*u);
+            u->editorOpened();
+            (void)settle(*u);
+            return u;
+        };
+        site->setOffline(true);
+        {
+            const std::unique_ptr<fsx::Store> no = updated(fsx::Answer::no), offline = updated(fsx::Answer::yes);
+            say("newer, updated, offline", offline->state());
+            P.eq("newer.updated_keeps", before.size() == all.size() - 1 && no->state().status == fsx::Status::ready && ownNames(no->set()) == before
+                                            && offline->state().status == fsx::Status::ready && ownNames(offline->set()) == before ? 1 : 0, 1);
+        }
+        site->setOffline(false);
+        site->clearRequests();
+        const std::unique_ptr<fsx::Store> online = updated(fsx::Answer::yes);
+        std::vector<std::string> asked = { indexPath(own) };
+        for (const FixtureEntry& e : all)
+            if (e.needs == "99.0.0")
+                asked.push_back(filePath(e.sha256));
+        P.eq("newer.updated_fetches_it", online->state().status == fsx::Status::ready && ownNames(online->set()) == namesOf(all)
+                                             && sorted(site->requests()) == sorted(asked) ? 1 : 0, 1);
     }
     else
     {
@@ -839,6 +906,30 @@ PROBE(plugin, factorystore)
         (void)settle(*s);
         P.eq("resume.taken", s->state().status == fsx::Status::ready && ownNames(s->set()) == namesOf(good1) ? 1 : 0, 1);
         P.eq("resume.first_file_not_asked_again", !site->asked(good1[0].sha256) && site->asked(good1[1].sha256) ? 1 : 0, 1);
+    }
+    {
+        const juce::File home = freshHome();
+        const juce::File folder = folderOf(home, own);
+        auto site = std::make_shared<Site>(fixtures().getChildFile("good-1"));
+        const std::unique_ptr<fsx::Store> s = storeOf(me, home, site);
+        site->cutOn(indexPath(own));
+        s->refreshNow();
+        (void)settle(*s);
+        say("cut, the index", s->state());
+        P.eq("resume.cut_index", s->state().status == fsx::Status::failed && s->state().failure == fsx::Failure::connection ? 1 : 0, 1);
+        site->cutOn(filePath(good1.at(1).sha256));
+        s->refreshNow();
+        (void)settle(*s);
+        say("cut, a file", s->state());
+        P.eq("resume.cut_file", s->state().status == fsx::Status::failed && s->state().failure == fsx::Failure::connection
+                                    && folder.getChildFile("p/" + juce::String(good1[0].sha256) + ".fmpack").existsAsFile()
+                                    && !anyTemp(folder) ? 1 : 0, 1);
+        site->cutOn({});
+        site->clearRequests();
+        s->refreshNow();
+        (void)settle(*s);
+        P.eq("resume.cut_then_the_rest", s->state().status == fsx::Status::ready && ownNames(s->set()) == namesOf(good1)
+                                             && !site->asked(good1[0].sha256) && site->asked(good1[1].sha256) ? 1 : 0, 1);
     }
 
     // ---- CORRUPT ---------------------------------------------------------------------------------------------------------
@@ -971,6 +1062,33 @@ PROBE(plugin, factorystore)
             std::printf("  destroyed in flight in %.1f ms\n", ms);
             P.le("cancel.join_ms", ms, 500.0);
         }
+    }
+
+    // ---- ANSWER: given while a fetch is in flight ------------------------------------------------------------------------
+    {
+        const auto stalled = [](const Site& site) {
+            const auto until = std::chrono::steady_clock::now() + probe::kWorkWait;
+            while (site.stalling() == 0 && std::chrono::steady_clock::now() < until)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            return site.stalling() == 1;
+        };
+        const juce::File home = freshHome();
+        const auto onDisk = [&] { return readJson(home.getChildFile("factory.json"))["answer"].toString().toStdString(); };
+        auto site = std::make_shared<Site>(fixtures().getChildFile("good-1"));
+        site->stallOn(filePath(good1[0].sha256));
+        auto s = storeOf(me, home, site);
+        s->editorOpened();
+        const bool out = stalled(*site);
+        s->setAnswer(fsx::Answer::no);
+        const bool ended = settle(*s);
+        P.eq("answer.no_ends_it", out && ended && site->stalling() == 0 && s->state().status == fsx::Status::declined && s->answerWritten()
+                                      && onDisk() == "no" ? 1 : 0, 1);
+        s->setAnswer(fsx::Answer::yes);
+        s->editorOpened();
+        P.eq("answer.yes_asks_again", stalled(*site) ? 1 : 0, 1);
+        s->setAnswer(fsx::Answer::no);
+        s.reset();
+        P.eq("answer.written_as_it_goes", onDisk() == "no" ? 1 : 0, 1);
     }
 
     // ---- SEAM ------------------------------------------------------------------------------------------------------------

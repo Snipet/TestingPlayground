@@ -48,7 +48,8 @@
 //            its date), and the old file moves into "Presets before projects"
 //   CAP      a project keeps its newest 100 versions, the numbers going on
 //   REFUSE   a project of the other kind is refused (the why names it), a damaged file and a missing name too, and the
-//            draft is untouched
+//            draft is untouched; a file (and the view's) nested 200,000 deep refused as a damaged one, its parse never
+//            begun (plugin/Json.h: 64 deep parses, 65 does not, brackets in a string of either quote no depth)
 //   CATEGORY the listing's entries carry the info's category, tags and description (PROJECTS groups by the first and
 //            searches all three); setProjectCategory sets it alone (tidied: spaces collapsed, cut to 24), the rest of the
 //            info as it was, and "" clears it; a project that is not there is refused
@@ -105,6 +106,7 @@
 #include "fminus/Circuits.h"
 #include "fminus/Failure.h"
 #include "plugin/EditorPort.h"
+#include "plugin/Json.h"
 #include "plugin/ProjectStore.h"
 #include "plugin/Processor.h"
 
@@ -823,6 +825,25 @@ PROBE(plugin, projects)
         P.eq("refuse.no_version", !e.editorPort().openProject("glass bloom", 77, why) ? 1 : 0, 1);
         P.eq("refuse.draft_untouched", e.editorPort().draft() == untouched ? 1 : 0, 1);
         P.eq("refuse.not_listed", !listed(pa, "Other Kind") && !listed(pa, "Broken") ? 1 : 0, 1);
+        // Nested past any stack: the listing and an open refuse it, and so do the files beside the projects.
+        const juce::String deep = juce::String::repeatedString("[", 200000);
+        const juce::File nested = dir.getChildFile("Nested.fmproject"), view = dir.getChildFile(pg::projectstore::kViewFile);
+        nested.replaceWithText("{\"format\": \"funk-playground-project\", \"versions\": " + deep);
+        const juce::String viewBefore = view.loadFileAsString();
+        view.replaceWithText(deep);
+        P.eq("refuse.nested", !listed(pa, "Nested") && !e.editorPort().openProject("Nested", 0, why) && why.find("damaged") != std::string::npos
+                                  && pa.projectsView().favourites.empty() ? 1 : 0, 1);
+        nested.deleteFile();
+        if (viewBefore.isEmpty())
+            view.deleteFile();
+        else
+            view.replaceWithText(viewBefore);
+        const auto parses = [](const juce::String& text) { return !pg::json::parse(text).isVoid(); };
+        const auto levels = [](int n) { return juce::String::repeatedString("[", n) + juce::String::repeatedString("]", n); };
+        P.eq("refuse.depth", parses(levels(pg::json::kMaxDepth)) && !parses(levels(pg::json::kMaxDepth + 1)) ? 1 : 0, 1);
+        P.eq("refuse.depth_in_strings", parses("[\"" + levels(100) + "\\\"[\", '" + levels(100) + "\"', 1]")
+                                            && pg::json::tooDeep("['\"', " + levels(100)) && pg::json::tooDeep("[\"\\\\\", " + levels(100))
+                                            ? 1 : 0, 1);
     }
 
     // CATEGORY

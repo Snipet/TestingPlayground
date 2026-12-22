@@ -12,10 +12,19 @@
 //   SOURCE   a .zip: <Name>/README.md (the description, the tags, the presets), <Name>/project.json (the source
 //            format), the newest version's files at the top and each older one's under versions/v<N>/; imported, the
 //            same versions and files
+//   NAMES    a project whose newest version has tabs named README.md and project.json: a source .zip with no two entries
+//            of one name (its files in versions/v<N>/), read back the same; its README says where they are
 //   ZLIB     a package whose body is zlib (as a build without xz writes) imports
 //   REFUSE   a package of the other kind (the why names it), one with a byte changed (its check), one cut short, a file
 //            that is no export, a zip with no project.json, one that says xz and holds plain JSON (damaged), one of a
 //            method byte no build knows: refused, nothing added
+//   OUTSIDE  files no export writes: a zip whose manifest lists a file or a sample that is no object (refused; read
+//            without the sample), a package nested 200,000 deep (refused), a zip of a few KB whose one entry, named four
+//            times, comes to more than a project can hold (refused as it is read, and one of a bundle's the same, the
+//            bundle's other project taken), one whose text does only as JSON (quotes), one whose version lists 17 files
+//            (refused), a bundle that lists one export three times (one project comes in, the rest refused by name)
+//   HELD     a source .zip and a package whose files hold a comment outside ASCII and CR LF: imported as the editor
+//            holds them, and Imported::held says which file and how many characters
 //   XZ       packages in xz (Tools/probes/fixtures/fmpack-xz: made by XZ Utils, each check type) read on every
 //            platform to the exact JSON, by its reader (Apple's on macOS, XZ Embedded elsewhere) and by the vendored
 //            decoder (plugin/XzDecode.h), and this kind's import with its versions, files, dials and presets; damaged
@@ -55,6 +64,7 @@
 
 #include <funkgui/panel/HeadlessGuiScope.h>
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -63,6 +73,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace pg = playground;
@@ -291,6 +302,32 @@ PROBE(plugin, export)
                                 && copy->info == original->info ? 1 : 0, 1);
     }
 
+    // NAMES
+    {
+        ps::Project p = *original;
+        p.name = "Named";
+        p.versions = { original->versions[0], original->latest() };
+        p.versions[1].files.push_back({ "README.md", "my own notes\n" });
+        p.versions[1].files.push_back({ "Project.json", "{ \"mine\": 1 }\n" });
+        const juce::File zipFile = out.getChildFile("Named.zip");
+        px::Result r;
+        P.eq("names.written", px::writeSource(p, true, zipFile, r, &why) ? 1 : 0, 1);
+        std::vector<std::string> entries;
+        std::string readme;
+        {
+            juce::ZipFile zip(zipFile);
+            for (int i = 0; i < zip.getNumEntries(); ++i)
+                entries.push_back(zip.getEntry(i)->filename.toLowerCase().toStdString());
+            if (const std::unique_ptr<juce::InputStream> in(zip.createStreamForEntry(zip.getIndexOfFileName("Named/README.md"))); in != nullptr)
+                readme = in->readEntireStreamAsString().toStdString();
+        }
+        std::sort(entries.begin(), entries.end());
+        P.eq("names.each_once", entries.size() == 2 + 2 + 4 && std::adjacent_find(entries.begin(), entries.end()) == entries.end() ? 1 : 0, 1);
+        P.eq("names.readme_says", readme.find("in `versions/v30/`") != std::string::npos ? 1 : 0, 1);
+        const std::optional<ps::Project> back2 = px::read(zipFile, &why);
+        P.eq("names.same", back2 && sameVersions(*back2, p) ? 1 : 0, 1);
+    }
+
     // ZLIB
     {
         const juce::File z = out.getChildFile("Zlib.fmpack");
@@ -351,6 +388,112 @@ PROBE(plugin, export)
         writeBytes(odd, unknown);
         P.eq("refuse.unknown_method", refused(odd, "does not know") ? 1 : 0, 1);
         P.eq("refuse.nothing_added", ps::list().size() == before ? 1 : 0, 1);
+    }
+
+    // OUTSIDE, HELD
+    {
+        const auto zipOf = [&](const char* fileName, const std::vector<std::pair<std::string, std::string>>& entries) {
+            juce::ZipFile::Builder zb;
+            for (const auto& [path, text] : entries)
+                zb.addEntry(new juce::MemoryInputStream(text.data(), text.size(), true), 9, juce::String(path), juce::Time::getCurrentTime());
+            const juce::File f = out.getChildFile(fileName);
+            f.deleteFile();
+            juce::FileOutputStream os(f);
+            zb.writeToStream(os, nullptr);
+            return f;
+        };
+        // A source zip's manifest of one version: its files' list and what else is given.
+        const auto manifest = [&](const std::string& files, const std::string& more) {
+            return "{\"format\": \"funk-playground-source\", \"version\": 1, \"kind\": \"" + std::string(kInstrument ? "instrument" : "effect")
+                 + "\", \"name\": \"Outside\", \"versions\": [{\"number\": 1, \"files\": " + files + "}]" + more + "}";
+        };
+        const std::string program = twoFiles(1)[0].text;
+        const std::string one = "[{\"name\": \"program.fm\"}]";
+
+        // A file that is no object, in a zip with an entry for its folder (as a folder zipped again has).
+        why.clear();
+        const std::optional<ps::Project> strings = px::read(zipOf("Strings.zip", { { "Outside/", "" }, { "Outside/program.fm", program },
+                                                                                 { "Outside/project.json", manifest("[\"program.fm\"]", "") } }), &why);
+        std::printf("outside: a file that is a string: %s\n", why.c_str());
+        P.eq("outside.file_no_object", !strings && why.find("damaged") != std::string::npos ? 1 : 0, 1);
+        const std::optional<ps::Project> numbers = px::read(zipOf("Numbers.zip", { { "Outside/program.fm", program },
+                                                                                 { "Outside/project.json", manifest(one, ", \"sampleFiles\": [1]") } }), &why);
+        P.eq("outside.sample_no_object", numbers && numbers->latest().files[0].text == program && numbers->samples.empty() ? 1 : 0, 1);
+
+        const juce::File nested = out.getChildFile("Nested.fmpack");
+        writeBytes(nested, packageOf("{\"name\": \"Nested\", \"versions\": " + std::string(200000, '['), px::Method::zlib));
+        why.clear();
+        P.eq("outside.nested", !px::read(nested, &why) && why.find("damaged") != std::string::npos ? 1 : 0, 1);
+
+        // 33 MB of one byte is a zip of a few KB, and named four times it is more than a project's 128 MB.
+        std::vector<std::pair<std::string, std::string>> big = { { "Outside/big.fm", std::string(33u << 20, ' ') } };
+        big.push_back({ "Outside/project.json", manifest("[{\"name\": \"big.fm\"}, {\"name\": \"big.fm\"}, {\"name\": \"big.fm\"}, {\"name\": \"big.fm\"}]", "") });
+        const juce::File bomb = zipOf("Inflates.zip", big);
+        why.clear();
+        const bool refusedBig = !px::read(bomb, &why);
+        std::printf("outside: %lld bytes naming 132 MB: %s\n", static_cast<long long>(bomb.getSize()), why.c_str());
+        P.le("outside.big_file_bytes", static_cast<double>(bomb.getSize()), 100000.0);
+        P.eq("outside.big_refused", refusedBig && why.find("holds more than a project can") != std::string::npos ? 1 : 0, 1);
+        {
+            const std::vector<uint8_t> inner = bytesOf(bomb), good = packageOf(ps::toJson(*original), px::Method::stored);
+            const juce::File bundle = zipOf("BigBundle.zip", {
+                { "bundle.json", "{\"format\": \"funk-playground-bundle\", \"version\": 1, \"projects\": [{\"name\": \"Big\", \"file\": "
+                                 "\"Big.zip\"}, {\"name\": \"Good\", \"file\": \"Good.fmpack\"}]}" },
+                { "Big.zip", std::string(inner.begin(), inner.end()) }, { "Good.fmpack", std::string(good.begin(), good.end()) } });
+            std::vector<px::Item> items;
+            const bool any = px::readAll(bundle, [&](px::Item& item) { items.push_back(std::move(item)); }, &why);
+            P.eq("outside.big_in_bundle", any && items.size() == 2 && !items[0].project
+                                              && items[0].why.find("holds more than a project can") != std::string::npos
+                                              && items[1].project && sameVersions(*items[1].project, *original) ? 1 : 0, 1);
+            const juce::File thrice = zipOf("Thrice.zip", {
+                { "bundle.json", "{\"format\": \"funk-playground-bundle\", \"version\": 1, \"projects\": [{\"name\": \"One\", \"file\": "
+                                 "\"Good.fmpack\"}, {\"name\": \"Two\", \"file\": \"Good.fmpack\"}, {\"name\": \"Three\", \"file\": \"Good.fmpack\"}]}" },
+                { "Good.fmpack", std::string(good.begin(), good.end()) } });
+            pg::Imported in;
+            const bool came = pa.importProjects(thrice.getFullPathName().toStdString(), in, why);
+            std::printf("outside: listed three times: %zu in, %s\n", in.names.size(), in.refused.empty() ? "none refused" : in.refused[0].c_str());
+            P.eq("outside.listed_again", came && in.names.size() == 1 && in.refused.size() == 2
+                                             && in.refused[0] == "Two: Thrice.zip lists Good.fmpack more than once"
+                                             && in.refused[1].rfind("Three: ", 0) == 0 ? 1 : 0, 1);
+        }
+        // A quote is two bytes in a project's JSON: 33 MB of them named twice is within 128 MB as text, and past it there.
+        why.clear();
+        const bool refusedQuotes = !px::read(zipOf("Quotes.zip", { { "Outside/q.fm", std::string(33u << 20, '"') },
+                                                                   { "Outside/project.json", manifest("[{\"name\": \"q.fm\"}, {\"name\": \"q.fm\"}]", "") } }), &why);
+        P.eq("outside.quotes_refused", refusedQuotes && why.find("holds more than a project can") != std::string::npos ? 1 : 0, 1);
+        {
+            std::string many = one.substr(0, one.size() - 1);
+            for (std::size_t i = 1; i <= pg::kMaxFiles; ++i)
+                many += ", {\"name\": \"program.fm\"}";
+            why.clear();
+            const bool refusedMany = !px::read(zipOf("Many.zip", { { "Outside/program.fm", program }, { "Outside/project.json", manifest(many + "]", "") } }), &why);
+            P.eq("outside.many_files_refused", refusedMany && why.find("lists more files than a project has") != std::string::npos ? 1 : 0, 1);
+        }
+
+        // HELD: two characters outside ASCII and a CR LF.
+        const std::string raw = "// Gr\xC3\xB6\xC3\x9F" "e\r\nfloat half(float x) { return 0.5f * x; }\n";
+        const std::string kept = "// Gr??e\nfloat half(float x) { return 0.5f * x; }\n";
+        ps::Project q = *original;
+        q.name = "Held";
+        q.versions = { original->latest() };
+        q.versions[0].files[1].text = raw;
+        const juce::File zipped = out.getChildFile("Held.zip"), packed = out.getChildFile("Held.fmpack");
+        px::Result r;
+        (void)px::writeSource(q, true, zipped, r, &why);
+        writeBytes(packed, packageOf(ps::toJson(q), px::Method::zlib));
+        int asHeld = 0;
+        for (const juce::File& f : { zipped, packed })
+        {
+            pg::Imported in;
+            const bool ok = pa.importProjects(f.getFullPathName().toStdString(), in, why);
+            const std::optional<ps::Project> p = in.names.size() == 1 ? ps::load(in.names[0]) : std::nullopt;
+            std::printf("held: %s\n", in.held.empty() ? "nothing said" : in.held[0].c_str());
+            asHeld += ok && p && p->latest().files[0].text == q.versions[0].files[0].text && p->latest().files[1].text == kept
+                          && in.held.size() == 1 && in.held[0].rfind(in.names[0] + ": gain.fm: ", 0) == 0
+                          && in.held[0].find("2 characters") != std::string::npos && in.held[0].find("CR LF") != std::string::npos
+                        ? 1 : 0;
+        }
+        P.eq("held.as_the_editor", asHeld, 2);
     }
 
     // XZ: packages in xz (as macOS writes them) read on every platform: Tools/probes/fixtures/fmpack-xz/ (its README).

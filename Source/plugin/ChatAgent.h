@@ -367,6 +367,9 @@ namespace playground
     // the editor's next push of its tabs changes nothing. What it changed, as a result's clause ("CR LF line ends
     // read as LF; 2 characters outside ASCII became '?', as the editor holds ASCII"), or "".
     std::string asEditorHolds(std::string& text);
+    // The same of a program's files (a project brought in: ProjectExport.h, ProjectTree.h): by file, "lib.fm: 2
+    // characters outside ASCII became ...", or "".
+    std::string asEditorHolds(Sources& files);
 
     class ChatAgent final : public ChatPort
     {

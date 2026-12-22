@@ -551,12 +551,14 @@ namespace playground
         std::string gitWhy;                      // ... none found: why, in words
     };
 
-    // What an import brought in (importProjects): the projects added (their names now) and those refused, each "<name>:
-    // <why>" (a bundle's of the other kind, say).
+    // What an import brought in (importProjects): the projects added (their names now), those refused, each "<name>:
+    // <why>" (a bundle's of the other kind, say), and what the editor's rule changed in the files of those added, each
+    // "<name>: <file>: <what>".
     struct Imported
     {
         std::vector<std::string> names;
         std::vector<std::string> refused;
+        std::vector<std::string> held;
     };
 
     // The code window (EditorPort::codeWindow): the code editor and the explorer in a top-level window of their own, the

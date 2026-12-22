@@ -3814,28 +3814,27 @@ namespace playground
     bool Processor::importProjects(const std::string& path, Imported& out, std::string& why)
     {
         out = {};
-        const std::optional<std::vector<projectexport::Item>> items =
-            projectexport::readAll(juce::File(juce::String::fromUTF8(path.c_str())), &why);
-        if (!items)
-            return false;
         std::string firstWhy;
-        for (const projectexport::Item& item : *items)
-        {
+        const auto take = [&](projectexport::Item& item) {
             std::string whyNot = item.why;
             if (item.project)
-                if (const std::optional<std::string> added = projectstore::add(*item.project, &whyNot))
+                if (const std::optional<std::string> added = projectstore::add(std::move(*item.project), &whyNot))
                 {
                     out.names.push_back(*added);
-                    continue;
+                    if (!item.held.empty())
+                        out.held.push_back(*added + ": " + item.held);
+                    return;
                 }
             if (firstWhy.empty())
                 firstWhy = whyNot;
             out.refused.push_back(item.name + ": " + whyNot);
-        }
+        };
+        if (!projectexport::readAll(juce::File(juce::String::fromUTF8(path.c_str())), take, &why))
+            return false;
         if (out.names.empty())
         {
-            why = items->size() == 1 ? firstWhy
-                                     : "none of its " + std::to_string(items->size()) + " projects came in (" + out.refused.front() + ")";
+            why = out.refused.size() == 1 ? firstWhy
+                                          : "none of its " + std::to_string(out.refused.size()) + " projects came in (" + out.refused.front() + ")";
             return false;
         }
         return true;

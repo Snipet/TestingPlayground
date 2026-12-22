@@ -5,6 +5,7 @@
 #include "plugin/ClaudeApi.h"
 #include "plugin/EditorPort.h"
 #include "plugin/FactoryKeys.h"
+#include "plugin/Json.h"
 #include "plugin/ProjectExport.h"
 #include "plugin/Verify.h"
 
@@ -109,7 +110,7 @@ namespace playground::factorystore
         {
             if (!validUtf8(text))
                 return false;
-            return juce::JSON::parse(juce::String::fromUTF8(text.data(), static_cast<int>(text.size())), out).wasOk();
+            return json::parse(juce::String::fromUTF8(text.data(), static_cast<int>(text.size())), out).wasOk();
         }
 
         bool isString(const juce::var& v) { return v.isString(); }
@@ -561,11 +562,13 @@ namespace playground::factorystore
             int fd_ = -1;
         };
 
-        // state.json: the highest sequence taken and when the site last answered.
+        // state.json: the highest sequence taken, when the site last answered, and the version of the plugin that wrote
+        // the set ("" in one from before it was kept).
         struct DiskState
         {
             int64_t sequence = 0;
             int64_t checkedMs = 0;
+            std::string plugin;
         };
 
         DiskState readState(const fs::path& folder)
@@ -577,6 +580,8 @@ namespace playground::factorystore
                 (void)safeInteger(v["sequence"], s.sequence);
                 (void)safeInteger(v["checked"], s.checkedMs);
                 s.sequence = std::max<int64_t>(0, s.sequence);
+                if (std::array<int, 3> n{}; isString(v["plugin"]) && versionOf(text(v["plugin"]), n))
+                    s.plugin = text(v["plugin"]);
             }
             return s;
         }
@@ -584,7 +589,8 @@ namespace playground::factorystore
         bool writeState(const fs::path& folder, const DiskState& s)
         {
             return writeFile(folder / "state.json",
-                             "{\"sequence\":" + std::to_string(s.sequence) + ",\"checked\":" + std::to_string(s.checkedMs) + "}\n");
+                             "{\"sequence\":" + std::to_string(s.sequence) + ",\"checked\":" + std::to_string(s.checkedMs)
+                                 + (s.plugin.empty() ? std::string() : ",\"plugin\":\"" + s.plugin + "\"") + "}\n");
         }
 
         std::string answerWord(Answer a) { return a == Answer::yes ? "yes" : a == Answer::no ? "no" : ""; }
@@ -716,6 +722,7 @@ namespace playground::factorystore
         State state;                                     // status computed on reading
         factory::Snapshot set;
         std::string setIndex;                            // the bytes of the index `set` came from
+        bool partial = false;                            // `set` lacks entries this plugin takes (checkLocal): a fetch is due
         std::atomic<bool> cancel{ false };
         std::atomic<int> requests{ 0 };
         std::atomic<uint64_t> generation{ 0 };
@@ -749,12 +756,13 @@ namespace playground::factorystore
             return Status::none;
         }
 
-        void publish(factory::Snapshot s, std::string fromIndex)
+        void publish(factory::Snapshot s, std::string fromIndex, bool lacks = false)
         {
             {
                 const std::lock_guard<std::mutex> lock(m);
                 set = s;
                 setIndex = std::move(fromIndex);
+                partial = lacks;
                 state.sequence = s != nullptr ? s->sequence : 0;
                 state.projects = s != nullptr ? static_cast<int>(s->projects.size()) : 0;
                 state.generation = generation.fetch_add(1) + 1;
@@ -828,7 +836,7 @@ namespace playground::factorystore
             factory::Snapshot s;
             std::string indexText;
             DiskState disk;
-            bool none = false;
+            bool none = false, lacks = false;
             std::error_code ec;
             if (!fs::is_directory(folder, ec))
                 none = true;                             // nothing yet: no folder made for it
@@ -843,7 +851,7 @@ namespace playground::factorystore
                 else
                 {
                     indexText = std::move(*t);
-                    s = checkLocal(indexText, disk, r);
+                    s = checkLocal(indexText, disk, lacks, r);
                 }
                 if (lock.held())
                     tidyTemps();
@@ -854,12 +862,14 @@ namespace playground::factorystore
                 state.checkedMs = disk.checkedMs;
             }
             if (s != nullptr)
-                publish(std::move(s), std::move(indexText));
+                publish(std::move(s), std::move(indexText), lacks);
             else if (!none)
                 fail(Failure::check, r);
         }
 
-        factory::Snapshot checkLocal(const std::string& indexText, const DiskState& disk, Refusal& r) const
+        // `lacks`: entries left out, as the plugin that wrote the set was too old for them and never asked for their
+        // files (this one is newer: updated since); any other file missing refuses the set.
+        factory::Snapshot checkLocal(const std::string& indexText, const DiskState& disk, bool& lacks, Refusal& r) const
         {
             const std::optional<Index> index = openIndex(indexText, config, r);
             if (!index)
@@ -874,6 +884,11 @@ namespace playground::factorystore
             for (const Entry* e : taken(*index))
             {
                 const std::optional<std::string> file = readFile(fileOf(*e), kMaxFileBytes + 1);
+                if (std::error_code ec; !file && !disk.plugin.empty() && !newEnough(disk.plugin, e->needs) && !fs::exists(fileOf(*e), ec))
+                {
+                    lacks = true;
+                    continue;
+                }
                 if (!file)
                 {
                     refuse(r, Step::file, e->name + ": its file is not there");
@@ -914,6 +929,8 @@ namespace playground::factorystore
                                              + "), and the plugin follows no redirect");
             else if (res.status != 200)
                 refuse(r, Step::connection, "the site answered " + std::to_string(res.status));
+            else if (res.cut)
+                refuse(r, Step::connection, "the connection to " + hostOf(config.site) + " was cut");
             else
                 return Got::ok;
             return Got::failed;
@@ -945,7 +962,7 @@ namespace playground::factorystore
             std::string held;
             {
                 const std::lock_guard<std::mutex> lock(m);
-                if (set != nullptr)
+                if (set != nullptr && !partial)
                     held = setIndex;
             }
             if (!held.empty() && held == indexText)
@@ -956,7 +973,9 @@ namespace playground::factorystore
                     if (lock.held())
                     {
                         DiskState disk = readState(folder);
-                        disk.checkedMs = std::max(disk.checkedMs, now);
+                        disk.checkedMs = now;
+                        if (disk.plugin.empty())
+                            disk.plugin = config.version;   // this one's set, whole
                         (void)writeState(folder, disk);
                     }
                 }
@@ -1067,13 +1086,13 @@ namespace playground::factorystore
                                 written = written && writeFile(fileOf(*e), kept[e->sha256]);
                         }
                         written = written && writeFile(folder / "index.json", indexText)
-                               && writeState(folder, { index->sequence, std::max(disk.checkedMs, now) });
+                               && writeState(folder, { index->sequence, now, config.version });
                         if (written)
                             prune(*index);
                     }
                 }
             }
-            if (cancel.load())
+            if (!written && cancel.load())
                 return finish(std::nullopt);
             if (newer)
             {
@@ -1139,13 +1158,27 @@ namespace playground::factorystore
                     allowed = true;
                 else if (editorSeen && !autoFetched)
                 {
-                    const bool fresh = set != nullptr && config.now() - state.checkedMs <= kRecheckMs;
+                    const int64_t age = config.now() - state.checkedMs;
+                    const bool fresh = set != nullptr && !partial && age <= kRecheckMs && -age < kRecheckMs;   // a clock set back too
                     allowed = !fresh;
                     autoFetched = allowed;
                 }
             }
-            if (allowed)
-                fetch();
+            if (!allowed)
+                return;
+            fetch();
+            if (cancel.load())
+            {
+                const std::lock_guard<std::mutex> lock(m);
+                autoFetched = false;                     // not fetched: a yes after the no that ended it asks again
+            }
+        }
+
+        // The answer to factory.json: whether it is there now.
+        bool writeAnswer(Answer a) const
+        {
+            const std::string word = answerWord(a);
+            return writeFile(answerFile, word.empty() ? std::string("{}\n") : "{\"answer\":\"" + word + "\"}\n");
         }
 
         void run()
@@ -1158,7 +1191,22 @@ namespace playground::factorystore
                     std::unique_lock<std::mutex> lock(m);
                     cv.wait(lock, [&] { return stop || loadWanted || fetchWanted || answerDirty; });
                     if (stop)
+                    {
+                        // An answer given while the last pass ran (a fetch on a slow line), or whose write failed, is
+                        // written before the thread goes.
+                        const bool answered = answerDirty || answerUnwritten;
+                        a = answer;
+                        lock.unlock();
+                        try
+                        {
+                            if (answered)
+                                (void)writeAnswer(a);
+                        }
+                        catch (...)
+                        {
+                        }
                         return;
+                    }
                     doLoad = std::exchange(loadWanted, false);
                     doFetch = std::exchange(fetchWanted, false);
                     doForce = std::exchange(forced, false);
@@ -1173,8 +1221,7 @@ namespace playground::factorystore
                     failure::at("factory");
                     if (doAnswer)
                     {
-                        const std::string word = answerWord(a);
-                        const bool wrote = writeFile(answerFile, word.empty() ? std::string("{}\n") : "{\"answer\":\"" + word + "\"}\n");
+                        const bool wrote = writeAnswer(a);
                         const std::lock_guard<std::mutex> lock(m);
                         if (answer == a)
                         {
@@ -1261,6 +1308,8 @@ namespace playground::factorystore
             const std::lock_guard<std::mutex> lock(s_->m);
             s_->answer = a;
             s_->answerDirty = true;
+            if (a != Answer::yes && s_->busy)
+                s_->cancel.store(true);                  // a fetch under way ends, and the answer is written at once
         }
         s_->cv.notify_all();
     }

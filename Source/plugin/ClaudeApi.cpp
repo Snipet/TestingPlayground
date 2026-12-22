@@ -11,6 +11,8 @@
 
 #if defined(__linux__)
 #include <curl/curl.h>
+#include <dlfcn.h>
+#include <link.h>
 
 #include <cctype>
 #include <cstdlib>
@@ -83,12 +85,31 @@ namespace playground::claude
         // stays idle for two minutes (no byte, not even the API's pings), as NSURLSession's timeout does on macOS.
         std::once_flag curlStarted;
 
+        // Whether libcurl stays in the process to its end: mapped for good here, or needed by the program itself. A
+        // request cancelled while its host's name is looked up leaves that lookup's thread behind (CURLOPT_QUICK_EXIT:
+        // joining it would wait as long as DNS takes to give up), and the thread runs in libcurl and the C library
+        // alone: a host that unloads the plugin meanwhile must not take libcurl with it.
+        bool curlStays = false;
+
+        bool keepCurl()
+        {
+            Dl_info info{};
+            link_map* object = nullptr;
+            if (dladdr1(reinterpret_cast<const void*>(&curl_easy_init), &info, reinterpret_cast<void**>(&object), RTLD_DL_LINKMAP) == 0
+                || object == nullptr || info.dli_fname == nullptr)
+                return false;
+            if (object->l_name == nullptr || *object->l_name == '\0')
+                return true;                          // the program's own (its libraries are never unloaded)
+            return dlopen(info.dli_fname, RTLD_NOW | RTLD_NOLOAD | RTLD_NODELETE) != nullptr;
+        }
+
         struct CurlCall
         {
             CURL* easy = nullptr;
             const std::function<bool(std::string_view)>* onChunk = nullptr;
             HttpResult* result = nullptr;
             long status = 0;                          // the response's, read at its body's first byte
+            bool declined = false;                    // onChunk ended the read
             std::size_t maxOther = 0;                 // what of another status's body is kept at most
         };
 
@@ -127,7 +148,10 @@ namespace playground::claude
             if (call.status == 0)
                 curl_easy_getinfo(call.easy, CURLINFO_RESPONSE_CODE, &call.status);
             if (call.status == 200 && *call.onChunk)
-                return (*call.onChunk)(std::string_view(data, bytes)) ? bytes : 0;   // 0: false from it ends the read
+            {
+                call.declined = !(*call.onChunk)(std::string_view(data, bytes));
+                return call.declined ? 0 : bytes;     // 0: false from it ends the read
+            }
             if (call.result->body.size() + bytes > call.maxOther)
             {
                 call.result->body.append(data, call.maxOther - call.result->body.size());
@@ -168,7 +192,10 @@ namespace playground::claude
                                       const std::atomic<bool>& cancel,
                                       std::size_t maxOther = std::numeric_limits<std::size_t>::max())
             {
-                std::call_once(curlStarted, [] { curl_global_init(CURL_GLOBAL_DEFAULT); });
+                std::call_once(curlStarted, [] {
+                    curl_global_init(CURL_GLOBAL_DEFAULT);
+                    curlStays = keepCurl();
+                });
                 HttpResult r;
                 CURL* const easy = curl_easy_init();
                 CURLM* const multi = curl_multi_init();
@@ -191,7 +218,7 @@ namespace playground::claude
                     r.error = "no connection to " + hostName(host);
                     return r;
                 }
-                CurlCall call{ easy, &onChunk, &r, 0, maxOther };
+                CurlCall call{ easy, &onChunk, &r, 0, false, maxOther };
                 const std::string url = host + path;
                 curl_easy_setopt(easy, CURLOPT_URL, url.c_str());
                 curl_easy_setopt(easy, CURLOPT_HTTPHEADER, list);
@@ -244,9 +271,14 @@ namespace playground::claude
                         result = m->data.result;
                 long status = 0;
                 curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &status);
+#if LIBCURL_VERSION_NUM >= 0x075700
+                if (stopped && curlStays)
+                    curl_easy_setopt(easy, CURLOPT_QUICK_EXIT, 1L);   // a lookup under way is not waited for
+#endif
                 release();
 
                 r.status = static_cast<int>(status);
+                r.cut = !stopped && r.status == 200 && !call.declined && (result != CURLE_OK || running > 0);
                 if (r.status < 300 || r.status >= 400)
                     r.location.clear();
                 if (stopped || cancel.load())
@@ -337,10 +369,13 @@ namespace playground::claude
                 }
                 r.status = stream.getStatusCode();
                 const juce::StringPairArray responseHeaders = stream.getResponseHeaders();
+                bool encoded = false;                     // its length is then the encoded body's, not what is read
                 for (const auto& key : responseHeaders.getAllKeys())
                 {
                     if (key.equalsIgnoreCase("retry-after"))
                         r.retryAfterSeconds = responseHeaders[key].getIntValue();
+                    else if (key.equalsIgnoreCase("content-encoding"))
+                        encoded = true;
                     else if (key.equalsIgnoreCase("location") && r.status >= 300 && r.status < 400)
                         r.location = responseHeaders[key].toStdString();
                 }
@@ -415,14 +450,17 @@ namespace playground::claude
                 {
                     // getLimited's 200 (a download read whole): block reads.
                     char buffer[8192];
-                    while (!cancel.load())
+                    juce::int64 got = 0;
+                    bool declined = false;
+                    while (!cancel.load() && !declined)
                     {
                         const int n = stream.read(buffer, static_cast<int>(sizeof buffer));
                         if (n <= 0)
                             break;
-                        if (!onChunk(std::string_view(buffer, static_cast<std::size_t>(n))))
-                            break;
+                        got += n;
+                        declined = !onChunk(std::string_view(buffer, static_cast<std::size_t>(n)));
                     }
+                    r.cut = !cancel.load() && !declined && !encoded && got < stream.getTotalLength();   // -1: not said
                 }
                 else if (maxOther == std::numeric_limits<std::size_t>::max())
                 {

@@ -4,7 +4,9 @@
 //              <Name>/README.md            what it is (its info), its files, its presets, how to open it again
 //              <Name>/project.json         the manifest: the info, every version's number, date, note, tab and dials
 //                                          (and where its files are), the presets
-//              <Name>/<file>               the newest version's files (program.fm first)
+//              <Name>/<file>               the newest version's files (program.fm first); in versions/v<N>/ like the
+//                                          older ones' when one has a name of the zip's own (README.md, project.json,
+//                                          samples, versions)
 //              <Name>/versions/v<N>/<file> each older version's, when every version goes
 //              <Name>/samples/<file>       the samples' files (ProjectStore.h) the versions that go name, each once,
 //                                          under the name the newest of them gives it, stored as they are
@@ -39,6 +41,11 @@
 // project's chats nor its id (ProjectStore.h): the chats stay on this Mac (ChatStore.h), and the id, which names their
 // folder here, is left out, so a file sent elsewhere carries nothing of them (the source zip's README says so; a factory
 // project made from a user's file must leave it out too). Any thread; no state.
+//
+// A file read back is anyone's: what it holds is counted as it is read, never taken from the sizes it declares (at most
+// a project file's largest, ProjectStore.h; a bundle's, 2 * kMaxBundleBytes in all), a zip that lists more files than a
+// project keeps is refused, and so is JSON nested past 64 (plugin/Json.h), and its program's files come in as the editor
+// holds them (ChatAgent.h's asEditorHolds: `held` says what that changed, by file).
 #pragma once
 
 #include "plugin/ProjectStore.h"
@@ -90,7 +97,7 @@ namespace playground::projectexport
 
     // The project in a .zip or a .fmpack this plugin (or the other playground: refused, with why) exported. A bundle is
     // refused (readAll reads it).
-    std::optional<projectstore::Project> read(const juce::File& from, std::string* why = nullptr);
+    std::optional<projectstore::Project> read(const juce::File& from, std::string* why = nullptr, std::string* held = nullptr);
 
     // The bundle (above).
     inline constexpr const char* kBundleFormat = "funk-playground-bundle";
@@ -120,16 +127,18 @@ namespace playground::projectexport
     bool writeBundle(const std::vector<std::string>& names, const Loader& load, bool package, bool allVersions, const juce::File& to,
                      bool replace, const BundleProgress& progress, BundleResult& out, std::string* why = nullptr);
     bool isBundle(const juce::File& from);
-    // What a file brings in: a bundle's projects, each read or refused with why (its manifest's name and file), or a
-    // single export's one project. Nothing, with why, when the file is neither.
+    // What a file brings in, each given to `take` as it is read and let go before the next is, so that one project at
+    // most is in memory: a bundle's projects, each read or refused with why (its manifest's name and file; an export
+    // listed again is refused), or a single export's one project. False, with why, when the file is neither.
     struct Item
     {
         std::string name;
         std::string file;
         std::optional<projectstore::Project> project;
         std::string why;
+        std::string held;                                // what the editor's rule changed in its files ("" nothing)
     };
-    std::optional<std::vector<Item>> readAll(const juce::File& from, std::string* why = nullptr);
+    bool readAll(const juce::File& from, const std::function<void(Item&)>& take, std::string* why = nullptr);
 
     // The package's body, for probes: the bytes after the header, and back.
     std::vector<uint8_t> compress(const std::string& raw, Method& method);

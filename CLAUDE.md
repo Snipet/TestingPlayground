@@ -283,8 +283,12 @@ place (its `products/<key>.cmake`, and its names in the docs).
   several
   projects as a bundle (`funk-playground-bundle`: a .zip of stored
   entries, `bundle.json` and each project's own export under its own name, unique case aside; `writeBundle`,
-  `readAll`, which `importProjects` takes, the other kind's refused one by one), and reads them back; the same rule
-  holds for every format. **The export job** (`EditorPort::startExport`, `exporting`, `cancelExport`;
+  `readAll`, which gives `importProjects` one project at a time to add, the other kind's refused one by one, an export
+  listed again too), and reads them back; the same rule
+  holds for every format. A file read back is bounded by what comes out of it as it is read (`readEntry`), never by the
+  sizes it declares, and its program's files come in as the editor holds them (`asEditorHolds`, `Item::held` saying
+  what changed), as a git tree's do (`projecttree::read`, `Tree::held`; `write` leaves a file in the repository that
+  differs from the version's only so). **The export job** (`EditorPort::startExport`, `exporting`, `cancelExport`;
   `plugin/ProcessorExport.cpp`): one project's export or a bundle, each project's file read (`projectstore::load`) and
   written on a thread of the processor's own (`exporter_`), the message thread reading none; the file written beside
   its place and moved in (`projectexport::place`), never over a file: one there as it starts refuses it at once (the
@@ -350,10 +354,14 @@ place (its `products/<key>.cmake`, and its names in the docs).
   or `refreshNow()` is called, the answer (`factory.json`, both products') is yes, `<PREFIX>FACTORY` is not `off` (the
   probes' environment sets it), and the set is missing or a day old. Callers never wait on it: `state()` (the status
   the FACTORY group will show, the failure as connection or check, the reason in words), `set()`, `answer()` copy
-  what it last published. The folder is `Funk/Playground/Factory/<key>/` in the user's data folder (`%LOCALAPPDATA%`
-  on Windows; a probe's sandbox's `factory/` under CTest; `setDirectoryForTests`), every file written beside its place
-  and renamed in, a set's index and state under the folder's `.lock` after the state is read again (the higher
-  sequence is never lost). The site is fixed (`kSite`; `<PREFIX>FACTORY_SITE` an https origin, or http to
+  what it last published. An answer other than yes ends a fetch under way, and one given meanwhile is written at the
+  latest as the store goes (the update check's the same, its skip and seen too). A connection cut in the middle of a
+  file (`HttpResult::cut`) is no connection, never a failed check. The folder is `Funk/Playground/Factory/<key>/` in the
+  user's data folder (`%LOCALAPPDATA%` on Windows; a probe's sandbox's `factory/` under CTest;
+  `setDirectoryForTests`), every file written beside its place and renamed in, a set's index and state under the
+  folder's `.lock` after the state is read again (the higher sequence is never lost; the state names the plugin version
+  that wrote the set, so that a plugin updated since leaves out the entries that one was too old for, `partial`, and
+  fetches them when allowed). The site is fixed (`kSite`; `<PREFIX>FACTORY_SITE` an https origin, or http to
   127.0.0.1/localhost, for a developer's `wrangler dev`): the address of a file is made from its hash, no redirect is
   followed (`claude::Transport::getLimited`, which also reads a body no further than the limit; the chat's calls are
   as they were), the request sends a `User-Agent` alone. Its checks are `scripts/factory.ts`'s, in its order, with
@@ -462,7 +470,9 @@ place (its `products/<key>.cmake`, and its names in the docs).
   where it already reports (a compile's errors, a status, a tool's result, a note: "the plugin itself failed while ...:
   out of memory; this is not a fault in your program"), and the thread lives; never on the audio thread. A new thread,
   or a new piece of work on one, keeps that; a probe plants an exception at `failure::at`'s seam (`plant`, `FP_PROBES`
-  only). Text a user's file holds is walked without recursion its depth drives, in time linear in its length.
+  only). Text a user's file holds is walked without recursion its depth drives, in time linear in its length; JSON from
+  outside the plugin (a project's file, an export, a git tree, a download) goes through `json::parse` (`plugin/Json.h`,
+  which refuses it nested past 64), never straight to `juce::JSON::parse`, which recurses with it.
 - The Engine's handovers are two atomic pointers (`pending_`, `retired_`): offer, take at a block's start once the last
   swap is over (and while `holdPending` does not hold it: the A/B's trim, at most a 20 ms ramp), hand back.
   run_function's copy of the state that plays is a third (`snapshot_`): the asker's `Engine::Snapshot`, claimed by an
@@ -951,7 +961,9 @@ place (its `products/<key>.cmake`, and its names in the docs).
   JUCE's own Linux `WebInputStream` speaks plain `http://` alone, and its curl client fills a whole read before it
   returns, so `JUCE_USE_CURL` stays 0 on every target. It keeps the transport's rules (no redirect followed, a 200's
   body to `onChunk` as it arrives, `cancel` within a 40 ms poll, two minutes idle at most); `plugin.providers`
-  TRANSPORT checks them against the probe's own server, on every platform.
+  TRANSPORT checks them against the probe's own server, on every platform. A cancel while the host's name is looked up
+  does not wait for the lookup (`CURLOPT_QUICK_EXIT`): its thread, in libcurl and glibc alone, may outlive the call and
+  the plugin (the one that may), so libcurl is mapped for good first (`keepCurl`).
 - **The user's folders are XDG's** (`fminus/Xdg.h`, plain C++ in the lowest layer for every side): the projects
   `$XDG_DATA_HOME/Funk/<name>` and the chat's store `$XDG_DATA_HOME/Funk/Playground` (`~/.local/share` unset or
   relative), the shaders' cache `$XDG_CACHE_HOME/Funk/<name>/Shaders`, a shader build's temporary folder

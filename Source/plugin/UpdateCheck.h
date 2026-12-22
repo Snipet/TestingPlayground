@@ -136,8 +136,9 @@ namespace playground::updates
         State state() const;
         uint64_t revision() const noexcept;
         Answer answer() const;
-        // The answer, kept at once and written to app.json on the thread. A yes asks for a check when an editor has
-        // opened (or one was asked for) and the last is a day old.
+        // The answer, kept at once and written to app.json on the thread (as skip's and setSeen's versions: when a
+        // request is out, once it ends, or as the check goes). A yes asks for a check when an editor has opened (or one
+        // was asked for) and the last is a day old; any other answer ends a check under way.
         void setAnswer(Answer a);
         void skip(const std::string& version);     // the pill and the card no longer show this version
         // What's new was shown for `version` (by itself or by hand): kept at once, written to app.json on the thread,
