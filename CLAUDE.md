@@ -176,10 +176,9 @@ place (its `products/<key>.cmake`, and its names in the docs).
   kept version's save as read (a new project's first save) and fixed from then on, worked out the same way on read
   for a file not yet written again, nothing written; `Project::createdMs`), and the root's `lastNumber`: the highest
   version number given, written only while a deletion left it above the newest kept version's, so that no number is
-  given twice (a linked project's `committed` is one; an export and a copy leave it out); a project names its product
-  and kind, and
-  the other kind's is refused. The presets from before
-  projects (`.fmpreset`) are migrated, never deleted. `ProjectStore` caches each file's listing entry and its presets by
+  given twice (a linked project's `committed` is one, which `nextNumber` reads too; an export and a copy leave it out);
+  a project names its product and kind, and the other kind's is refused. The presets from before projects
+  (`.fmpreset`) are migrated, never deleted. `ProjectStore` caches each file's listing entry and its presets by
   the file's time and size (one look a file: readdir and stat on the Mac; on Windows JUCE's listing, whose entries hold
   both; a name asked in another case than its file's finds the same file's entry by its device and inode, on Windows by
   its path case aside), and every write of the store (`write`: a version, a preset, the info, an import) and `load`
@@ -2332,14 +2331,17 @@ place (its `products/<key>.cmake`, and its names in the docs).
   takes its lock files away, SIGKILL `run::kEndMs` later (Windows: the job terminated at once). After one ended by force
   (`run::Result::forced`) `callWith` removes an `index.lock` that was not there before it, never another. The
   fast-forward of a working folder (`GitProjects.cpp`'s `moveFolder`) takes no cancel flag: half done, it could not be
-  done again. A git that was ended never reads as an answer ("no such ref", "nothing new"): it is a failure, and the link
-  stays as it was.
+  done again; nor does a merge's commit once its version is saved (`mergeCommit`), nor what the link keeps of either. A
+  git that was ended never reads as an answer ("no such ref", "nothing new"): it is a failure, and the link stays as it
+  was.
 - **What a commit takes:** `add -A`, then the plugin's own files by name (`add -f`), whatever the user's ignore rules
   say; never a system's file (`git::systemFiles`), which `ignoreSystemFiles` names in the folder's `.git/info/exclude`.
 - **The folder is the user's too:** every operation is refused while the folder is on another branch than the link's,
-  and `commitNew` while a file it would write or remove differs from HEAD and is no write of the plugin's
-  (`folderIsOurs`; `Link::uncommitted` notes what a failed commit left). A merge the user commits there after a diverged
-  pull is taken in as a version by the next press (`settleByHand`).
+  and `commitNew` while a file it would write or remove differs from HEAD, or is there ignored, and is no write of the
+  plugin's (`folderIsOurs`; `Link::uncommitted` notes what a failed commit left). Every press first takes in the commits
+  made there since `Link::commit` (`takeCommits`), before anything is committed over them: saved as a version unless a
+  version to commit has them already, the newest version saved since again on top and the press ended there; a commit
+  the plugin adds to HEAD keeps `Link::commit` with it, or the next press takes it for the user's.
 - **Never forced:** `push` names its refspec without `+` and has no `--force` of any kind; a remote that moved refuses
   it, said as `Outcome::behind` ("pull first"). `fastForward` is `--ff-only`.
 - **Who commits:** git's own `user.name` and `user.email`. Unset, the commit fails and `why` gives the two commands

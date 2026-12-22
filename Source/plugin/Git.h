@@ -97,8 +97,11 @@ namespace playground::git
                       bool allowEmpty = true, const std::vector<std::string>& named = {});
 
     // Those of `paths` (relative, '/' between parts) that differ from HEAD's commit in the folder or the index: changed,
-    // new there and not committed, or gone.
-    Outcome changed(const Context& c, const std::vector<std::string>& paths, std::vector<std::string>& differ);
+    // new there and not committed, or gone. A new one the user's ignore rules cover is in `ignored` as well.
+    Outcome changed(const Context& c, const std::vector<std::string>& paths, std::vector<std::string>& differ,
+                    std::vector<std::string>* ignored = nullptr);
+    // The paths two commits have otherwise: changed, new or gone from one to the other.
+    Outcome changedBetween(const Context& c, const std::string& from, const std::string& to, std::vector<std::string>& paths);
 
     // `git remote add <name> -- <address>` (the address checked first).
     Outcome addRemote(const Context& c, const std::string& name, const std::string& address);

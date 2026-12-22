@@ -26,7 +26,7 @@ namespace playground::gitprojects
         constexpr const char* kTheirs = "Theirs, ";
         constexpr const char* kTook = "Took theirs, ";
         constexpr const char* kMine = "Mine, kept over ";
-        constexpr const char* kMergedThere = "Merged in the folder, ";
+        constexpr const char* kThere = "From the working folder, ";
 
         bool has(const std::string& s, const char* part) { return s.find(part) != std::string::npos; }
 
@@ -182,8 +182,8 @@ namespace playground::gitprojects
             projectstore::Project project;
             projectstore::Link link;
             fs::path folder;
-            // A merge the user made in the folder, taken as this press began (settleByHand): its words, the version it is
-            // (0: none of its own), and whether yours, saved since, went on top of it.
+            // What was committed in the folder, taken in as this press began (takeCommits): its words, the version it is
+            // (0: none of its own), and whether two sides apart were settled by it with yours, saved since, on top.
             std::string settled;
             int settledVersion = 0;
             bool mineOnTop = false;
@@ -211,8 +211,9 @@ namespace playground::gitprojects
             return workingFolder(out.link, out.folder, why);
         }
 
-        void recentOf(const git::Context& c, projectstore::Link& link)
+        void recentOf(git::Context c, projectstore::Link& link)
         {
+            c.cancel = nullptr;                          // what was done is shown, whatever is cancelled next
             std::vector<git::Commit> commits;
             if (git::log(c, static_cast<int>(projectstore::kRecentCommits), commits).ok)
             {
@@ -258,7 +259,7 @@ namespace playground::gitprojects
         // A version saved to settle two sides, by its note.
         bool settles(const projectstore::Version& v)
         {
-            for (const char* lead : { kTheirs, kTook, kMine, kMergedThere })
+            for (const char* lead : { kTheirs, kTook, kMine, kThere })
                 if (v.note.rfind(lead, 0) == 0)
                     return true;
             return false;
@@ -277,18 +278,23 @@ namespace playground::gitprojects
 
         // Whether the files these versions would write over or remove in the working folder hold no work of the user's:
         // none changed or made there since its last commit, but for what a version to commit has as it is (the folder may
-        // be FolderSync's too) and what the plugin wrote for a commit that failed. False with `why`, or git's failure.
+        // be FolderSync's too), what the plugin wrote for a commit that failed, and, where the user's ignore rules cover it
+        // (a build before the adds by name wrote it and no commit took it), what a kept version has. Names are compared
+        // case aside with their bytes: a disk that ignores case gives the file of the new spelling for the old one. False
+        // with `why`, or git's failure.
         bool folderIsOurs(const git::Context& c, const projectstore::Project& p, const projectstore::Link& link,
                           const std::vector<const projectstore::Version*>& todo, std::string& why, git::Outcome& failure)
         {
-            std::vector<std::string> paths = link.written, differ, edited;
+            std::vector<std::string> paths = link.written, differ, ignored, edited, foreign;
             for (const projectstore::Version* v : todo)
                 for (const std::string& path : projecttree::filesOf(*v))
                     if (std::find(paths.begin(), paths.end(), path) == paths.end())
                         paths.push_back(path);
-            failure = git::changed(c, paths, differ);
+            failure = git::changed(c, paths, differ, &ignored);
             if (!failure.ok)
                 return false;
+            std::sort(differ.begin(), differ.end());     // one out of the index and there still is listed twice
+            differ.erase(std::unique(differ.begin(), differ.end()), differ.end());
             const projecttree::Getter there = projecttree::folderGetter(c.folder);
             for (const std::string& path : differ)
             {
@@ -297,25 +303,33 @@ namespace playground::gitprojects
                     continue;                            // gone: nothing to lose (a link: the write refuses it)
                 const std::optional<std::string> bytes = there(path, nullptr);
                 const std::string hash = bytes ? assets::hashOf(*bytes) : std::string();
-                std::string committed;
-                bool ours = bytes && std::any_of(link.uncommitted.begin(), link.uncommitted.end(), [&](const projectstore::LinkFile& f) {
-                    return f.path == path && f.hash == hash;
-                });
-                ours = ours || (bytes && git::show(c, "HEAD", path, committed).ok && committed == *bytes);   // its mode alone
-                for (std::size_t i = 0; bytes && !ours && i < todo.size(); ++i)
-                {
+                const auto noted = [&](const projectstore::LinkFile& f) { return projectstore::sameName(f.path, path); };
+                const auto asIn = [&](const projectstore::Version& v) {
                     std::vector<projecttree::File> files;
-                    ours = projecttree::render(p, *todo[i], files)
-                        && std::any_of(files.begin(), files.end(), [&](const projecttree::File& f) { return f.path == path && f.bytes == *bytes; });
-                }
-                if (!ours)
-                    edited.push_back(path);
+                    return projecttree::render(p, v, files) && std::any_of(files.begin(), files.end(), [&](const projecttree::File& f) {
+                        return projectstore::sameName(f.path, path) && f.bytes == *bytes;
+                    });
+                };
+                std::string committed;
+                bool ours = bytes && std::any_of(link.uncommitted.begin(), link.uncommitted.end(),
+                                                 [&](const projectstore::LinkFile& f) { return noted(f) && f.hash == hash; });
+                ours = ours || (bytes && git::show(c, "HEAD", path, committed).ok && committed == *bytes);   // its mode alone
+                ours = ours || (bytes && std::any_of(todo.begin(), todo.end(), [&](const projectstore::Version* v) { return asIn(*v); }));
+                if (!ours && bytes && std::find(ignored.begin(), ignored.end(), path) != ignored.end())
+                    ours = std::any_of(p.versions.rbegin(), p.versions.rend(), asIn);
+                if (ours)
+                    continue;
+                const bool wrote = std::find(link.written.begin(), link.written.end(), path) != link.written.end()
+                                || std::any_of(link.uncommitted.begin(), link.uncommitted.end(), noted);
+                (wrote ? edited : foreign).push_back(path);
             }
-            if (edited.empty())
-                return true;
-            why = listed(edited) + (edited.size() == 1 ? " was" : " were") + " changed in the working folder and not committed: commit or undo "
-                + (edited.size() == 1 ? "it" : "them") + " there first";
-            return false;
+            if (!edited.empty())
+                why = listed(edited) + (edited.size() == 1 ? " was" : " were") + " changed in the working folder and not committed: commit or undo "
+                    + (edited.size() == 1 ? "it" : "them") + " there first";
+            if (!foreign.empty())
+                why += (why.empty() ? "" : "; ") + listed(foreign) + (foreign.size() == 1 ? " is" : " are")
+                     + " in the working folder already and not this project's: move or rename " + (foreign.size() == 1 ? "it" : "them") + " there first";
+            return edited.empty() && foreign.empty();
         }
 
         // `paths` (or pathspecs) out of the index, the folder's files left.
@@ -560,10 +574,12 @@ namespace playground::gitprojects
         }
 
         // A commit of `tree` over HEAD and `theirs` (a merge commit made in the object store, its trailer the version it
-        // is), then HEAD, the index and the folder fast-forwarded to it. "" with `failure` when it could not.
-        std::string mergeCommit(const git::Context& c, const std::string& tree, const std::string& theirs, const std::string& message,
+        // is), then HEAD, the index and the folder fast-forwarded to it. "" with `failure` when it could not. The version is
+        // saved by then, so Cancel waits for its commit.
+        std::string mergeCommit(git::Context c, const std::string& tree, const std::string& theirs, const std::string& message,
                                 int version, git::Outcome& failure)
         {
+            c.cancel = nullptr;
             const std::string head = git::resolve(c, "HEAD");
             std::string sha;
             failure = git::commitTree(c, tree, { head, theirs },
@@ -574,6 +590,20 @@ namespace playground::gitprojects
             return failure.ok ? sha : std::string();
         }
 
+        // The link kept, with its counts and last commits as the folder has them now, whatever is cancelled next.
+        void keepLink(git::Context c, projectstore::Link& link)
+        {
+            c.cancel = nullptr;
+            git::Counts n;
+            if (git::counts(c, kRemote, link.branch, n).ok)
+            {
+                link.ahead = n.ahead;
+                link.behind = n.behind;
+            }
+            recentOf(c, link);
+            projectstore::setLink(link);
+        }
+
         // The link once `commit`, the project's version `number`, is made in the folder and holds both sides.
         void settledAt(const git::Context& c, projectstore::Link& link, int number, const std::string& commit)
         {
@@ -581,79 +611,156 @@ namespace playground::gitprojects
             link.commit = commit;
             link.uncommitted.clear();
             link.theirs.clear();
-            git::Counts n;
-            if (git::counts(c, kRemote, link.branch, n).ok)
-            {
-                link.ahead = n.ahead;
-                link.behind = n.behind;
-            }
             link.syncedMs = now();
-            recentOf(c, link);
-            projectstore::setLink(link);
+            keepLink(c, link);
         }
 
-        // Two sides a pull found apart that the user merged in the folder and committed there (the remote's commit is in
-        // HEAD's history): the merge saved as a version and the link settled, `k.settled` saying so. Versions saved here
-        // since are not in that merge: they are committed on top of it, the newest saved again as the project's newest, and
-        // the press ends there, so that both are looked at before anything is sent. False with `out` when the press ends.
-        bool settleByHand(const Env& env, const git::Context& c, Linked& k, Outcome& out)
+        // Commits in the folder this project has not: the user's (a merge, an edit, a git pull made there), or a pull's whose
+        // saving as a version was cut off. The versions to commit next would undo them with no word, so they are taken in
+        // first. When they changed none of the project's files, or a version still to commit has each as they do, the link's
+        // commit is HEAD and the press goes on. Else what HEAD has is saved as a version, its presets and info decided three
+        // ways against the link's commit; and with versions saved here since, which are built on what was before it, the
+        // newest is saved again on top and the press ends there, so that both are looked at before anything is sent. The
+        // remote's commit in HEAD's history settles two sides found apart. A folder taken back to an earlier commit brings
+        // nothing. The folder is only read, and the link is kept last: a press cut off before that does it again, over what
+        // it saved. False with `out` when the press ends.
+        bool takeCommits(const Env& env, const git::Context& c, Linked& k, Outcome& out)
         {
-            if (k.link.theirs.empty() || git::mergeUnderWay(c) || !git::isAncestor(c, k.link.theirs, "HEAD"))
-                return true;
-            std::string why;
-            const std::string head = git::resolve(c, "HEAD");
-            const std::optional<projecttree::Tree> tree = projecttree::read(commitGetter(c, head), &why);
-            const std::optional<projecttree::Tree> base = sharedAt(c, k.link.commit);
-            const int64_t when = commitTime(c, head);
+            using projectstore::Version;
+            const std::string head = git::resolve(c, "HEAD"), since = k.link.commit;
+            const bool apart = !k.link.theirs.empty(), met = apart && git::isAncestor(c, k.link.theirs, "HEAD");
+            const bool past = head != since && !since.empty() && !git::isAncestor(c, head, since);
+            std::vector<std::string> changed;
+            if (past && !git::changedBetween(c, since, head, changed).ok)
+                changed = k.link.written;                // a commit rewritten and gone: each file looked at
+            if (met && since.empty())
+                changed = k.link.written;
+            const auto among = [&](std::vector<std::string> paths) {    // those of `paths` the commits changed
+                paths.erase(std::remove_if(paths.begin(), paths.end(),
+                                           [&](const std::string& p) { return std::find(changed.begin(), changed.end(), p) == changed.end(); }),
+                            paths.end());
+                return paths;
+            };
             if (cancelled(env))
             {
                 out = stopped();
                 return false;
             }
-            if (!tree)
-            {
-                out = failed("What you merged in the working folder is not a project to open here: " + why + ". Mend it and commit it there first.");
-                return false;
-            }
-            const std::vector<const projectstore::Version*> since = uncommitted(k.project, k.link);
-            const std::optional<projectstore::Version> mine = since.empty() ? std::nullopt : std::optional(*since.back());
-            int made = 0;
-            if (!commitPending(env, c, k, "Not settled:", made, out))
-                return false;
-            const Brought in = bringIn(k.project, *tree, base, Bring::merge);
-            const std::optional<projectstore::Saved> saved = projectstore::addVersion(
-                k.project.name, tree->version, tree->samples, when, kMergedThere + sha7(head), in.presets, &in.info, &why);
-            std::optional<projectstore::Saved> again;
-            if (saved && mine)
-                again = projectstore::addVersion(k.project.name, *mine, filesOfVersion(k.project, *mine), now(), kMine + sha7(head), {},
-                                                 nullptr, &why);
-            if (!saved || (mine && !again))
-            {
-                out = failed("Not settled: what you merged in the working folder could not be saved as a version: " + why + ".");
-                return false;
-            }
-            if (!mine)
-                k.link.written = projecttree::filesOf(tree->version);
-            const int number = mine ? again->number : saved->number;
-            settledAt(c, k.link, committedAt(k, number), mine ? k.link.commit : head);
-            k.mineOnTop = mine.has_value();
-            k.settledVersion = saved->unchanged || mine ? 0 : saved->number;
-            k.settled = "Your merge in the working folder is version " + std::to_string(saved->number) + "." + in.said;
-            if (mine)
-            {
-                out = failed(k.settled + " Version " + std::to_string(mine->number) + ", saved since, is on top of it as version "
-                             + std::to_string(number) + ": look at both, then Push.");
-                return false;
-            }
-            if (refresh(k, why))
+            if (head.empty() || (!met && !past))
                 return true;
-            out = failed(k.settled + " " + why + ".");
-            return false;
+            // A version to commit, but for what settling these commits or two sides saved itself (a press cut off).
+            const auto pending = [&](const Version& v) {
+                return v.number > k.link.committed && !(settles(v) && (apart || has(v.note, sha7(head).c_str())));
+            };
+            const projecttree::Getter there = commitGetter(c, head);
+            const bool untouched = among(k.link.written).empty();
+            int in = 0;                                  // the version to commit that has every file as the commits do
+            for (std::size_t i = k.project.versions.size(); !untouched && in == 0 && i-- > 0;)
+            {
+                const Version& v = k.project.versions[i];
+                std::vector<projecttree::File> files;
+                if (!pending(v) || !projecttree::render(k.project, v, files))
+                    continue;
+                std::vector<std::string> paths = k.link.written;
+                for (const projecttree::File& f : files)
+                    if (std::find(paths.begin(), paths.end(), f.path) == paths.end())
+                        paths.push_back(f.path);
+                paths = among(paths);
+                if (std::all_of(paths.begin(), paths.end(), [&](const std::string& path) {
+                        const auto f = std::find_if(files.begin(), files.end(), [&](const projecttree::File& x) { return x.path == path; });
+                        const std::optional<std::string> bytes = there(path, nullptr);
+                        return f == files.end() ? !bytes.has_value() : bytes.has_value() && *bytes == f->bytes;
+                    }))
+                    in = v.number;
+            }
+            if (cancelled(env))                          // a file git was ended at reads as none
+            {
+                out = stopped();
+                return false;
+            }
+            bool goesOn = true;
+            if (untouched || in > 0)
+            {
+                if (met)
+                    k.settled = in > 0 ? "Your merge in the working folder is in version " + std::to_string(in) + "."
+                                       : std::string("Your merge in the working folder left the project as it was.");
+            }
+            else
+            {
+                std::string why;
+                const std::optional<projecttree::Tree> tree = projecttree::read(there, &why);
+                const std::optional<projecttree::Tree> base = sharedAt(c, since);
+                std::vector<git::Commit> tip;
+                git::log(c, 1, tip, head);
+                if (cancelled(env))
+                {
+                    out = stopped();
+                    return false;
+                }
+                if (!tree)
+                {
+                    out = failed("What is committed in the working folder (" + sha7(head) + ") is not a project to open here: " + why
+                                 + ". Mend it and commit it there first.");
+                    return false;
+                }
+                if (!refresh(k, why))
+                {
+                    out = failed(why + ".");
+                    return false;
+                }
+                std::optional<Version> mine;
+                for (const Version& v : k.project.versions)
+                    if (pending(v))
+                        mine = v;
+                std::vector<std::string> paths = k.link.written;
+                for (const std::string& f : projecttree::filesOf(tree->version))
+                    if (std::find(paths.begin(), paths.end(), f) == paths.end())
+                        paths.push_back(f);
+                const std::string subject = tip.empty() ? std::string() : tip.front().subject;
+                const Brought brought = bringIn(k.project, *tree, base, Bring::merge);
+                const std::optional<projectstore::Saved> saved = projectstore::addVersion(
+                    k.project.name, tree->version, tree->samples, tip.empty() ? now() : tip.front().timeMs,
+                    kThere + sha7(head) + (subject.empty() ? std::string() : ": " + subject), brought.presets, &brought.info, &why);
+                const bool onTop = saved && mine && saved->number > mine->number;     // else yours is what they have
+                std::optional<projectstore::Saved> again;
+                if (onTop)
+                    again = projectstore::addVersion(k.project.name, *mine, filesOfVersion(k.project, *mine), now(), kMine + sha7(head), {},
+                                                     nullptr, &why);
+                if (!saved || (onTop && !again))
+                {
+                    out = failed("What is committed in the working folder (" + sha7(head) + ") could not be saved as a version: " + why + ".");
+                    return false;
+                }
+                k.settled = "What is committed in the working folder (" + listed(among(paths)) + ", at " + sha7(head) + ") is version "
+                          + std::to_string(saved->number) + "." + brought.said;
+                k.settledVersion = saved->unchanged || mine ? 0 : saved->number;
+                k.link.written = projecttree::filesOf(tree->version);
+                if (!mine)
+                    k.link.committed = committedAt(k, saved->number);
+                if (onTop)
+                {
+                    goesOn = false;
+                    k.mineOnTop = met || !apart;
+                    out = failed(k.settled + " Version " + std::to_string(mine->number) + ", saved here, is on top of it as version "
+                                 + std::to_string(again->number) + ": look at both, then " + (k.mineOnTop ? "Push." : "choose again."));
+                }
+                else if (!refresh(k, why))
+                {
+                    goesOn = false;
+                    out = failed(k.settled + " " + why + ".");
+                }
+            }
+            if (past || since.empty())
+                k.link.commit = head;
+            if (met)
+                k.link.theirs.clear();
+            keepLink(c, k.link);
+            return goesOn;
         }
 
         // What every press on a linked project begins with: the project and its link, the folder's ignore lines (one linked
-        // before them has none), the folder on the link's branch (a commit made on another would never be pushed), and a
-        // merge the user made there taken in. False with `out` when the press ends here.
+        // before them has none), the folder on the link's branch (a commit made on another would never be pushed), and
+        // what was committed there taken in. False with `out` when the press ends here.
         bool begin(const Env& env, const std::string& project, Linked& k, git::Context& c, Outcome& out)
         {
             std::string why;
@@ -677,10 +784,10 @@ namespace playground::gitprojects
                              + k.link.branch + ": switch back to " + k.link.branch + " there first. Nothing was changed.");
                 return false;
             }
-            return settleByHand(env, c, k, out);
+            return takeCommits(env, c, k, out);
         }
 
-        // An outcome with what begin() settled said before it.
+        // An outcome with what begin() took in said before it.
         Outcome told(const Linked& k, Outcome o)
         {
             if (!k.settled.empty())
@@ -1003,7 +1110,7 @@ namespace playground::gitprojects
         if (!refresh(k, why))
             return failed("Not pulled: " + why + ".");
         const int pending = toPush(k.link, numbersOf(k.project));
-        // A fast-forward whose save did not land (or a commit made by hand in the folder): HEAD is past what was synced.
+        // The folder taken back to the remote's commit: HEAD is not what was synced.
         const bool unsaved = n.behind == 0 && !head.empty() && head != k.link.commit && pending == 0 && n.ahead == 0;
         if (n.behind == 0 && !unsaved)
         {
@@ -1133,6 +1240,7 @@ namespace playground::gitprojects
         const std::optional<projecttree::Tree> tree = projecttree::read(commitGetter(c, theirs), &why);
         const std::optional<projecttree::Tree> base = lastShared(c, theirs);
         const int64_t when = commitTime(c, theirs);
+        const std::string yours = git::treeOf(c, "HEAD");
         if (cancelled(env))
             return stopped();
         int theirsNumber = 0;
@@ -1152,7 +1260,7 @@ namespace playground::gitprojects
             return failed("Not settled: yours could not be saved again: " + why + ".");
         say(env, "Making the merge commit...");
         git::Outcome f;
-        const std::string sha = mergeCommit(c, git::treeOf(c, "HEAD"), theirs, "Kept mine over " + sha7(theirs), m->number, f);
+        const std::string sha = mergeCommit(c, yours, theirs, "Kept mine over " + sha7(theirs), m->number, f);
         if (sha.empty())
             return gitFailed(env, f, "Saved, but the merge commit was not made (Keep mine again to make it):");
         settledAt(c, k.link, committedAt(k, m->number), sha);
@@ -1185,6 +1293,7 @@ namespace playground::gitprojects
         const std::optional<projecttree::Tree> tree = projecttree::read(commitGetter(c, theirs), &why);
         const std::optional<projecttree::Tree> base = lastShared(c, theirs);
         const int64_t when = commitTime(c, theirs);
+        const std::string taken = git::treeOf(c, theirs);
         if (cancelled(env))
             return stopped();
         if (!tree)
@@ -1196,7 +1305,7 @@ namespace playground::gitprojects
             return failed("Not settled: their side could not be saved as a version: " + why + ".");
         say(env, "Making the merge commit...");
         git::Outcome f;
-        const std::string sha = mergeCommit(c, git::treeOf(c, theirs), theirs, "Took theirs, " + sha7(theirs), t->number, f);
+        const std::string sha = mergeCommit(c, taken, theirs, "Took theirs, " + sha7(theirs), t->number, f);
         if (sha.empty())
             return gitFailed(env, f, "Saved, but the merge commit was not made (Take theirs again to make it):");
         k.link.written = projecttree::filesOf(tree->version);

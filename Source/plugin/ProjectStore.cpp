@@ -402,9 +402,15 @@ namespace playground::projectstore
         }
         void sortPresets(std::vector<Preset>& presets);
 
-        // The next version's number: past every number given, a removed version's too (ProjectStore.h, "lastNumber").
+        // The next version's number: past every number given, a removed version's too (ProjectStore.h, "lastNumber"), and
+        // past the one a git link has as committed: a build before "lastNumber" may have removed that version.
         constexpr int kMostNumber = 1000000000;          // a file's lastNumber past it is damaged
-        int nextNumber(const Project& p) { return p.versions.empty() ? 1 : std::max(p.latest().number, p.lastNumber) + 1; }
+        int nextNumber(const Project& p)
+        {
+            const std::optional<Link> l = linkOf(p.id);
+            const int committed = l ? std::min(l->committed, kMostNumber) : 0;
+            return p.versions.empty() ? 1 : std::max({ p.latest().number, p.lastNumber, committed }) + 1;
+        }
 
         std::optional<Project> parseRoot(const juce::var& root, const std::string& name, const std::string& label, std::string* why)
         {

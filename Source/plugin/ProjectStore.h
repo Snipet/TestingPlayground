@@ -47,9 +47,9 @@
 // since the one before ("program.fm +12 -3, lib.fm new, 2 dials"). A project keeps its last kMaxVersions versions; the
 // numbers go on counting, so a number names one version for good: once the newest version is removed, the root's
 // "lastNumber" (optional: written only while it is above the newest kept version's; an older build reads past it) holds
-// the highest number given, and the next save goes on from it. An export leaves it out. A project's name is its file's
-// (a file renamed in the Finder is a project renamed); names are told apart case aside, as the Mac's disks tell files
-// apart.
+// the highest number given, and the next save goes on from it (and from what its git link has as committed, below: an
+// older build kept no "lastNumber"). An export leaves it out. A project's name is its file's (a file renamed in the
+// Finder is a project renamed); names are told apart case aside, as the Mac's disks tell files apart.
 //
 // A preset's "category" (optional: added later, read past by an older build; none when it has none) is what the top
 // bar's list of the presets groups it by (editor/PresetPicker.h); setPresetCategory sets it, and a preset saved over

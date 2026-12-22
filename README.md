@@ -1165,11 +1165,13 @@ To add one, add a file there whose first line is `// <Title>: what it is`.
   version, yours again on top of it, and a merge commit of yours), **Take theirs** (their side saved as the newest
   version, yours the one before) and **Compare...**, the Compare card with your newest version against theirs, read
   from the remote's commit and shown from memory (no Open or A/B for it): nothing is written until you choose. A merge
-  you left under way in the folder yourself is never touched: finish or abort it there first. One you finished and
-  committed there is taken in by the next button you press, as a version ("Merged in the folder, 1a2b3c4"). Presets,
-  and the project's description, author, category, tags and genres, belong to the project, not to a version: what you
-  changed since the last push stays yours, what only the other side changed comes with a pull, and a preset both sides
-  changed is kept twice ("Bright" and "Bright 2": the card says whose is which). A git older than 2.38
+  you left under way in the folder yourself is never touched: finish or abort it there first. What you commit in the
+  folder yourself (that merge, an edit, a `git pull`) is taken in by the next button you press, as a version ("From the
+  working folder, 1a2b3c4: ..."); a version you saved in the plugin meanwhile goes on top of it again, and the press
+  stops there, so that you look at both before you push. Presets, and the project's description, author, category, tags
+  and genres, belong to the project, not to a version: what you changed since the last push stays yours, what only the
+  other side changed or added comes with a pull (a preset it deleted stays here), and a preset both sides changed is kept
+  twice ("Bright" and "Bright 2": the card says whose is which). A git older than 2.38
   cannot merge the two sides on its own: the card says so and offers the same three ways (a newer git merges changes
   to different places by itself). When COMPARE was opened from the card's Compare..., closing it brings the card back. Each version's
   `project.json` keeps one item a line and no version number, time or note, so two sides that changed different dials
@@ -1185,11 +1187,12 @@ To add one, add a file there whose first line is `// <Title>: what it is`.
   version's number, time or note, which are the commit's), the version's files, `samples/` and, written once,
   `README.md` and `.gitattributes`. The plugin removes from it only files its own last write there listed, and a
   Connect or an Add that fails removes only the folder it made itself. A file of the project's that you changed in the
-  folder and did not commit there is never written over: the card names it, and you commit or undo it first. The folder
-  stays on the linked branch: with another checked out, the card says so and does nothing. Your own git ignore rules
-  leave none of the project's files out, and what the system leaves in a folder it shows (`.DS_Store`, `Thumbs.db`,
-  `desktop.ini`) is never committed. Two files whose names differ only in case are refused, as a Mac's or a Windows
-  disk keeps one of them. The links are kept in `.git-links.json` in the
+  folder and did not commit there is never written over: the card names it, and you commit or undo it first. Nor is an
+  uncommitted file of your own there that has the name of one a version brings, ignored by git or not: you move or
+  rename it. The folder stays on the linked branch: with another checked out, the card says so and does nothing. Your
+  own git ignore rules leave none of the project's files out, and what the system leaves in a folder it shows
+  (`.DS_Store`, `Thumbs.db`, `desktop.ini`) is never committed. Two files whose names differ only in case are refused, as
+  a Mac's or a Windows disk keeps one of them. The links are kept in `.git-links.json` in the
   projects folder; nothing about git goes into the project's file or its exports. What a pull brings is a program
   that plays when opened, as an imported project's: pull only from repositories you trust. Settings' **Projects** page
   says which git runs (**Look for git**, **Choose git...**, **Use the one found**), and where the folders are. The git

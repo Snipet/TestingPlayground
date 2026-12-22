@@ -427,10 +427,11 @@ namespace playground::git
         return specs;
     }
 
-    Outcome changed(const Context& c, const std::vector<std::string>& paths, std::vector<std::string>& differ)
+    Outcome changed(const Context& c, const std::vector<std::string>& paths, std::vector<std::string>& differ,
+                    std::vector<std::string>* ignored)
     {
         differ.clear();
-        std::vector<std::string> args{ "status", "--porcelain", "-z", "--untracked-files=all", "--" };
+        std::vector<std::string> args{ "status", "--porcelain", "-z", "--untracked-files=all", "--ignored=traditional", "--" };
         args.insert(args.end(), paths.begin(), paths.end());
         Outcome o = call(c, args);
         if (!o.ok || paths.empty())
@@ -438,14 +439,31 @@ namespace playground::git
         // "XY path", each ending in NUL; a rename's or a copy's is followed by the path it came from.
         for (std::size_t at = 0; at + 3 < o.out.size();)
         {
-            const bool two = o.out.find_first_of("RC", at) < at + 2;
+            const bool two = o.out.find_first_of("RC", at) < at + 2, hidden = o.out.compare(at, 2, "!!") == 0;
             at += 3;
             for (int k = 0; k < (two ? 2 : 1) && at < o.out.size(); ++k)
             {
                 const std::size_t end = std::min(o.out.find('\0', at), o.out.size());
                 differ.push_back(o.out.substr(at, end - at));
+                if (hidden && ignored != nullptr)
+                    ignored->push_back(differ.back());
                 at = end + 1;
             }
+        }
+        return o;
+    }
+
+    Outcome changedBetween(const Context& c, const std::string& from, const std::string& to, std::vector<std::string>& paths)
+    {
+        paths.clear();
+        if (from.empty() || to.empty() || from.front() == '-' || to.front() == '-')
+            return refused("A comparison needs two commits.");
+        Outcome o = call(c, { "diff-tree", "-r", "-z", "--name-only", "--no-renames", from, to, "--" });
+        for (std::size_t at = 0; o.ok && at < o.out.size();)
+        {
+            const std::size_t end = std::min(o.out.find('\0', at), o.out.size());
+            paths.push_back(o.out.substr(at, end - at));
+            at = end + 1;
         }
         return o;
     }
@@ -755,8 +773,11 @@ namespace playground::git
 
     Outcome currentBranch(const Context& c, std::string& branch)
     {
-        Outcome o = call(c, { "symbolic-ref", "-q", "--short", "HEAD" });
+        // Never --short, which says "heads/main" once a tag is named main too.
+        Outcome o = call(c, { "symbolic-ref", "-q", "HEAD" });
         branch = o.ok ? trimmed(o.out) : std::string();
+        if (const std::string heads = "refs/heads/"; branch.rfind(heads, 0) == 0)
+            branch = branch.substr(heads.size());
         o.ok = o.ok || noSuch(o);                    // -q: a detached HEAD is exit 1, saying nothing
         return o;
     }

@@ -13,16 +13,19 @@
 // plugin's own last write of that project listed (Link::written), and nothing is written over a file of the project's that
 // was changed or made in the folder and not committed there: it is named, and the press refused (Link::uncommitted keeps
 // what the plugin wrote for a commit that failed, which is no such change). Every operation of a linked project's begins
-// with the folder on the link's branch, else it is refused with nothing changed; and with a merge of two sides found
-// apart that the user made and committed there: saved as a version ("Merged in the folder, <sha7>"), the link settled,
-// and any version saved since committed over it, the press then ending so that both are looked at before a push.
+// with the folder on the link's branch, else it is refused with nothing changed; and with the commits made there since
+// the link's (an edit, a merge, a git pull): what they hold of the project that no version to commit has is saved as a
+// version ("From the working folder, <sha7>: <subject>"), two sides found apart settled when the remote's commit is among
+// them, and of the versions saved here since the newest is saved again on top, the press then ending so that both are
+// looked at before a push.
 //
 // The project is read again after what takes git its time, and a version the user saved meanwhile is committed, merged or
 // left to push, never passed over. Its presets and info are no version's, so what a tree brings of them is decided three
 // ways against the commit both sides had last: a preset or an info field changed here alone stays, one changed there alone
 // comes, and of a preset changed on both sides one goes beside the other under a free name ("Bright 2"), the words saying
 // which (Take theirs gives theirs the name, everything else yours). Cancel ends git, but for the moment the folder moves
-// to another commit: that is waited for, so that the folder is never left half-moved.
+// to another commit and, once a merge is saved as a version, for its commit: those are waited for, so that the folder is
+// never left half-moved.
 //
 //   connect  a commit a kept version, oldest first (its note the message, its save the date, a Playground-Version
 //            trailer), the remote added, its branch looked at (one with commits refused: not empty), then pushed
