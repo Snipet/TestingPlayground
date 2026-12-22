@@ -324,11 +324,12 @@ module Voice
   same values. A `float` glides when its dial turns: it is read sample by sample, `gain[i]`, as a stream of 20 ms
   ramps, and held still otherwise (`release[0]` reads it once a call). An `int` or a `bool` is read once a call
   (`mode[0]`, or any index). `fminus::range` sets the dial's span (a float without one spans 0 to 1, an int 0 to 10)
-  and `fminus::default` where it starts and where a double-click returns it. A run that brings a parameter the slot
-  did not have moves that dial to its default; one with the same name keeps its value in its units, never its knob's
-  turn: a new range (clamped into it when it no longer holds the value) or a new `taper=log` leaves the sound where it
-  was, and an `int` whose values have names (its switch's, buttons' or menu's texts) keeps its value's name when an
-  option is inserted or reordered (KEYS CAR PITCH to KEYS CAR TRUCK PITCH keeps PITCH). It plays so from the new
+  and `fminus::default` where it starts and where a double-click returns it. A dial's name is the parameter's, its
+  first 31 characters (a longer one is a note, and a panel's line may spell it whole). A run that brings a parameter
+  the slot did not have moves that dial to its default; one with the same name keeps its value in its units, never its
+  knob's turn: a new range (clamped into it when it no longer holds the value) or a new `taper=log` leaves the sound
+  where it was, and an `int` whose values have names (its switch's, buttons' or menu's texts) keeps its value's name when
+  an option is inserted or reordered (KEYS CAR PITCH to KEYS CAR TRUCK PITCH keeps PITCH). It plays so from the new
   program's first block, and the host's parameter is then set to it (one gesture a dial that changed, so a host can
   undo it); a host's automation lane, which records the knob's turn, plays other values after a range or a taper
   changes. Projects and presets keep a value's name with its number, so a preset saved on PITCH applies PITCH after
@@ -2787,6 +2788,12 @@ probes (`installer.engine`, `installer.gui`, labelled `probe` and `installer`), 
 only. Where the kinds
 differ, a row says what each product's run checks. Run the probes through ctest (or `scripts/test.sh`): outside CTest
 a probe would find the user's own folders.
+
+What the plugin compiles, stores, exports, sends or reads back is the same text in a process whose locale writes a
+decimal comma, as a host may leave it: rows in `fminus.contract`, `fminus.gui`, `fminus.panel`, `fminus.random`,
+`fminus.circuit`, `dsp.debug`, `plugin.git` and `plugin.providers` run under one (`Tools/probes/common/CommaLocale.h`;
+on Linux with none installed, one of the probe's own making), and `plugin.linux` checks that the plugin never puts the
+process in the user's.
 
 | Probe | Checks |
 | --- | --- |

@@ -52,7 +52,8 @@
 //                reaches, a stray tab of the main module: none); a pot's default reads the same in a decimal-comma locale
 //   TEMPLATE     Play this circuit's program (fminus/CirTemplates.h) for each library netlist compiles with no message,
 //                plays finitely, calls no set() (its pots dials of their own) and is in the house style; a two-channel
-//                netlist's too; a law input named as one of the template's words (rate, i) gets a param <law>_in
+//                netlist's too; a law input named as one of the template's words (rate, i) gets a param <law>_in; the
+//                same text in a decimal-comma locale
 //   SWITCH       a netlist with a switch (FMinus's switch.cir, open by default): its dial an int 0 to 1; still, no call;
 //                flipped to 1, exactly ceil(0.02 rate / 16) + 1 calls at 48 kHz, and its ramp at 1; an instrument's note
 //                from silence on that instance (its start's clear()) leaves it at 1 with no call; a fresh instance with
@@ -100,6 +101,7 @@
 
 #include "Audio.h"
 #include "AutoClipper.h"
+#include "CommaLocale.h"
 #include "Rig.h"
 
 #include "Examples.h"
@@ -123,7 +125,6 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <clocale>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -892,18 +893,13 @@ namespace
         }
         {
             // A pot's default read whatever the process's locale (a host's LC_NUMERIC may want a decimal comma).
-            const std::string was = std::setlocale(LC_NUMERIC, nullptr) != nullptr ? std::setlocale(LC_NUMERIC, nullptr) : "C";
-            const char* comma = nullptr;
-            for (const char* name : { "de_DE.UTF-8", "de_DE", "fr_FR.UTF-8", "fr_FR" })
-                if (comma == nullptr && std::setlocale(LC_NUMERIC, name) != nullptr)
-                    comma = name;
+            const probe::CommaLocale comma;
             const std::optional<double> v = pg::lang::spiceNumber("0.3");
             pg::lang::Service ls;
             ls.setFiles({ { pg::kProgramName, undriven("clipswitch.cir", "", { "ClipSwitch clip" }) },
                           { "clipswitch.cir", replaced(kClipSwitch, ".pot    tone 0.5", ".pot    tone 0.3") } });
             const pg::lang::CircuitDials d = pg::lang::circuitDials(ls, kInstrument);
-            std::setlocale(LC_NUMERIC, was.c_str());
-            std::printf("in the locale %s: 0.3 reads %g, tone's default %g\n", comma != nullptr ? comma : "C (no comma locale here)",
+            std::printf("in the locale %s: 0.3 reads %g, tone's default %g\n", comma ? comma.name().c_str() : "C (no comma locale here)",
                         v.value_or(-1.0), d.bindings.empty() || d.bindings[0].pots.empty() ? -1.0 : static_cast<double>(d.bindings[0].pots[0].def));
             P.eq("own.number_any_locale", v && *v == 0.3 && d.bindings.size() == 1 && d.bindings[0].pots.size() == 1
                                               && d.bindings[0].pots[0].def == 0.3f ? 1 : 0, 1);
@@ -929,6 +925,15 @@ namespace
                                          [](const pg::lang::CircuitBinding& b) { return b.own; });
             P.eq(key + ".pots_dials", loaded && !own && rig.recipe().circuitShims == (has(f.source, ".pot") ? 1 : 0) ? 1 : 0, 1);
             P.eq(key + ".house_style", !pg::lang::format(hp.text).changed && pg::lang::format(hp.text).ok ? 1 : 0, 1);
+        }
+        {
+            const std::string text(pg::findLibraryFile("otalp.cir")->source);   // its law input's range in fractions
+            const std::string plain = pg::cir::hostProgram("otalp.cir", text, kInstrument).text;
+            const probe::CommaLocale comma;
+            if (!comma)
+                probe::skip(P, "template.any_locale", probe::CommaLocale::kNone);
+            else
+                P.eq("template.any_locale", has(plain, "0.002") && pg::cir::hostProgram("otalp.cir", text, kInstrument).text == plain ? 1 : 0, 1);
         }
         {
             // a two-channel netlist: one module over both channels

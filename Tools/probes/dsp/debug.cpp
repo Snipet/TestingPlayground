@@ -53,6 +53,7 @@
 //           counted; the same as WAVE_FORMAT_EXTENSIBLE (24-bit PCM, float) read as the plain ones, another sub-format
 //           and a GUID not the base one refused; the CSV's header and rows, a float to 9 digits and a double to 17
 //           reading back to their bits, 6 for the inline form; evenRows
+#include "CommaLocale.h"
 #include "Probe.h"
 
 #include "Examples.h"
@@ -1652,6 +1653,17 @@ PROBE(dsp, debug)
             bytes.clear();
             ms::writeCsv(sink, log, rate, {}, 6);
             P.eq("export.csv_six_digits", bytes.find(",0.1,90,7\n") != std::string::npos ? 1 : 0, 1);
+            // The same bytes in a process whose LC_NUMERIC writes a decimal comma.
+            bytes.clear();
+            ms::writeCsv(sink, log, rate);
+            const std::string plain = bytes;
+            bytes.clear();
+            const probe::CommaLocale comma;
+            ms::writeCsv(sink, log, rate);
+            if (!comma)
+                probe::skip(P, "export.csv_any_locale", probe::CommaLocale::kNone);
+            else
+                P.eq("export.csv_any_locale", bytes == plain ? 1 : 0, 1);
         }
         const std::vector<std::size_t> even = ms::evenRows(180, 32);
         P.eq("export.even_rows", even.size() == 32 && even.front() == 0 && even.back() == 179 && ms::evenRows(5, 32).size() == 5 ? 1 : 0, 1);

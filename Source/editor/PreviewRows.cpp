@@ -55,20 +55,16 @@ namespace playground::preview
             const char* label() const noexcept { return label_; }
             int count() const
             {
-                if (control_.type == ControlType::toggle)
-                    return 2;
-                if (control_.type == ControlType::integer)
-                    return static_cast<int>(std::lround(control_.max) - std::lround(control_.min)) + 1;
-                return 0;
+                return valuesOf(control_);
             }
-            int index() const { return static_cast<int>(std::lround(plainOf(control_, value01())) - std::lround(control_.min)); }
+            int index() const { return valueIndex(control_, plainOf(control_, value01())); }
             std::string nameOf(int k) const
             {
                 if (k >= 0 && static_cast<std::size_t>(k) < options_.size() && !options_[static_cast<std::size_t>(k)].empty())
                     return options_[static_cast<std::size_t>(k)];
                 if (control_.type == ControlType::toggle)
                     return k == 0 ? "OFF" : "ON";
-                return std::to_string(std::lround(control_.min) + k);
+                return std::to_string(wholeOf(control_.min) + k);
             }
             float value01() const { return port_.value01(); }
             bool atDefault() const { return std::fabs(plainOf(control_, value01()) - control_.def) < 1e-6f; }
@@ -92,8 +88,10 @@ namespace playground::preview
                 switch (control_.type)
                 {
                     case ControlType::toggle:
-                    case ControlType::integer:
                         std::snprintf(v.text.value, sizeof v.text.value, "%s", nameOf(index()).c_str());
+                        break;
+                    case ControlType::integer:                // its name, or its number past what an index counts too
+                        std::snprintf(v.text.value, sizeof v.text.value, "%s", dialText(control_, p, options_).c_str());
                         break;
                     case ControlType::real:
                         formatValue(control_, p, v.text.value, sizeof v.text.value);
@@ -112,7 +110,7 @@ namespace playground::preview
             std::vector<std::string> options_;
         };
 
-        int stepsOf(const Control& c) { return c.type == ControlType::real ? 0 : std::max(1, static_cast<int>(std::lround(c.max - c.min))); }
+        int stepsOf(const Control& c) { return c.type == ControlType::real ? 0 : std::max(1, valuesOf(c) - 1); }
 
         // The PANEL view's area for a program with no .gui: its dials and displays as Panel::layout places them there.
         class RowsView final : public funkgui::Panel

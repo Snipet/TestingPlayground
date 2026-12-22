@@ -5,6 +5,8 @@
 // none of its pointers would reach memory of the program that plays.
 #include "fminus/Patch.h"
 
+#include "fminus/Numbers.h"
+
 #include "Product.h"
 
 #include "fminus/FMinus.h"
@@ -115,9 +117,9 @@ namespace playground
             if (k == Kind::Int)
                 std::snprintf(b, sizeof b, "%lld", static_cast<long long>(v));
             else if (k == Kind::Double)
-                std::snprintf(b, sizeof b, "%.17g", v);
+                numbers::format(b, sizeof b, "%.17g", v);
             else
-                std::snprintf(b, sizeof b, "%.9g", v);
+                numbers::format(b, sizeof b, "%.9g", v);
             return b;
         }
 

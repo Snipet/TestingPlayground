@@ -8,6 +8,7 @@
 #include "editor/SettingsPages.h"                 // Builder::wrapped: the note's lines
 #include "editor/Items.h"
 #include "editor/Theme.h"
+#include "fminus/Numbers.h"
 
 #include <algorithm>
 #include <cctype>
@@ -88,9 +89,9 @@ namespace playground::ui
             if (b < 1024 * 1024)
                 std::snprintf(buf, sizeof buf, "%.0f KB", static_cast<double>(b) / 1024.0);
             else if (b < int64_t{ 1024 } * 1024 * 1024)
-                std::snprintf(buf, sizeof buf, "%.1f MB", static_cast<double>(b) / (1024.0 * 1024.0));
+                numbers::format(buf, sizeof buf, "%.1f MB", static_cast<double>(b) / (1024.0 * 1024.0));
             else
-                std::snprintf(buf, sizeof buf, "%.1f GB", static_cast<double>(b) / (1024.0 * 1024.0 * 1024.0));
+                numbers::format(buf, sizeof buf, "%.1f GB", static_cast<double>(b) / (1024.0 * 1024.0 * 1024.0));
             return buf;
         }
 

@@ -4,6 +4,7 @@
 #include "dsp/Compare.h"
 #include "fminus/GuiSpec.h"
 #include "fminus/Lang.h"
+#include "fminus/Numbers.h"
 
 #include "Product.h"
 
@@ -26,7 +27,7 @@ namespace playground::capture
             char buf[256];
             va_list args;
             va_start(args, f);
-            std::vsnprintf(buf, sizeof buf, f, args);
+            numbers::vformat(buf, sizeof buf, f, args);
             va_end(args);
             return buf;
         }

@@ -429,6 +429,10 @@ PROBE(dsp, mono)
                                           "module Voice\n{\n", "module Voice\n{\n    param bool solo [[fminus::default(1)]];\n");
         const Said dial = said(switched);
         P.eq("declare.dial", dial.ok && dial.mono && dial.dial == 0 && !has(dial.words, "note:") ? 1 : 0, 1);
+        const std::string longName = "theLongDialNameOfThirtyThreeChars";   // a Control keeps 31 of them
+        const Said whole = said(with(with(kLog, "#pragma mono\n", "#pragma mono " + longName + "\n"), "module Voice\n{\n",
+                                     "module Voice\n{\n    param bool " + longName + ";\n"));
+        P.eq("declare.long_dial", whole.ok && whole.mono && whole.dial == 0 ? 1 : 0, 1);
         const Said real = said(with(with(kLog, "#pragma mono\n", "#pragma mono level\n"), "module Voice\n{\n",
                                     "module Voice\n{\n    param float level;\n"));
         P.eq("declare.real_dial", real.mono && real.dial == -1

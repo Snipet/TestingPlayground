@@ -34,7 +34,11 @@
 //   LIMITS    each at its edge and one past it: 64 dials (a knob of the 33rd and the 64th, the panel's own dials:
 //             isPanelDial, at their slots; the 65th parameter none, a note), 32 displays (number f1 to f32, each its
 //             tap in order; the 33rd a note, left out), a shader of 16 inputs (inputs= of 17 names: the first 16
-//             kept in order, the 17th a note)
+//             kept in order, the 17th a note); a grid of 1 to 32 columns, a count past it (3000000000) 32 and a note;
+//             a parameter of 33 characters named whole (its Control keeps 31), and an int of 0 to 2147483647's knob
+//   LOCALE    in a process whose LC_NUMERIC writes a decimal comma (CommaLocale.h): the program's and the .gui file's
+//             numbers read as in C, a value's text written and read back with a point, and so are the numbers of
+//             funk/text.sh, which a process makes once (so here, ahead of everything)
 //   STYLES    classes and defaults reach their elements (an element's own property beats its class's, which beats
 //             the defaults'); every look and style property lands in its node (tabs, sections, boxes, rows that wrap,
 //             knobs, sliders, labels, dividers, the panel's gradient, an instrument's keyboard); live= taps its field
@@ -53,10 +57,12 @@
 //             with a note on its line; the Patch's taps (one a
 //             display, in order) reading what the program wrote in a double, an element and a 2-D array's (live=), and
 //             again after a panel's edit (Patch::readPanel over the recipe) that moves them about and names others
+#include "CommaLocale.h"
 #include "Probe.h"
 
 #include "fminus/GuiSpec.h"
 #include "fminus/Patch.h"
+#include "fminus/ShaderLib.h"
 
 #include "Product.h"
 
@@ -165,6 +171,26 @@ namespace
 
 PROBE(fminus, gui)
 {
+    // ---- LOCALE --------------------------------------------------------------------------------------------------------
+    {
+        const probe::CommaLocale comma;
+        if (!comma)
+            for (const char* key : { "locale.reads", "locale.value_text", "locale.text_sh" })
+                probe::skip(P, key, probe::CommaLocale::kNone);
+        else
+        {
+            const Compiled c = withGui("row gap=8.5 {\n    knob resonance scale=0.5 decimals=2\n    knob attack min\n}\nnumber env min=-0.5 max=0.25\n");
+            std::printf("LOCALE (%s) notes:\n%s", comma.name().c_str(), c.notes.c_str());
+            const pg::GuiNode& row = at(c.panel.gui, find(c.panel.gui, pg::GuiKind::row));
+            P.eq("locale.reads", c.ok && !has(c.notes, "is not a number") && row.gap == 8.5f && c.controls[attack].min == 0.001f
+                                     && c.controls[resonance].def == 0.2f && c.controls[resonance].scale == 0.5f
+                                     && c.panel.displays.size() == 1 && c.panel.displays[0].lo == -0.5f && c.panel.displays[0].hi == 0.25f ? 1 : 0, 1);
+            P.eq("locale.value_text", text(c.controls[resonance], 0.5f) == "0.25" && pg::parseValue(c.controls[resonance], "0.25") == 0.5f ? 1 : 0, 1);
+            const pg::shaderlib::LibraryFile* f = pg::shaderlib::libraryFile("funk/text.sh");
+            P.eq("locale.text_sh", f != nullptr && has(f->text, "#define FUNK_FONT_BASE 48.000000") ? 1 : 0, 1);
+        }
+    }
+
     // ---- TREE ----------------------------------------------------------------------------------------------------------
     {
         const std::string gui = R"GUI(// The interface of a test program.
@@ -799,6 +825,26 @@ panel background=#1d1b19 accent=orange {
         P.eq("limits.shader_inputs_most", sixteen ? 1 : 0, 1);
         P.eq("limits.shader_input_past_noted", has(c.notes, "a shader takes " + std::to_string(pg::kMaxShaderInputs) + " inputs at most: p"
                                                                 + std::to_string(pg::kMaxShaderInputs + 1) + " is left out") ? 1 : 0, 1);
+        const Compiled g = withGui("grid 3000000000 {\n    knob cutoff\n}\ngrid 32 {\n    knob attack\n}\n");
+        P.eq("limits.grid_columns", at(g.panel.gui, find(g.panel.gui, pg::GuiKind::grid)).cols, 32);
+        P.eq("limits.grid_noted", has(g.notes, "panel.gui:1:6: note: grid 3000000000 is outside 1 to 32 columns: 32 instead")
+                                      && !has(g.notes, "panel.gui:4:") ? 1 : 0, 1);
+        // A name past what a Control keeps, and an int's range past what an int counts.
+        const std::string longName = "theLongDialNameOfThirtyThreeChars";
+        const std::string wide = "    param float " + longName + ";\n    param int seed [[fminus::range(0, 2147483647)]];\n";
+        const Compiled w = compile({ { pg::kProgramName, kInstrument
+                                           ? "module Voice\n{\n" + wide + "    void start(float n, float v) {}\n"
+                                                 "    bool process(float* restrict left, float* restrict right, int n) { return false; }\n};\n"
+                                           : "module Effect\n{\n" + wide + "    void process(float* restrict left, float* restrict right, int n) {}\n};\n" },
+                                     { "panel.gui", "knob " + longName + "\nknob seed\n" } });
+        std::printf("LIMITS, a long name and a wide int, notes:\n%s", w.notes.c_str());
+        P.eq("limits.long_name", longName.size() == 33 && find(w.panel.gui, pg::GuiKind::knob, "", 0) >= 0 && !has(w.notes, "no parameter") ? 1 : 0, 1);
+        P.eq("limits.long_name_noted", has(w.notes, longName + " is past the 31 characters a dial's name keeps: its dial is "
+                                                        + longName.substr(0, 31)) ? 1 : 0, 1);
+        const pg::Control& seed = w.controls[1];
+        P.eq("limits.wide_int", find(w.panel.gui, pg::GuiKind::knob, "", 1) >= 0 && pg::valuesOf(seed) == 2147483647
+                                    && pg::dialText(seed, pg::plainOf(seed, 0.5f)) == "1073741824"
+                                    && pg::dialText(seed, pg::plainOf(seed, 1.0f)) == "2147483647" ? 1 : 0, 1);
     }
 
     // ---- POINTER -------------------------------------------------------------------------------------------------------

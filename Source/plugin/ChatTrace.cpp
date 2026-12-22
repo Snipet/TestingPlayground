@@ -21,6 +21,7 @@
 
 #include "dsp/Debug.h"
 #include "dsp/Export.h"
+#include "fminus/Numbers.h"
 
 #include "Product.h"
 
@@ -70,9 +71,9 @@ namespace playground
             else if (bytes < 1000000)
                 std::snprintf(b, sizeof b, "%.0f KB", static_cast<double>(bytes) / 1e3);
             else if (bytes < 1000000000)
-                std::snprintf(b, sizeof b, "%.1f MB", static_cast<double>(bytes) / 1e6);
+                numbers::format(b, sizeof b, "%.1f MB", static_cast<double>(bytes) / 1e6);
             else
-                std::snprintf(b, sizeof b, "%.2f GB", static_cast<double>(bytes) / 1e9);
+                numbers::format(b, sizeof b, "%.2f GB", static_cast<double>(bytes) / 1e9);
             return b;
         }
 
@@ -91,7 +92,7 @@ namespace playground
         std::string secondsText(double s)
         {
             char b[32];
-            std::snprintf(b, sizeof b, s < 10.0 ? "%.2f s" : "%.1f s", s);
+            numbers::format(b, sizeof b, s < 10.0 ? "%.2f s" : "%.1f s", s);
             return b;
         }
 

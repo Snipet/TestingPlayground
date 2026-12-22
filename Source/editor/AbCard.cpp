@@ -3,6 +3,7 @@
 
 #include "editor/ChatStyle.h"
 #include "editor/Items.h"
+#include "fminus/Numbers.h"
 
 #include <algorithm>
 #include <array>
@@ -32,7 +33,7 @@ namespace playground::ui
         std::string fixed(const char* format, double v)
         {
             char buf[48];
-            std::snprintf(buf, sizeof buf, format, v);
+            numbers::format(buf, sizeof buf, format, v);
             return buf;
         }
 

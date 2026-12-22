@@ -2,9 +2,10 @@
 // first, so that a section may name a display whose line comes after it; then everything else.
 #include "fminus/PanelSpec.h"
 
+#include "fminus/Numbers.h"
+
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
 #include <cstring>
 #include <string_view>
 
@@ -128,7 +129,7 @@ namespace playground
                 ++i;
             const std::string text(s.substr(start, i - start));
             char* end = nullptr;
-            const double v = std::strtod(text.c_str(), &end);
+            const double v = numbers::parse(text.c_str(), &end);
             if (end == nullptr || *end != '\0' || !std::isfinite(v))
             {
                 why = "'" + text + "' is not a number";
@@ -207,16 +208,6 @@ namespace playground
             return out;
         }
 
-        // How many values an int or a bool dial takes (0 for a real one).
-        int valuesOf(const Control& c)
-        {
-            if (c.type == ControlType::toggle)
-                return 2;
-            if (c.type == ControlType::integer)
-                return static_cast<int>(std::lround(c.max) - std::lround(c.min)) + 1;
-            return 0;
-        }
-
         bool isDisplayWord(const std::string& w)
         {
             return w == "meter" || w == "vu" || w == "led" || w == "number" || w == "scope";
@@ -277,7 +268,7 @@ namespace playground
         // A dial's slot by its parameter's name, else -1 (and a note).
         const auto slotOf = [&](const Line& l, const std::string& name) {
             for (int c = 0; c < kMaxControls; ++c)
-                if (controls[static_cast<std::size_t>(c)].used && name == controls[static_cast<std::size_t>(c)].name)
+                if (controls[static_cast<std::size_t>(c)].used && isNamed(controls[static_cast<std::size_t>(c)], name))
                     return c;
             noteAt(l, "there is no dial " + name + " (the dials: " + dialNames(controls) + ")");
             return -1;
@@ -290,7 +281,7 @@ namespace playground
         };
         const auto isDial = [&](const std::string& name) {
             for (const Control& c : controls)
-                if (c.used && name == c.name)
+                if (c.used && isNamed(c, name))
                     return true;
             return false;
         };
@@ -782,7 +773,7 @@ namespace playground
             if ((text.back() == 'f' || text.back() == 'F') && (!hex || text.find_first_of("pP") != std::string::npos))
                 text.pop_back();
             char* end = nullptr;
-            const double v = std::strtod(text.c_str(), &end);
+            const double v = numbers::parse(text.c_str(), &end);
             if (end == nullptr || *end != '\0' || !std::isfinite(v))
                 return false;
             out = v;

@@ -29,6 +29,7 @@
 #include "fminus/CirTemplates.h"
 #include "fminus/Lang.h"
 #include "fminus/LibraryIncludes.h"
+#include "fminus/Numbers.h"
 #include "fminus/Random.h"
 
 #include "Examples.h"
@@ -340,20 +341,16 @@ namespace playground::ui
             // An int's or a bool's values: how many (0 for a real dial), which one it is at, and each one's name.
             int count() const
             {
-                if (control_.type == ControlType::toggle)
-                    return 2;
-                if (control_.type == ControlType::integer)
-                    return static_cast<int>(std::lround(control_.max) - std::lround(control_.min)) + 1;
-                return 0;
+                return valuesOf(control_);
             }
-            int index() const { return static_cast<int>(std::lround(plainOf(control_, value01())) - std::lround(control_.min)); }
+            int index() const { return valueIndex(control_, plainOf(control_, value01())); }
             std::string nameOf(int k) const
             {
                 if (k >= 0 && static_cast<std::size_t>(k) < options_.size() && !options_[static_cast<std::size_t>(k)].empty())
                     return options_[static_cast<std::size_t>(k)];
                 if (control_.type == ControlType::toggle)
                     return k == 0 ? "OFF" : "ON";
-                return std::to_string(std::lround(control_.min) + k);
+                return std::to_string(wholeOf(control_.min) + k);
             }
             float normOfIndex(int k) const { return normOf(control_, control_.min + static_cast<float>(k)); }
             float value01() const
@@ -388,8 +385,10 @@ namespace playground::ui
                 switch (control_.type)
                 {
                     case ControlType::toggle:
-                    case ControlType::integer:
                         std::snprintf(v.text.value, sizeof v.text.value, "%s", nameOf(index()).c_str());
+                        break;
+                    case ControlType::integer:                // its name, or its number past what an index counts too
+                        std::snprintf(v.text.value, sizeof v.text.value, "%s", dialText(control_, p, options_).c_str());
                         break;
                     case ControlType::real:
                         formatValue(control_, p, v.text.value, sizeof v.text.value);   // its unit, decimals and scale
@@ -6283,7 +6282,7 @@ namespace playground::ui
             if ((a & Engine::clipped) != 0)
                 alerts += (alerts.empty() ? "" : "   ") + std::string("CLIPPED");
             char load[32];
-            std::snprintf(load, sizeof load, "CPU %.1f%%", static_cast<double>(port_.load()) * 100.0);
+            numbers::format(load, sizeof load, "CPU %.1f%%", static_cast<double>(port_.load()) * 100.0);
             if (meterAlerts_ != alerts || meterLoad_ != load || frozen != frozenShown_)
             {
                 meterAlerts_ = std::move(alerts);
@@ -8400,7 +8399,7 @@ namespace playground::ui
             case RecordingState::Stage::waiting: return "REC   WAITING TO START";
             case RecordingState::Stage::recording:
             case RecordingState::Stage::ended:
-                std::snprintf(buf, sizeof buf, "REC   %.1f S%s", recording_.seconds,
+                numbers::format(buf, sizeof buf, "REC   %.1f S%s", recording_.seconds,
                               recording_.stage == RecordingState::Stage::ended ? ", ENDED" : "");
                 break;
         }

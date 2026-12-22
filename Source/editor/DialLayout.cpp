@@ -69,16 +69,6 @@ namespace playground::ui
             return out;
         }
 
-        // An int's or a bool's values (0 for a real dial).
-        int valuesOf(const Control& c)
-        {
-            if (c.type == ControlType::toggle)
-                return 2;
-            if (c.type == ControlType::integer)
-                return static_cast<int>(std::lround(c.max) - std::lround(c.min)) + 1;
-            return 0;
-        }
-
         struct Cell
         {
             float w = kDialW, h = kDialH;
@@ -126,7 +116,7 @@ namespace playground::ui
                         const std::vector<std::string>& names = spec.options[c];
                         const std::string text = static_cast<std::size_t>(k) < names.size() && !names[static_cast<std::size_t>(k)].empty()
                                                      ? names[static_cast<std::size_t>(k)]
-                                                     : std::to_string(std::lround(controls[c].min) + k);
+                                                     : std::to_string(wholeOf(controls[c].min) + k);
                         widest = std::max(widest, m.micro ? m.micro(text) : 6.0f * static_cast<float>(text.size()));
                     }
                     return { std::max(kSwitchW, std::round(widest + kButtonsExtra)),

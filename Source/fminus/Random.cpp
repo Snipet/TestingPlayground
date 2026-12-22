@@ -5,11 +5,12 @@
 // only what that choice declares, so any combination compiles; fminus.random checks the combinations its seeds reach.
 #include "fminus/Random.h"
 
+#include "fminus/Numbers.h"
+
 #include "Product.h"
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <initializer_list>
 #include <string>
 #include <vector>
@@ -69,7 +70,7 @@ namespace playground::random
             const int magnitude = static_cast<int>(std::floor(std::log10(std::fabs(v))));
             const int decimals = std::clamp(digits - 1 - magnitude, 0, 6);
             char buf[64];
-            std::snprintf(buf, sizeof buf, "%.*f", decimals, v);
+            numbers::format(buf, sizeof buf, "%.*f", decimals, v);
             std::string s = buf;
             if (s.find('.') != std::string::npos)
             {
@@ -82,7 +83,7 @@ namespace playground::random
         }
 
         // A value rounded as a dial's default reads well.
-        double nice(double v) { return std::stod(num(v, 2)); }
+        double nice(double v) { return numbers::parse(num(v, 2).c_str(), nullptr); }
 
         struct Param
         {

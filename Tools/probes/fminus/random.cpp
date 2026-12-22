@@ -10,9 +10,11 @@
 //            alert, and silence through a fresh one silent
 //   BLOCKS   the first kBlockSeeds give the same bits in blocks of 64 and 333
 //   PARTS    every part make() can choose is among the seeds' choices
+//   LOCALE   in a process whose LC_NUMERIC writes a decimal comma, a seed gives the text it gives in C's
 #include "Probe.h"
 
 #include "Audio.h"
+#include "CommaLocale.h"
 #include "Rig.h"
 
 #include "fminus/Random.h"
@@ -185,6 +187,19 @@ PROBE(fminus, random)
     else
         P.eq("plays.silence_stays_silent", quiet, kSeeds);
     P.eq("blocks.same_bits", blocks, kBlockSeeds);
+    {
+        std::vector<std::string> plain;
+        for (uint32_t seed = 1; seed <= 32; ++seed)
+            plain.push_back(pg::random::make(seed).text);
+        const probe::CommaLocale comma;
+        int alike = 0;
+        for (uint32_t seed = 1; seed <= 32; ++seed)
+            alike += pg::random::make(seed).text == plain[seed - 1] ? 1 : 0;
+        if (!comma)
+            probe::skip(P, "locale.same_text", probe::CommaLocale::kNone);
+        else
+            P.eq("locale.same_text", alike, 32);
+    }
     int missing = 0;
     for (const std::string& part : pg::random::allParts())
         if (parts.count(part) == 0)

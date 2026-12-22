@@ -5,6 +5,7 @@
 #include "plugin/Processor.h"
 
 #include "fminus/CirDoc.h"
+#include "fminus/Numbers.h"
 
 #include "Product.h"
 
@@ -19,7 +20,7 @@ namespace playground
         std::string bpmText(float bpm)
         {
             char buf[32];
-            std::snprintf(buf, sizeof buf, "%.1f BPM", static_cast<double>(bpm));
+            numbers::format(buf, sizeof buf, "%.1f BPM", static_cast<double>(bpm));
             return buf;
         }
 
@@ -27,7 +28,7 @@ namespace playground
         {
             char buf[32];
             const double k = rate / 1000.0;
-            std::snprintf(buf, sizeof buf, std::fabs(k - std::round(k)) < 0.05 ? "%.0f kHz" : "%.1f kHz", k);
+            numbers::format(buf, sizeof buf, std::fabs(k - std::round(k)) < 0.05 ? "%.0f kHz" : "%.1f kHz", k);
             return buf;
         }
     }

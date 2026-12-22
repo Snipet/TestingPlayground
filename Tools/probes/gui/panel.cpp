@@ -61,6 +61,8 @@
 //             a grid of 40 small knobs and one of 32 number displays (kMaxDisplays), in the PANEL view: every control
 //             and display shown, inside the area, none overlapping; each readout its field's value (the 32nd 32); a
 //             drag on d40's knob turns it, writing no host parameter (the host has 32)
+//   WIDE      an int of 0 to 2147483647 at its middle and its top reads its number in the plain rows and on a .gui
+//             file's knob (what a screen reader is told is what the panel draws)
 //   STATE     a picture's state (Panel::showState, view_panel's values and at): a value for a knob's live= field drawn
 //             as its mark before the audio thread plays the program (none without it); frames shown at the first until
 //             they play, then one a frame to the last (a number's readout, a field scope's points one a frame), a tap and
@@ -1869,6 +1871,35 @@ PROBE(gui, panel)
         P.eq("limits.no_host_parameter", hostStill ? 1 : 0, 1);
         writePng(P, host, "gui.panel.limits.png", "limits");
     }
+
+    // ---- WIDE ----------------------------------------------------------------------------------------------------------
+    {
+        const std::string main = kInstrument
+            ? "module Voice\n{\n    param int seed [[fminus::range(0, 2147483647)]];\n    void start(float n, float v) {}\n"
+              "    bool process(float* restrict left, float* restrict right, int n) { return false; }\n};\n"
+            : "module Effect\n{\n    param int seed [[fminus::range(0, 2147483647)]];\n"
+              "    void process(float* restrict left, float* restrict right, int n) {}\n};\n";
+        const auto reads = [&](float at) {
+            processor.getParameters()[0]->setValueNotifyingHost(at);
+            host.settle();
+            for (const funkgui::A11yItem& it : host.accessibility())
+                if (it.title == "SEED")
+                    return it.value.substr(it.value.rfind(' ') + 1);   // the plain rows' says the name first
+            return std::string("(none)");
+        };
+        for (const bool withGui : { false, true })
+        {
+            pg::Sources files = { { pg::kProgramName, main } };
+            if (withGui)
+                files.push_back({ "panel.gui", "knob seed\n" });
+            load(processor, files);
+            settleRun(processor, host);
+            const std::string middle = reads(0.5f), top = reads(1.0f);
+            std::printf("WIDE: %s: %s, then %s\n", withGui ? "a .gui file's knob" : "the plain rows", middle.c_str(), top.c_str());
+            P.eq(withGui ? "wide.gui" : "wide.rows", panel.hasGui() == withGui && middle == "1073741824" && top == "2147483647" ? 1 : 0, 1);
+        }
+    }
+
     // ---- POINTER -------------------------------------------------------------------------------------------------------
     // A processor of its own: px, py, gate, steps, then floats to the 32nd (the host's), lit and glow (the panel's own).
     {

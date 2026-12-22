@@ -51,7 +51,12 @@ namespace playground::ui
         float value01() const;                   // the host's value, 0..1 (the last finite one)
         float plain() const { return plainOf(control_, value01()); }
         float default01() const { return normOf(control_, control_.def); }
-        bool atDefault() const { return std::fabs(plain() - control_.def) < 1e-6f; }
+        // At its default: a real one's value as the port holds it (a log taper's plain value does not come back from it
+        // exactly), an int's or a bool's as the value it rounds to.
+        bool atDefault() const
+        {
+            return std::fabs(control_.type == ControlType::real ? value01() - default01() : plain() - control_.def) < 1e-6f;
+        }
         int count() const;                       // an int's or a bool's values (0 for a float)
         int index() const;                       // which one it is at
         std::string nameOf(int k) const;

@@ -3,10 +3,11 @@
 // against the program, its controls bound to the parameters' slots and its displays to their sources.
 #include "fminus/GuiSpec.h"
 
+#include "fminus/Numbers.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
 #include <initializer_list>
 #include <map>
 #include <set>
@@ -188,7 +189,7 @@ namespace playground
                         ++k;
                     const std::string text(s.substr(i, k - i));
                     char* end = nullptr;
-                    const double v = std::strtod(text.c_str(), &end);
+                    const double v = numbers::parse(text.c_str(), &end);
                     advance(k - i);
                     if (end == nullptr || *end != '\0' || !std::isfinite(v))
                     {
@@ -436,15 +437,6 @@ namespace playground
                 ++k;
             }
             return out;
-        }
-
-        int valuesOf(const Control& c)
-        {
-            if (c.type == ControlType::toggle)
-                return 2;
-            if (c.type == ControlType::integer)
-                return static_cast<int>(std::lround(c.max) - std::lround(c.min)) + 1;
-            return 0;
         }
 
         std::string typeName(const Control& c)
@@ -817,7 +809,7 @@ namespace playground
             static std::string trim(float v)
             {
                 char buf[32];
-                std::snprintf(buf, sizeof buf, "%g", static_cast<double>(v));
+                numbers::format(buf, sizeof buf, "%g", static_cast<double>(v));
                 return buf;
             }
 
@@ -878,7 +870,7 @@ namespace playground
             int slotNamed(const std::string& name) const
             {
                 for (int c = 0; c < kMaxControls; ++c)
-                    if (controls_[static_cast<std::size_t>(c)].used && name == controls_[static_cast<std::size_t>(c)].name)
+                    if (controls_[static_cast<std::size_t>(c)].used && isNamed(controls_[static_cast<std::size_t>(c)], name))
                         return c;
                 return -1;
             }
@@ -1165,7 +1157,10 @@ namespace playground
                     else if (n.kind == GuiKind::grid && a.is(Token::Kind::number) && !titled)
                     {
                         titled = true;
-                        n.cols = std::clamp(static_cast<int>(a.number), 1, 32);
+                        const double cols = std::clamp(a.number, 1.0, 32.0);
+                        if (cols != a.number)
+                            note(a, "grid " + a.value + " is outside 1 to 32 columns: " + trim(static_cast<float>(cols)) + " instead");
+                        n.cols = static_cast<int>(cols);
                     }
                     else if (a.is(Token::Kind::name) && a.value == "wrap" && n.kind != GuiKind::grid && n.kind != GuiKind::tabs)
                         n.wrap = true;

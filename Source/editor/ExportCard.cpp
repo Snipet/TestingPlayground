@@ -4,6 +4,7 @@
 #include "editor/ChatItems.h"
 #include "editor/ChatStyle.h"
 #include "editor/Items.h"
+#include "fminus/Numbers.h"
 
 #include "Product.h"
 
@@ -72,7 +73,7 @@ namespace playground::ui
         {
             const auto one = [](double v, const char* unit) {
                 char buf[32];
-                std::snprintf(buf, sizeof buf, v < 10.0 ? "%.1f %s" : "%.0f %s", v, unit);
+                numbers::format(buf, sizeof buf, v < 10.0 ? "%.1f %s" : "%.0f %s", v, unit);
                 return std::string(buf);
             };
             if (b < 1024)

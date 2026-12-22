@@ -5,6 +5,8 @@
 // them, by the program that plays now (a dial it lacks: its value's name, else its number).
 #include "plugin/Processor.h"
 
+#include "fminus/Numbers.h"
+
 #include <cmath>
 #include <cstdio>
 
@@ -17,7 +19,7 @@ namespace playground
         std::string plainText(float v)
         {
             char buf[32];
-            std::snprintf(buf, sizeof buf, "%g", static_cast<double>(v));
+            numbers::format(buf, sizeof buf, "%g", static_cast<double>(v));
             return buf;
         }
 

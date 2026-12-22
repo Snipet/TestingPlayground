@@ -4,6 +4,7 @@
 #include "plugin/EditorPort.h"
 
 #include "fminus/Lang.h"
+#include "fminus/Numbers.h"
 
 #include <algorithm>
 #include <cctype>
@@ -592,7 +593,7 @@ namespace playground::providers
             const std::string s = lower(geminiModel(id));
             if (!startsWith(s, "gemini-") || s.size() < 8 || std::isdigit(static_cast<unsigned char>(s[7])) == 0)
                 return 0.0;
-            return std::atof(s.c_str() + 7);
+            return numbers::parse(s.c_str() + 7, nullptr);
         }
 
         // Gemini's models by their family: Gemini 3 and later take thinkingLevel (pro low and high, flash minimal to
@@ -1109,7 +1110,7 @@ namespace playground::providers
                     geminiLevels(id, cm);
                 // The newest version first ("gemini-3-pro" before "gemini-2.5-flash"), then pro, flash, lite, a stable
                 // one before its preview.
-                const double version = std::atof(id.c_str() + 7);
+                const double version = geminiVersion(id);
                 const int tier = contains(id, "lite") ? 0 : contains(id, "flash") ? 1 : 2;
                 const int stable = contains(id, "preview") || contains(id, "exp") ? 0 : 1;
                 found.emplace_back(static_cast<int64_t>(version * 1000.0) * 100 + tier * 10 + stable, std::move(cm));

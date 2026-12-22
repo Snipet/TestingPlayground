@@ -35,6 +35,10 @@
 //              name the plugin defines used in code is FMinus's error
 //   WARNINGS   a switch on an enumerated value that misses a constant (no default) compiles and plays, with FMinus's
 //              -Wswitch warning in the notes at its place (clang's note after it left out), and check() says it too
+//   LOCALE     in a process whose LC_NUMERIC writes a decimal comma (a host's: CommaLocale.h), a program whose attributes
+//              hold fractions compiles, checks, freezes and gives its IR, with the ranges as written, and the process's
+//              locale is as it was after each
+#include "CommaLocale.h"
 #include "Probe.h"
 
 #include "Rig.h"
@@ -393,6 +397,36 @@ PROBE(fminus, contract)
         const pg::Patch::Result checked = pg::Patch::check(pg::singleFile(source));
         std::printf("----\ncheck: %s", checked.errors.c_str());
         P.eq("warnings.check_says", has(checked.errors, at) && !has(checked.errors, ": error:") ? 1 : 0, 1);
+    }
+
+    // LOCALE
+    {
+        const probe::CommaLocale comma;
+        if (!comma)
+            for (const char* key : { "locale.compiles", "locale.checks", "locale.freezes", "locale.ir", "locale.process_stays" })
+                probe::skip(P, key, probe::CommaLocale::kNone);
+        else
+        {
+            const std::string source = program("", "    param float gain [[fminus::range(0.5, 8)]] [[fminus::default(2.5)]];\n"
+                                                       + process("            left[i] = 0.125f * gain[i];\n"));
+            const auto r = compile(source);
+            P.eq("locale.compiles", r.patch && r.errors.empty() && r.notes.empty() && r.patch->controls()[0].min == 0.5f
+                                        && r.patch->controls()[0].def == 2.5f ? 1 : 0, 1);
+            const pg::Patch::Result checked = pg::Patch::check(pg::singleFile(source));
+            std::printf("----\ncheck in %s: %s", comma.name().c_str(), checked.errors.c_str());
+            P.eq("locale.checks", checked.errors.empty() ? 1 : 0, 1);
+            std::array<float, pg::kMaxControls> values{};
+            values[0] = 2.5f;
+            std::string why, frozenIr;
+            pg::Patch::Ir ir;
+            const auto frozen = r.patch ? pg::Patch::freeze(r.patch->recipe(), values, why) : nullptr;
+            P.eq("locale.freezes", frozen ? 1 : 0, 1);
+            P.eq("locale.ir", r.patch && pg::Patch::ir(r.patch->recipe(), ir, why)
+                                  && pg::Patch::frozenIr(r.patch->recipe(), values, frozenIr, why) && !ir.optimised.empty() ? 1 : 0, 1);
+            char half[8];
+            std::snprintf(half, sizeof half, "%.1f", 0.5);
+            P.eq("locale.process_stays", probe::CommaLocale::current() == comma.name() && std::string(half) == "0,5" ? 1 : 0, 1);
+        }
     }
     return P.finish();
 }

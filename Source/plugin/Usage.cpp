@@ -2,6 +2,7 @@
 #include "plugin/Usage.h"
 #include "plugin/FileReplace.h"
 
+#include "fminus/Numbers.h"
 #include "plugin/ChatStore.h"
 
 #include <juce_core/juce_core.h>
@@ -301,9 +302,9 @@ namespace playground::usage
         if (m > 0 && m < 1000)
             return mark + "<$0.001";
         if (m < 10000)
-            std::snprintf(buf, sizeof(buf), "$%.3f", static_cast<double>(m) / 1e6);
+            numbers::format(buf, sizeof(buf), "$%.3f", static_cast<double>(m) / 1e6);
         else
-            std::snprintf(buf, sizeof(buf), "$%.2f", static_cast<double>(m) / 1e6);
+            numbers::format(buf, sizeof(buf), "$%.2f", static_cast<double>(m) / 1e6);
         return mark + buf;
     }
 

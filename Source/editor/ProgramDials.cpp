@@ -2,6 +2,7 @@
 #include "editor/ProgramDials.h"
 
 #include "fminus/Lang.h"
+#include "fminus/Numbers.h"
 
 #include <algorithm>
 #include <cctype>
@@ -48,7 +49,7 @@ namespace playground::sandbox
                 else
                 {
                     char* end = nullptr;
-                    const double v = std::strtod(part.c_str(), &end);
+                    const double v = numbers::parse(part.c_str(), &end);
                     if (end != part.c_str() && std::isfinite(v))
                         out.push_back(v);
                 }
@@ -547,7 +548,7 @@ namespace playground::sandbox
             return true;
         }
         char* end = nullptr;
-        x = std::strtod(s.c_str(), &end);
+        x = numbers::parse(s.c_str(), &end);
         if (end != s.c_str() && std::isfinite(x))
         {
             plain = static_cast<float>(x);

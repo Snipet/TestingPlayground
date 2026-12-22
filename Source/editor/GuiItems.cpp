@@ -5,6 +5,7 @@
 #include "editor/Dropdown.h"
 #include "editor/Looks.h"
 #include "fminus/GuiSpec.h"
+#include "fminus/Numbers.h"
 
 #include <funkgui/core/TypeScale.h>
 #include <funkgui/text/FontService.h>
@@ -14,6 +15,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <utility>
 
 namespace playground::ui
@@ -110,16 +112,12 @@ namespace playground::ui
 
     int GuiValue::count() const
     {
-        if (control_.type == ControlType::toggle)
-            return 2;
-        if (control_.type == ControlType::integer)
-            return static_cast<int>(std::lround(control_.max) - std::lround(control_.min)) + 1;
-        return 0;
+        return valuesOf(control_);
     }
 
     int GuiValue::index() const
     {
-        return std::clamp(static_cast<int>(std::lround(plain()) - std::lround(control_.min)), 0, std::max(0, count() - 1));
+        return valueIndex(control_, plain());
     }
 
     std::string GuiValue::nameOf(int k) const
@@ -128,13 +126,15 @@ namespace playground::ui
             return options_[static_cast<std::size_t>(k)];
         if (control_.type == ControlType::toggle)
             return k == 0 ? "OFF" : "ON";
-        return std::to_string(std::lround(control_.min) + k);
+        return std::to_string(wholeOf(control_.min) + k);
     }
 
     std::string GuiValue::text() const
     {
-        if (control_.type != ControlType::real)
+        if (control_.type == ControlType::toggle)
             return nameOf(index());
+        if (control_.type == ControlType::integer)
+            return dialText(control_, plain(), options_);     // its number, past what an index counts too
         char buf[32];
         formatValue(control_, plain(), buf, sizeof buf);
         return buf;
@@ -143,7 +143,8 @@ namespace playground::ui
     float GuiValue::step() const
     {
         const int n = count();
-        return n > 1 ? 1.0f / static_cast<float>(n - 1) : 0.01f;
+        // One of an int's values; a hundredth, as a float's, for an int of more than an int counts.
+        return n > 1 && n < std::numeric_limits<int>::max() ? 1.0f / static_cast<float>(n - 1) : 0.01f;
     }
 
     // ---- GuiControlItem -------------------------------------------------------------------------------------------------
@@ -1258,7 +1259,7 @@ namespace playground::ui
         if (wheels_)
         {
             char wheels[64];
-            std::snprintf(wheels, sizeof wheels, ", pitch %+.2f, mod %.2f", static_cast<double>(pitch_), static_cast<double>(mod_));
+            numbers::format(wheels, sizeof wheels, ", pitch %+.2f, mod %.2f", static_cast<double>(pitch_), static_cast<double>(mod_));
             item.value += wheels;
         }
         item.readOnly = true;

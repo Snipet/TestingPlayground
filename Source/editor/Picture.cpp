@@ -14,6 +14,7 @@
 #include "editor/SchematicDraw.h"
 #include "editor/Theme.h"
 #include "fminus/CirDoc.h"
+#include "fminus/Numbers.h"
 #include "plugin/EditorPort.h"
 
 #include "Product.h"
@@ -96,7 +97,7 @@ namespace playground
         std::string numberText(float v)
         {
             char buf[32];
-            std::snprintf(buf, sizeof buf, "%.4g", static_cast<double>(v));
+            numbers::format(buf, sizeof buf, "%.4g", static_cast<double>(v));
             return buf;
         }
 
@@ -122,7 +123,7 @@ namespace playground
                 return true;
             }
             char* end = nullptr;
-            const double x = std::strtod(t.c_str(), &end);
+            const double x = numbers::parse(t.c_str(), &end);
             plain = static_cast<float>(x);
             return end != t.c_str() && std::isfinite(x);
         }

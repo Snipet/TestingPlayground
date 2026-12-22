@@ -2,6 +2,7 @@
 #include "dsp/Assets.h"
 
 #include "dsp/Sources.h"
+#include "fminus/Numbers.h"
 
 #include <algorithm>
 #include <cmath>
@@ -49,7 +50,7 @@ namespace playground::assets
         std::string number(const char* format, double v)
         {
             char buf[48];
-            std::snprintf(buf, sizeof buf, format, v);
+            numbers::format(buf, sizeof buf, format, v);
             return buf;
         }
 

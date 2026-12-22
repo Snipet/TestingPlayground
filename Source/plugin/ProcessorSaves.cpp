@@ -15,6 +15,8 @@
 // (Journal.h: it knows what it did).
 #include "plugin/Processor.h"
 
+#include "fminus/Numbers.h"
+
 #include "Product.h"
 
 #include <juce_events/juce_events.h>
@@ -46,7 +48,7 @@ namespace playground
         std::string plainNumber(float v)
         {
             char buf[32];
-            std::snprintf(buf, sizeof buf, "%.4g", static_cast<double>(v));
+            numbers::format(buf, sizeof buf, "%.4g", static_cast<double>(v));
             return buf;
         }
 

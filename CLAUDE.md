@@ -813,6 +813,13 @@ place (its `products/<key>.cmake`, and its names in the docs).
   (a program's init and end). The dials reach an instance through slots looked up at compile (`Patch::setValue`,
   `setStream`: inline stores, as FMinus's own setters write them), and the Engine writes them only when they change
   (`Engine::feedGen_`): keep both when the dials' path changes.
+- **Numbers in text are C's** (`fminus/Numbers.h`, JUCE-free, for every layer): a host may put the process in a locale
+  that writes a decimal comma, and printf and strtod follow it on every thread, so a number with a point goes through
+  `numbers::format` and `numbers::parse`, never `std::snprintf`, `strtod`, `atof` or `stod` (JUCE's `String` numbers are
+  C's already, whole numbers the same everywhere). FMinus reads an attribute's number with strtod, so `Patch` calls
+  `Program::compile` under `numbers::InC`, which gives the calling thread alone C's locale (never on the audio thread);
+  another call into code that prints or reads numbers itself takes one too. Never `setlocale`: the process's is the
+  host's. A probe's rows for it run under `probe::CommaLocale` (`Tools/probes/common/CommaLocale.h`).
 - Flags: `-ffp-contract=off`, never `-ffast-math`. Product constants come from the generated `Product.h`, never from
   `JucePlugin_*`. The editor never uses JUCE's parameter attachments: widgets write through FunkGui's
   `GestureController` to the ports (`funkgui::JuceParamPort`).
@@ -946,6 +953,10 @@ place (its `products/<key>.cmake`, and its names in the docs).
   folder of the user's with no group or other bits. The MCP sockets' folder is `$XDG_RUNTIME_DIR/Funk-<name>-mcp`,
   else `$TMPDIR`'s (else `/tmp`'s) `funk-<uid>/`, made 0700 and refused (no MCP) when it is a link or others may write
   into it. A new store or cache on Linux goes through `xdg::` too; a probe points the variables at its own folders.
+- **The process's locale is the host's.** JUCE 8.0.4 asks for the user's language (with each text it lays out, FunkGui's
+  font too) through `setlocale(LC_ALL, "")` and does not find its way back, so the whole host would stay in the user's
+  locale: `cmake/Deps.cmake` includes `cmake/JuceLocale.h` ahead of `juce_core.cpp`, which makes that question the calling
+  thread's alone (`plugin.linux` LOCALE). JUCE's checkout is never edited; a new JUCE pin checks both again.
 - **The chat's keys go to the desktop's keyring** (`plugin/SecretStore.h`: the Secret Service through libsecret,
   loaded at run time, never linked) when a session bus and libsecret are there, else to their FPK1 files. A key's file
   exists only when its last save did not reach the keyring (none ran, or it refused: left locked), so it is newer than

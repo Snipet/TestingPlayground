@@ -2,6 +2,7 @@
 #include "dsp/SoundView.h"
 
 #include "dsp/Export.h"
+#include "fminus/Numbers.h"
 
 #include "Product.h"
 
@@ -21,7 +22,7 @@ namespace playground::measure
         std::string fmt(const char* f, double v)
         {
             char buf[64];
-            std::snprintf(buf, sizeof buf, f, v);
+            numbers::format(buf, sizeof buf, f, v);
             return buf;
         }
 

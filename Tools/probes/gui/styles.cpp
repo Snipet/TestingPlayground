@@ -12,6 +12,8 @@
 //             property beats both)
 //   KNOBS     each look draws in a cell its size gives (size=small, a size in px); labelpos=bottom puts the label under
 //             the face, value=never leaves the value out; every control inside its section, none overlapping
+//   DEFAULT   a control's value as its default draws dim (GuiValue::atDefault): a log taper's, whose plain value does
+//             not come back from the port exactly; an int's a host left between two steps; not one a turn away
 //   SECTIONS  card, inset and plate are drawn rounded (the frame's radius=, its fill, its border)
 //   WRAP      at the least size the knobs' row is more than one line, and no knob leaves its section
 //   PAGES     a bar of three pages: the first shows; a click on the third shows it and hides the first's; the processor
@@ -273,6 +275,23 @@ panel background=#1b1d24 gradient=#0e0f13 accent=teal {
     }
 }
 
+namespace
+{
+    // A parameter that holds what it is given.
+    struct Held final : funkgui::ParamPort
+    {
+        float at = 0.0f;
+        float value01() const override { return at; }
+        float default01() const override { return 0.0f; }
+        int numSteps() const override { return 0; }
+        void beginGesture() override {}
+        void setValue01(float v) override { at = v; }
+        void endGesture() override {}
+        const char* id() const override { return "held"; }
+        void* native() const override { return nullptr; }
+    };
+}
+
 PROBE(gui, styles)
 {
     const funkgui::HeadlessGuiScope scope;
@@ -331,6 +350,33 @@ PROBE(gui, styles)
         P.near("knobs.class_size", static_cast<double>(panel.guiControl(cutoff).knobGeom().d), 72.0, 0.5);
         P.ge("knobs.px_cell", static_cast<double>(panel.guiControl(res).cell().w), 96.0);
         P.eq("knobs.missing_glyphs", static_cast<int64_t>(host.draw().missingGlyphs), 0);
+    }
+
+    // ---- DEFAULT -------------------------------------------------------------------------------------------------------
+    {
+        Held held;
+        pg::ui::GuiValue value(held);
+        pg::Control log;
+        log.min = 20.0f;
+        log.max = 18000.0f;
+        log.def = 1000.0f;
+        log.taper = pg::ControlTaper::log;
+        log.used = true;
+        value.set(log, "", {});
+        held.at = value.default01();
+        const bool there = value.atDefault();
+        held.at += 0.01f;
+        P.eq("default.log_taper", there && !value.atDefault() ? 1 : 0, 1);
+        pg::Control whole;
+        whole.type = pg::ControlType::integer;
+        whole.max = 10.0f;
+        whole.def = 5.0f;
+        whole.used = true;
+        value.set(whole, "", {});
+        held.at = 0.52f;
+        const bool between = value.atDefault();
+        held.at = 0.6f;
+        P.eq("default.int_between_steps", between && !value.atDefault() ? 1 : 0, 1);
     }
 
     // ---- SECTIONS ------------------------------------------------------------------------------------------------------

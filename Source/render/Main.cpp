@@ -35,6 +35,7 @@
 #include "dsp/Measure.h"
 #include "dsp/Sources.h"
 #include "fminus/LibraryIncludes.h"
+#include "fminus/Numbers.h"
 #include "fminus/Patch.h"
 
 #include "Product.h"
@@ -123,7 +124,7 @@ namespace
     std::string number(double v, const char* f = "%g")
     {
         char b[64];
-        std::snprintf(b, sizeof b, f, v);
+        pg::numbers::format(b, sizeof b, f, v);
         return b;
     }
 
@@ -666,7 +667,7 @@ namespace
             const std::size_t eq = d.find('=');
             const std::string name = d.substr(0, eq), text = eq == std::string::npos ? std::string() : d.substr(eq + 1);
             char* end = nullptr;
-            const double x = std::strtod(text.c_str(), &end);
+            const double x = pg::numbers::parse(text.c_str(), &end);
             juce::var value;
             if (text == "true" || text == "false")
                 value = text == "true";
@@ -692,7 +693,7 @@ namespace
             if (!o.every.empty())
             {
                 char* end = nullptr;
-                const double n = std::strtod(o.every.c_str(), &end);
+                const double n = pg::numbers::parse(o.every.c_str(), &end);
                 if (end == nullptr || *end != '\0' || !(n >= 1.0))
                     return fail(kInputError, "--every is a number of samples, 16 or more: " + o.every);
                 objectAt(input, "export").setProperty("every", n);

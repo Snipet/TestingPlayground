@@ -8,6 +8,9 @@
 //            home's defaults (~/.local/share, ~/.cache) when unset or relative; $XDG_RUNTIME_DIR taken only when it is
 //            a folder of this user's that no one else may enter (0755 or a link: none); a shader build's temporary
 //            folder in $TMPDIR when set, else $XDG_RUNTIME_DIR, else the system's; working them out writes nothing
+//   LOCALE   JUCE's question for the user's language (SystemStats::getDisplayLanguage, which each text it lays out asks),
+//            in an environment whose LC_NUMERIC writes a decimal comma, leaves the process's locale as it was
+//            (cmake/JuceLocale.h)
 //   MCP      the instances' sockets' folder (mcp/McpProtocol.h, with no <prefix>MCP_DIR): $XDG_RUNTIME_DIR's
 //            Funk-<name>-mcp (made, 0700), else $TMPDIR's funk-<uid>/ (made 0700) holding it; a funk-<uid> that is a link
 //            or that others may write into refused (no folder); a socket there listens and takes a connection (AF_UNIX),
@@ -56,6 +59,7 @@
 #include "Probe.h"
 
 #if defined(__linux__)
+#include "CommaLocale.h"
 #include "FakeClaude.h"
 
 #include "fminus/Shaders.h"
@@ -625,6 +629,27 @@ PROBE(plugin, linux)
         fs::create_directory_symlink(run, tmp / "runlink", ec);
         env.set("XDG_RUNTIME_DIR", (tmp / "runlink").string());
         same(P, "folders.runtime.link_refused", pg::xdg::runtimeDir(), "");
+    }
+
+    // ---- LOCALE -----------------------------------------------------------------------------------------------------------
+    {
+        const probe::CommaLocale comma;                   // (its name can be asked for while it lives)
+        if (!comma)
+            probe::skip(P, "locale.process_stays", probe::CommaLocale::kNone);
+        else
+        {
+            Env env;
+            env.set("LC_ALL", std::nullopt);
+            env.set("LANG", "C");
+            env.set("LC_NUMERIC", comma.name());
+            std::setlocale(LC_ALL, "C");                  // as a host that sets none
+            const std::string language = juce::SystemStats::getDisplayLanguage().toStdString();
+            char half[8];
+            std::snprintf(half, sizeof half, "%.1f", 0.5);
+            const std::string after = std::setlocale(LC_ALL, nullptr);
+            std::printf("the user's language \"%s\"; the process's locale after it %s, a half %s\n", language.c_str(), after.c_str(), half);
+            P.eq("locale.process_stays", after == "C" && std::string(half) == "0.5" ? 1 : 0, 1);
+        }
     }
 
     // ---- MCP --------------------------------------------------------------------------------------------------------------

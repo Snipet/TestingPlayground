@@ -4,7 +4,7 @@
 // loop or a branch is fine), a fixed count for every loop, and no name HLSL keeps for itself (line, point, half).
 #include "fminus/ShaderLib.h"
 
-#include <cstdio>
+#include "fminus/Numbers.h"
 
 namespace playground::shaderlib
 {
@@ -385,7 +385,7 @@ float around(vec2 p, vec2 c, float r)
         std::string number(float v)
         {
             char out[32];
-            std::snprintf(out, sizeof out, "%.6f", static_cast<double>(v));
+            numbers::format(out, sizeof out, "%.6f", static_cast<double>(v));
             return out;
         }
 

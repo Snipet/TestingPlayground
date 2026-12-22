@@ -21,7 +21,10 @@
 //   STYLES    vintage, fader, switch and buttons where they suit the dial, several dials a line; each misfit a note,
 //             the dial keeping its style and the line's other dials taking theirs: a bool fader, a switch of three
 //             values, buttons of twenty-one; an unknown style
-//   OPTIONS   an int's values' names; a float's options and a wrong count are notes (the extra left out)
+//   OPTIONS   an int's values' names; a float's options and a wrong count are notes (the extra left out); those of an
+//             int of 0 to 2147483647 kept, with the note
+//   NAMES     a parameter of 33 characters named whole in a section, a label and a style (its Control keeps 31)
+//   LOCALE    in a process whose LC_NUMERIC writes a decimal comma: the lines' numbers read as in C
 //   COLOURS   a section's by its title, a dial's, a display's; an unknown colour and a title no section has are notes
 //   FORMAT    a number's unit= (a name or a "text"), decimals= and scale=, as a .gui file's number takes them: kept in
 //             the display with no note, beside its range, as and label, in any order; notes on their lines, the rest
@@ -40,6 +43,7 @@
 //             kept)
 //   MOST      32 displays (kMaxDisplays: scope out as w1 to w32) are all shown, the 33rd a note on its line, left out;
 //             a section names a panel dial (the 33rd of 33 dials, past the host's 32: Controls.h's isPanelDial)
+#include "CommaLocale.h"
 #include "Probe.h"
 
 #include "Rig.h"
@@ -70,6 +74,13 @@ namespace
                    "    bool process(float* restrict left, float* restrict right, int n) { return false; }\n};\n";
         else
             return before + "module Effect\n{\n" + body + "    void process(float* restrict left, float* restrict right, int n) {}\n};\n";
+    }
+
+    // program()'s with one more line in its main module, after its parameters.
+    std::string declaring(std::string source, const std::string& line)
+    {
+        const std::size_t at = source.find(kInstrument ? "    float note;" : "    void process");
+        return source.insert(at, line);
     }
 
     const std::vector<std::string> kDials{ "shape", "detune", "cutoff", "resonance", "amount", "rate", "depth", "level" };
@@ -552,6 +563,34 @@ PROBE(fminus, panel)
         const pg::PanelSection* panel = c.panel.sections.empty() ? nullptr : &c.panel.sections[0];
         P.eq("most.panel_dial", panel != nullptr && panel->title == "PANEL" && panel->items.size() == 1 && !panel->items[0].display
                                     && panel->items[0].index == pg::kHostControls ? 1 : 0, 1);
+    }
+
+    // OPTIONS of a wide int, NAMES
+    {
+        const std::string name = "theLongDialNameOfThirtyThreeChars";
+        const std::string source = declaring(program("#pragma panel section \"ONE\" " + name + " seed\n#pragma panel label " + name + " \"LONG\"\n"
+                                                     "#pragma panel style " + name + " vintage\n#pragma panel options seed \"A\" \"B\"\n", { name }),
+                                             "    param int seed [[fminus::range(0, 2147483647)]];\n");
+        const Compiled c = compile(source);
+        std::printf("a long name and a wide int:\n%s", c.notes.c_str());
+        const std::vector<std::string>& names = c.panel.options[1];
+        P.eq("options.wide_int", c.ok && names.size() >= 2 && names[0] == "A" && names[1] == "B" && has(c.notes, "seed takes 2147483647 values") ? 1 : 0, 1);
+        P.eq("names.long", c.panel.sections.size() == 1 && dialsOf(c.panel.sections[0]) == std::vector<int>{ 0, 1 } && c.panel.labels[0] == "LONG"
+                               && c.panel.styles[0] == pg::DialStyle::vintage && !has(c.notes, "no dial") ? 1 : 0, 1);
+    }
+
+    // LOCALE
+    {
+        const probe::CommaLocale comma;
+        if (!comma)
+            probe::skip(P, "locale.reads", probe::CommaLocale::kNone);
+        else
+        {
+            const Compiled c = compile(declaring(program("#pragma panel number env -0.5 1.5\n", kDials), "    float env;\n"));
+            std::printf("in %s:\n%s", comma.name().c_str(), c.notes.c_str());
+            P.eq("locale.reads", c.ok && c.notes.empty() && c.panel.displays.size() == 1 && c.panel.displays[0].lo == -0.5f
+                                     && c.panel.displays[0].hi == 1.5f ? 1 : 0, 1);
+        }
     }
 
     // PLAIN

@@ -3,11 +3,11 @@
 
 #include "fminus/CirDoc.h"
 #include "fminus/Lang.h"
+#include "fminus/Numbers.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
-#include <cstdio>
 #include <initializer_list>
 #include <optional>
 #include <string>
@@ -21,7 +21,7 @@ namespace playground::cir
         std::string literal(double v)
         {
             char buf[48];
-            std::snprintf(buf, sizeof buf, "%.9g", v);
+            numbers::format(buf, sizeof buf, "%.9g", v);
             std::string s = buf;
             if (s.find_first_of(".e") == std::string::npos)
                 s += ".0";

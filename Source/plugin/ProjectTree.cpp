@@ -4,6 +4,8 @@
 #include "plugin/EditorPort.h"
 #include "plugin/FileReplace.h"
 
+#include "fminus/Numbers.h"
+
 #include "Product.h"
 
 #include <juce_core/juce_core.h>
@@ -42,7 +44,7 @@ namespace playground::projecttree
             if (!std::isfinite(v))
                 v = 0.0f;
             char buf[48];
-            std::snprintf(buf, sizeof buf, "%.9g", static_cast<double>(v));   // a float's every bit, read back
+            numbers::format(buf, sizeof buf, "%.9g", static_cast<double>(v));   // a float's every bit, read back
             return buf;
         }
 

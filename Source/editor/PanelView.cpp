@@ -62,7 +62,7 @@ namespace playground::sandbox
 
         int stepsOf(const Control& c)
         {
-            return c.type == ControlType::real ? 0 : std::max(1, static_cast<int>(std::lround(c.max - c.min)));
+            return c.type == ControlType::real ? 0 : std::max(1, valuesOf(c) - 1);
         }
     }
 
