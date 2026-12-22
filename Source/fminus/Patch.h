@@ -650,8 +650,10 @@ namespace playground
         // loop budget and the bounds record are a Program's, which a call from another thread would share with the
         // audio thread's (FMinus's docs/extending.md, recipe 36). `name` is a function ("softclip"), a method
         // ("Voice::level", on instance 0; "Shared::build", on the one Shared; "Svf::tick", on an Svf of its own, zeroed,
-        // its params at their defaults) or a method of a field the main module holds by value, by its path
-        // ("filter.tick", "osc[2].env.next"; "shared->table.read" through Shared). Each argument is checked against its
+        // its params at their defaults; refused when the module holds a pointer, which nothing has set there) or a
+        // method of a field the main module holds by value, by its path ("filter.tick", "osc[2].env.next";
+        // "shared->table.read" through Shared). The main module's end and Shared's are refused: the Patch calls each
+        // itself, once, and a second would free again what the first freed. Each argument is checked against its
         // parameter as declared (a float, a double, an int (whole), a bool, or for an int*, float* or double* an array;
         // a module's instance only as a method's own). FMinus checks no access through a pointer parameter, so an
         // array's buffer covers C's idiom (buffer, n): its elements, `extent` or the call's largest int argument,

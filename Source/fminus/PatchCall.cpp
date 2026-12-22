@@ -492,6 +492,22 @@ namespace playground
                     out.error = "no memory for an instance of " + module;
                     return out;
                 }
+                // Nothing allocated or pointed anything for an instance of its own: a method that goes through one of
+                // its pointers would read or write at null, which no check covers (Patch.h, "Bounds checks").
+                std::string pointer;
+                walk(p, *m, static_cast<const char*>(own->p), "", 0,
+                     [&](const fminus::Program::Module::Field& f, const fminus::Program::Module&, const std::string& path,
+                         const char*) {
+                         if (pointer.empty() && f.type.find('*') != std::string::npos)
+                             pointer = path + " (" + f.type + ")";
+                     });
+                if (!pointer.empty())
+                {
+                    out.error = "'" + name + "' would run on a zeroed " + module + " of its own, whose pointer " + pointer
+                              + " nothing has set: call it on a field the program holds, by its path (filter.tick), whose "
+                                "init has run";
+                    return out;
+                }
                 setDefaults(own->p, module, 0);
                 self = own->p;
                 out.where = CallOutcome::On::own;
@@ -531,6 +547,13 @@ namespace playground
         else if (self == nullptr)
         {
             out.error = "'" + c->name + "' is a method: it runs on an instance";
+            return out;
+        }
+        if (out.where != CallOutcome::On::field
+            && (callName == std::string(kModule) + "::end" || callName == std::string(kSharedModule) + "::end"))
+        {
+            // Called again when this Patch goes (endInstances), it would free what it freed here a second time.
+            out.error = "'" + c->name + "' is the plugin's to call, once, when the program goes: run_function never calls it";
             return out;
         }
 

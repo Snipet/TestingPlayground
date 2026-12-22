@@ -2212,8 +2212,10 @@ place (its `products/<key>.cmake`, and its names in the docs).
   compile (the main module's: init run at the host's rate, the dials set by name as they are, Shared's dial params and
   the circuits' set() too, as the Engine's first calls set them), on Shared's, on a field
   the main module holds by value, by its path (`filter.tick`, `osc[2].env.next`, `shared->x.f`), or on an instance of
-  its own (`Svf::tick`: zeroed, its params at their defaults). `on: playing` compiles the program that plays with its
-  pins (`CompileStatus::circuits`, of one status read: its `program`, and its `revision` read again after the files)
+  its own (`Svf::tick`: zeroed, its params at their defaults; refused when the module, or one it holds, has a pointer:
+  nothing has set it there, and no check covers one). The main module's `end` and Shared's are refused: the tool's Patch
+  calls each itself as it goes, and a second would free a block twice. `on: playing` compiles the program that plays with
+  its pins (`CompileStatus::circuits`, of one status read: its `program`, and its `revision` read again after the files)
   and, once `Patch::call` has checked the call and only when it runs on the state (its `onState`: a method of instance
   0, Shared, Host or a field of theirs; a function or an instance of its own asks nothing), asks the audio thread for a
   copy of its state (`ChatHost::chatSnapshot`, `Engine::askSnapshot`: one `Snapshot` at a time, into buffers the asker

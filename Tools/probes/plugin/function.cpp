@@ -18,7 +18,10 @@
 //            float), a name the program lacks, a method named as a function (its module named), the plugin's own
 //            playground_process, a path through a field that is no module, an index past an array of modules, a
 //            pointer to a module, args that are no list, on that is neither word, a length past what an array holds
-//            beside an array: nothing called; editor files that do not compile: their errors
+//            beside an array: nothing called; editor files that do not compile: their errors; the program's own end and
+//            Shared's (by either name), which free what init allocated and which the plugin calls as the program goes;
+//            a method of a module that holds a pointer, on an instance of its own, where nothing has allocated for it
+//            (by its field's path it runs)
 //   PLAYING  on: playing, a copy of the state that plays made by the audio thread at a block's end: the effect's sample
 //            count (or the held voice's, its note named) larger on a later call; a method that zeroes it run on a copy,
 //            and the state that plays counts on (never written); Shared reached through the copy's own Shared (its
@@ -164,6 +167,17 @@ namespace
                           "    void init(float r) { buffer = calloc(16, sizeof(float)); }\n"
                           "    void end() { free(buffer); }\n"
                           "    int seen() { return count; }\n");
+    }
+
+    // A module that allocates its line, held by the main module, and a block of Shared's: each end frees its own.
+    std::string lineProgram()
+    {
+        return "module Line\n{\n    float* buf;\n    int pos;\n    void allocate() { buf = calloc(64, sizeof(float)); }\n"
+               "    float tick(float x) { buf[pos] = x; return buf[pos]; }\n};\n\n"
+               "module Shared\n{\n    float* table;\n    void init(float r) { table = calloc(64, sizeof(float)); }\n"
+               "    void end() { free(table); }\n};\n\n"
+             + mainModule("    Shared* shared;\n    Line line;\n    int count;\n    void init(float r) { line.allocate(); }\n"
+                          "    void end() { free(line.buf); }\n");
     }
 
     // One of a few versions of a program, all laid out alike: only what version() returns differs.
@@ -388,6 +402,16 @@ PROBE(plugin, function)
         p.editorPort().setDraft(broken);
         t = call(object({ { "name", "twice" }, { "args", list({ 1 }) } }), &error);
         P.eq("refuse.not_compiled", error && has(t, "did not compile here") && has(t, "error") ? 1 : 0, 1);
+        // The ends, and a pointer nothing set.
+        p.editorPort().setDraft({ pg::singleFile(lineProgram()), 0 });
+        const std::string ends = "is the plugin's to call, once, when the program goes";
+        refused("refuse.end", object({ { "name", kMain + "::end" } }), "'" + kWord + "::end' " + ends);
+        refused("refuse.shared_end", object({ { "name", "Shared::end" } }), "'Shared::end' " + ends);
+        refused("refuse.shared_end_arrow", object({ { "name", "shared->end" } }), "'Shared::end' " + ends);
+        refused("refuse.pointer_own", object({ { "name", "Line::tick" }, { "args", list({ 0.5 }) } }),
+                "a zeroed Line of its own, whose pointer buf (float *) nothing has set: call it on a field the program holds");
+        t = call(object({ { "name", "line.tick" }, { "args", list({ 0.5 }) } }), &error);
+        P.eq("refuse.pointer_field_runs", !error && has(t, "Returned 0.5.") ? 1 : 0, 1);
         p.editorPort().setDraft(good);
     }
 
