@@ -46,7 +46,9 @@
 //   ERROR    a key the API refuses (401): the turn ends with the API's message, and the next message joins the
 //            unanswered one (the roles keep alternating)
 //   REFUSAL  stop_reason refusal: the turn ends with an error entry; the answer stays in the history as text alone
-//   FALLBACK a fallback block: a note; in the history the blocks before it keep only their text and it is dropped
+//   FALLBACK a fallback block: a note; in the history it stays where it appeared, and before it only the text and a web
+//            search with its result stay (no thinking, no call without its result); its beta goes with every request that
+//            carries it, a fast one's too, which asks for no fallbacks
 //   CONTEXT  the plugin's state names a file Claude has seen (as it wrote it) without its text; a file the user edited
 //            goes with its text; when nothing changed no state goes at all
 //   SEEN     the chat's Claude and Claude Desktop (MCP) keep their own records of the files they saw: a file Claude
@@ -272,8 +274,10 @@
 //            detach takes one back; the message's pictures go before its words as base64
 //            image blocks, the entry shows them and the box empties; a message sent while its pictures are still read
 //            shows at once and goes with them all once they are in (one that is no picture refused on the way), the box
-//            empty; a Stop while it waits sends nothing; a message of pictures alone goes; a message takes
-//            six; a new chat drops the attached; the session keeps each picture's thumbnail, which loads back
+//            empty; a Stop while it waits sends nothing; a message of pictures alone goes, and one whose only picture is
+//            refused does not, the next message then carrying the plugin's state; a message takes
+//            six; a new chat drops the attached; the session keeps each picture's thumbnail, which loads back (a sound's
+//            480 px too), and one whose header says more than 1024 px a side is not decoded
 //   WEB      web search: off at first, no web tools; on (with the key), the request has web_search and web_fetch
 //            (20260209, five uses each, a fetch's text capped, its citations on) and the history's thinking goes (the
 //            tools changed); a reply that searches and fetches: what Claude searched and read as rows, the answer with
@@ -281,7 +285,11 @@
 //            (the query, the encrypted results, the citations); a reply paused (pause_turn) goes back as it is, with
 //            no message after it, and the turn goes on; a 400 that names allowed_callers: the tools again, called
 //            directly; a 400 for an organisation without web search: the turn goes on without it, a note, the switch
-//            off
+//            off. A search left without its result (a pause that was stopped or that failed, a reply cut off in it, one
+//            beside a question or a tool the user stopped, one inside a code call that never ended) goes from the history
+//            once words follow it, whatever hangs on it with it; one with tool results alone after it stays, its result
+//            in the next reply, and a summary's state waits for that result; the container a reply names goes with the
+//            turn's later requests, not the next turn's
 //   LIBRARY  add_library_file: the library's file as a tab of the editor, its text in the result (and seen: the next
 //            state names it without its text), a what Claude did entry; a name the library has not is an error
 //            result naming its files; the same file again is there already, not added twice
@@ -321,7 +329,7 @@
 //   STOP     a stalled stream: stop() ends the turn at once; the history ends with Claude's text so far
 //   BUSY     a call of Claude Desktop's that takes the chat while send() joins the last turn (between its two looks):
 //            the message is not taken (send says so: the box keeps it; no entry, no request), the chat stays busy with
-//            the call, and idle after it
+//            the call, and idle after it; sent again, it carries the plugin's state, the text of a file never sent in it
 //   STATE    the conversation is in the session: a second processor loading the first's state has the same entries
 //            and the same history; a tool's row carries its outcome (a run that did not compile failed, a file named
 //            errors.fm written not), kept too
@@ -331,7 +339,7 @@
 //            note of the sign-in, a turn through it) loads as any other, and the next turn goes to api.anthropic.com
 //            with the key and no other credential (the models too), the history valid; the key removed, a message
 //            asks for the key (and for nothing else) and sends nothing
-//   MODELS   /v1/models gave no list (a Stop while it was asked, a 529, no connection): the turn goes with the
+//   MODELS   /v1/models gave no list (a Stop while it was asked, a 529, no connection, a 200 cut short): the turn goes with the
 //            built-in values and the next turn asks again; once listed, the model's own max_tokens, level and
 //            compaction go and it is not asked again; a turn of several requests asks once
 //   NEW      newChat forgets the conversation
@@ -622,6 +630,25 @@ namespace
         return true;
     }
 
+    // No server tool's call without its result (in its message or a later one) has anything but tool results after it:
+    // the API refuses the request.
+    bool serverCallsSettled(const juce::Array<juce::var>& messages)
+    {
+        std::vector<std::string> open;
+        for (const auto& m : messages)
+            for (const auto& b : arr(m.getProperty("content", {})))
+            {
+                const std::string type = str(b, "type");
+                if (type == "server_tool_use")
+                    open.push_back(str(b, "id"));
+                else if (type != "tool_result" && type.find("_tool_result") != std::string::npos)
+                    open.erase(std::remove(open.begin(), open.end(), str(b, "tool_use_id")), open.end());
+                else if (str(m, "role") == "user" && type != "tool_result" && !open.empty())
+                    return false;
+            }
+        return true;
+    }
+
     // Whether a message's content has a text block with `part` in it.
     bool says(const juce::var& message, const std::string& part)
     {
@@ -792,6 +819,24 @@ PROBE(plugin, chat)
         p.feed(broken.str(), [&](const std::string& e, const std::string& d) { bad.event(e, d); });
         P.eq("parse.invalid_listed", bad.invalidToolInputs().size() == 1 && bad.invalidToolInputs()[0].first == "toolu_x"
                                          && bad.invalidToolInputs()[0].second == "{\"a\": " ? 1 : 0, 1);
+        // What JUCE's parser would let pass: text after the object, an escape JSON lacks. JSON's own escapes, and \', pass.
+        const auto listed = [](const std::string& raw) {
+            claude::MessageBuilder m;
+            fake::Sse s;
+            s.start().toolUse("toolu_y", "edit_file", raw).end("tool_use");
+            claude::SseParser sp;
+            sp.feed(s.str(), [&](const std::string& e, const std::string& d) { m.event(e, d); });
+            return m.invalidToolInputs().size();
+        };
+        int refused = 0, taken = 0;
+        for (const char* raw : { "{\"find\": \"a\"} trailing", "{\"find\": \"a\"}{\"find\": \"b\"}", "{\"find\": \"a\\.b\"}", "{\"find\": \"\\u12\"}",
+                                 "[{\"find\": \"a\"}]", "{\"find\": \"a}" })
+            refused += listed(raw) == 1 ? 1 : 0;
+        for (const char* raw : { " {\"find\": \"a\\\\.b }\", \"edits\": [{\"x\": \"[\"}]}\n", "{\"t\": \"\\\"\\/\\b\\f\\n\\r\\t\\u00b5\"}", "{\"t\": \"it\\'s\"}",
+                                 "{}" })
+            taken += listed(raw) == 0 ? 1 : 0;
+        P.eq("parse.not_one_object_listed", refused, 6);
+        P.eq("parse.one_object_taken", taken, 4);
         // A compaction block, and a usage with its iterations.
         std::size_t summarised = 0;
         claude::MessageBuilder::Callbacks ccb;
@@ -1053,10 +1098,12 @@ PROBE(plugin, chat)
         agent.waitIdle();
         P.eq("fast.not_on_sonnet", !lastBody().hasProperty("speed") ? 1 : 0, 1);
 
-        // Claude Opus 4.8 takes fast mode in preview: its fast requests send fast mode's beta.
+        // Claude Opus 5 takes fast mode in preview: its fast requests send fast mode's beta. Claude Opus 4.8's ended on
+        // 2026-11-30: listed without it, no speed asked, and fast mode stays chosen for the models that take it.
         script->models = fake::modelsBody({ { "claude-opus-5-5", "Claude Opus 5.5", true, { "low", "medium", "high", "xhigh", "max" } },
                                             { "claude-sonnet-5-5", "Claude Sonnet 5.5", true, { "low", "medium", "high", "xhigh" } },
                                             { "claude-haiku-5-5", "Claude Haiku 5.5", true, { "low", "medium", "high" }, 64000, false },
+                                            { "claude-opus-5", "Claude Opus 5", true, { "low", "medium", "high", "xhigh", "max" } },
                                             { "claude-opus-4-8", "Claude Opus 4.8", true, { "low", "medium", "high", "xhigh", "max" } },
                                             { "claude-old-4", "Claude Old 4", false, {} } });
         agent.setTransport(std::make_unique<fake::Transport>(script));   // the models are asked for again
@@ -1064,8 +1111,21 @@ PROBE(plugin, chat)
         agent.send("list them");
         agent.waitIdle();
         agent.setModel("claude-opus-4-8");
-        script->add(fake::Response::ok(fake::Sse().start("claude-opus-4-8").text("Preview.").end("end_turn", 321, "fast")));
+        script->add(fake::Response::ok(fake::Sse().start("claude-opus-4-8").text("Standard.").end()));
         agent.send("on opus 4.8");
+        agent.waitIdle();
+        bool opus48 = false, opus48Fast = false;
+        for (const pg::ChatModel& m : agent.chatState().models)
+            if (m.id == "claude-opus-4-8")
+            {
+                opus48 = true;
+                opus48Fast = m.fast;
+            }
+        P.eq("fast.ended_on_opus_4_8", opus48 && !opus48Fast && !lastBody().hasProperty("speed") && !has(lastBeta(), "fast-mode")
+                                           && agent.chatState().fast ? 1 : 0, 1);
+        agent.setModel("claude-opus-5");
+        script->add(fake::Response::ok(fake::Sse().start("claude-opus-5").text("Preview.").end("end_turn", 321, "fast")));
+        agent.send("on opus 5");
         agent.waitIdle();
         P.eq("fast.preview_speed", str(lastBody(), "speed") == "fast" ? 1 : 0, 1);
         P.eq("fast.preview_beta", has(lastBeta(), "fast-mode-2026-02-01") && !has(lastBeta(), "server-side-fallback") ? 1 : 0, 1);
@@ -1076,6 +1136,8 @@ PROBE(plugin, chat)
                                             { "claude-haiku-5-5", "Claude Haiku 5.5", true, { "low", "medium", "high" }, 64000, false },
                                             { "claude-opus-4-8", "Claude Opus 4.8", true, { "low", "medium", "high", "xhigh", "max" } },
                                             { "claude-fable-5-2", "Claude Fable 5.2", true, { "low", "medium", "high", "xhigh", "max" } },
+                                            { "claude-opus-5-6", "Claude Opus 5.6", true, { "low", "medium", "high", "xhigh", "max" } },
+                                            { "claude-sonnet-5-6", "Claude Sonnet 5.6", true, { "low", "medium", "high", "xhigh", "max" } },
                                             { "claude-old-4", "Claude Old 4", false, {} } });
         agent.setModel("claude-opus-5-5");
         agent.setTransport(std::make_unique<fake::Transport>(script));
@@ -1092,6 +1154,19 @@ PROBE(plugin, chat)
         agent.waitIdle();
         P.eq("fast.fable_no_beta", str(lastBody(), "speed") == "fast" && !has(lastBeta(), "fast-mode-2026-02-01")
                                        && !lastBody().hasProperty("fallbacks") ? 1 : 0, 1);
+        // The 5.6 models: no fast mode, and "fallbacks" as on 5.5.
+        int with = 0;
+        for (const char* id : { "claude-opus-5-6", "claude-sonnet-5-6" })
+        {
+            agent.setModel(id);
+            script->add(fake::Response::ok(fake::Sse().start(id).text("Standard.").end()));
+            agent.send("on 5.6");
+            agent.waitIdle();
+            with += str(lastBody(), "model") == id && !lastBody().hasProperty("speed") && str(lastBody(), "fallbacks") == "default"
+                            && has(lastBeta(), "server-side-fallback-2026-07-01") ? 1 : 0;
+        }
+        P.eq("fast.fallbacks_on_5_6", with, 2);
+        agent.setModel("claude-fable-5-2");
         agent.setFast(false);
         script->add(fake::Response::ok(fake::Sse().start("claude-fable-5-2").text("Standard.").end()));
         agent.send("on fable, standard");
@@ -1178,6 +1253,19 @@ PROBE(plugin, chat)
             wrote = wrote || f.name == "x.fm";
         P.eq("invalid.ran_nothing", wrote ? 1 : 0, 0);
         P.eq("invalid.turn_went_on", lastText(agent.chatState(), pg::ChatEntry::Kind::assistant) == "Sorry, again." ? 1 : 0, 1);
+        // An input whose text is not one JSON object, though a lenient parser reads one from it: nothing runs.
+        script->add(fake::Response::ok(fake::Sse().start()
+                                           .toolUse("toolu_9a", "write_file", "{\"name\": \"x.fm\", \"content\": \"// x\\n\"} and more")
+                                           .toolUse("toolu_9b", "write_file", "{\"name\": \"x.fm\", \"content\": \"// a\\.b\\n\"}").end("tool_use")));
+        script->add(fake::Response::ok(fake::Sse().start().text("Once more, then.").end()));
+        agent.send("write x.fm again");
+        agent.waitIdle();
+        const juce::Array<juce::var> lm = messagesOf(script->body(script->postCount() - 1));
+        int invalid = 0;
+        for (const auto& b : arr(lm.isEmpty() ? juce::var() : lm[lm.size() - 1].getProperty("content", {})))
+            invalid += static_cast<bool>(b.getProperty("is_error", false)) && has(str(b, "content"), "INVALID_JSON") ? 1 : 0;
+        const pg::Draft after = processor.editorPort().draft();
+        P.eq("invalid.lenient_refused", invalid == 2 && pg::findFile(after.files, "x.fm") == nullptr ? 1 : 0, 1);
     }
 
     // ---- THROWN: an exception inside the plugin (fminus/Failure.h's seam) ---------------------------------------------
@@ -1371,8 +1459,40 @@ PROBE(plugin, chat)
         const juce::Array<juce::var> m = messagesOf(script->body(script->postCount() - 1));
         const juce::Array<juce::var> c = arr(m.size() >= 2 ? m[m.size() - 2].getProperty("content", {}) : juce::var());
         P.eq("fallback.history",
-             c.size() == 3 && str(c[0], "text") == "Part one. " && str(c[1], "type") == "thinking"
-                     && str(c[1], "signature") == "sig-g" && str(c[2], "text") == "Part two." ? 1 : 0, 1);
+             c.size() == 4 && str(c[0], "text") == "Part one. " && str(c[1], "type") == "fallback"
+                     && str(c[1].getProperty("to", {}), "model") == "claude-sonnet-5-5" && str(c[2], "type") == "thinking"
+                     && str(c[2], "signature") == "sig-g" && str(c[3], "text") == "Part two." ? 1 : 0, 1);
+        // Before the block a search with its result stays; one without, a tool call and the thinking go.
+        const juce::var found = input({ { "type", "web_search_tool_result" }, { "tool_use_id", "srvtoolu_f1" },
+                                        { "content", juce::Array<juce::var>() } });
+        script->add(fake::Response::ok(fake::Sse()
+                                           .start()
+                                           .thinking("t", "sig-h")
+                                           .serverTool("srvtoolu_f1", "web_search", input({ { "query", "gain" } }))
+                                           .whole(found)
+                                           .tool("toolu_f", "get_status", input({}))
+                                           .serverTool("srvtoolu_f2", "web_search", input({ { "query", "more" } }))
+                                           .fallback("claude-opus-5-5", "claude-sonnet-5-5")
+                                           .text("Carried on.")
+                                           .end()));
+        agent.send("another long one");
+        agent.waitIdle();
+        // On a fast request, which asks for no fallbacks, the block's beta still goes.
+        agent.setFast(true);
+        script->add(fake::Response::ok(fake::Sse().start().text("OK.").end("end_turn", 321, "fast")));
+        agent.send("go on, fast");
+        agent.waitIdle();
+        agent.setFast(false);
+        const juce::var fastBody = claude::parseJson(script->body(script->postCount() - 1));
+        const juce::Array<juce::var> fm = arr(fastBody.getProperty("messages", {}));
+        std::string types;
+        for (const auto& b : arr(fm.size() >= 2 ? fm[fm.size() - 2].getProperty("content", {}) : juce::var()))
+            types += str(b, "type") + " ";
+        std::printf("a fallback after searches: %s\n", types.c_str());
+        P.eq("fallback.pairs_kept", types == "server_tool_use web_search_tool_result fallback text " && !has(claude::toJson(fastBody), "srvtoolu_f2") ? 1 : 0, 1);
+        P.eq("fallback.beta_with_block", str(fastBody, "speed") == "fast" && !fastBody.hasProperty("fallbacks")
+                                             && has(script->header(static_cast<int>(script->headers.size()) - 1, "anthropic-beta"),
+                                                    "server-side-fallback-2026-07-01") ? 1 : 0, 1);
     }
 
     // ---- CONTEXT -------------------------------------------------------------------------------------------------------
@@ -2431,6 +2551,47 @@ PROBE(plugin, chat)
                                                           "alone, after the first 50:\nmany.fm: 45 lines, version ")
                                          && has(acrossOn, "; lines 39, 40, 41, 42, 43, 44, 45:\n39\tint k39 = 39;\n") && !has(acrossOn, "notes.fm:")
                                          && endsWith(acrossOn, "\n45\tint k45 = 45;\n") ? 1 : 0, 1);
+            // Long lines: a line found that its own context crowds out, or whose lines after it do, is passed or shown by
+            // what the last line says to call next, in one file and across the files: never the same call again.
+            std::string crowded, spread;
+            for (int i = 1; i <= 10; ++i)
+                crowded += "// " + std::string(697, 'a') + "\n";
+            crowded += "// needle " + std::string(5990, 'b') + "\n// end\n";
+            for (int i = 1; i <= 80; ++i)
+                spread += (i == 21 || i == 61 ? "// needle " : "// thread ") + std::string(590, 'c') + "\n";
+            const auto callsUntil = [&](const char* name, const char* line) {
+                int skip = 0, context = 10;
+                for (int calls = 1; calls <= 6; ++calls)
+                {
+                    juce::var in = input({ { "find", "needle" }, { "context", context }, { "skip", skip } });
+                    if (name != nullptr)
+                        in.getDynamicObject()->setProperty("name", name);
+                    const std::string t = toolText(call("read_file", in));
+                    if (has(t, line))
+                        return calls;
+                    const std::size_t at = t.rfind("(cut here"), s = t.find("skip=", at == std::string::npos ? t.size() : at);
+                    if (s == std::string::npos)
+                        return 0;
+                    skip = std::atoi(t.c_str() + s + 5);
+                    if (const std::size_t c = t.find("context=", s); c != std::string::npos)
+                        context = std::atoi(t.c_str() + c + 8);
+                }
+                return 0;
+            };
+            int crowdedCalls[2], spreadCalls[2];
+            for (const bool named : { true, false })
+            {
+                md.files.back() = { "wide.fm", crowded };
+                processor.editorPort().setDraft(md);
+                crowdedCalls[named ? 0 : 1] = callsUntil(named ? "wide.fm" : nullptr, "\n11\t// needle b");
+                md.files.back() = { "wide.fm", spread };
+                processor.editorPort().setDraft(md);
+                spreadCalls[named ? 0 : 1] = callsUntil(named ? "wide.fm" : nullptr, "\n61\t// needle c");
+            }
+            std::printf("a line crowded out shows after %d and %d calls, the second of two far apart after %d and %d\n", crowdedCalls[0],
+                        crowdedCalls[1], spreadCalls[0], spreadCalls[1]);
+            P.eq("grep.crowded_out_shows", crowdedCalls[0] > 1 && crowdedCalls[1] > 1 ? 1 : 0, 1);
+            P.eq("grep.crowded_after_goes_on", spreadCalls[0] > 1 && spreadCalls[1] > 1 ? 1 : 0, 1);
             processor.editorPort().setDraft(fd);
             for (int k = 0; k < 40 && panel.editor().text() != fileText("notes.fm"); ++k)
                 host.tick(1);
@@ -2537,6 +2698,27 @@ PROBE(plugin, chat)
         // A good list: every edit, in one write the user undoes in one step.
         juce::Array<juce::var> good;
         good.add(bad[0]);
+        // An error's lines are cut where a character starts: old_text's with an emoji across the cut, a diff's too. What
+        // follows the cut is whole.
+        {
+            const std::string emoji = "\xf0\x9f\x8e\x9b";
+            const auto padded = [&](std::size_t bytes) { return "float v4(float x) { // " + std::string(bytes - 23, 'e') + emoji + " knob, and more after it"; };
+            pg::Draft ld = processor.editorPort().draft();
+            ld.files.push_back({ "wide.fm", "float v4(float x) { // " + std::string(93, 'e') + "? knob, and more after it\n" });
+            processor.editorPort().setDraft(ld);
+            const pg::ChatAgent::McpResult cut = call("edit_file", input({ { "name", "wide.fm" }, { "new_text", "x" },
+                                                                          { "old_text", juce::String::fromUTF8((padded(116) + "\n").c_str()) } }));
+            const std::string text = toolText(cut);
+            std::printf("edit_file, a long line that misses, an emoji at the cut:\n%s\n", text.c_str());
+            P.eq("files.miss_cut_whole", cut.isError && has(text, "where old_text has `float v4(float x) { // " + std::string(93, 'e') + "...`")
+                                             && has(text, "(`?` against `" + emoji + "`)") && has(text, "Nothing was changed.") ? 1 : 0, 1);
+            const std::string diff = "--- a/notes.fm\n+++ b/notes.fm\n@@ -1 +1 @@\n-x\n" + padded(59) + "\n+y\n";
+            const std::string quotedText = toolText(call("edit_file", input({ { "files", juce::String::fromUTF8(diff.c_str()) } })));
+            P.eq("files.diff_quote_cut_whole", has(quotedText, std::string(36, 'e') + "...` is not a context, - or + line") && !has(quotedText, "\xf0")
+                                                   && has(quotedText, "Nothing was changed.") ? 1 : 0, 1);
+            ld.files.pop_back();
+            processor.editorPort().setDraft(ld);
+        }
         good.add(bad[2]);
         std::string want = notes;
         want.replace(want.find(lineOf(2)), lineOf(2).size(), "float v2(float x) { return -x; }");
@@ -2831,6 +3013,23 @@ PROBE(plugin, chat)
             // Hunks of new lines alone (diff -U0's): at the start, and after a last line with no line end.
             const pg::ChatAgent::McpResult added = edit(input({ { "files", "--- twice.fm\n+++ twice.fm\n@@ -0,0 +1 @@\n+// top\n@@ -6,0 +8 @@\n+z = 3;\n" } }));
             P.eq("multi.diff_inserts", !added.isError && fileText("twice.fm") == "// top\n// twice\nx = 1;\ny = 2;\n\nx = 1;\ny = 2;\nz = 3;\n" ? 1 : 0, 1);
+            // New lines whose only context is a blank line after them (its space lost): before that line, as with the space;
+            // with no context (-U0), a blank line after the hunk leaves them after the header's line.
+            const auto patchedText = [&](const char* before, const std::string& hunk) {
+                write("blank.fm", before);
+                const pg::ChatAgent::McpResult r = edit(input({ { "files", juce::String("--- a/blank.fm\n+++ b/blank.fm\n" + hunk) } }));
+                return r.isError ? "refused: " + toolText(r) : fileText("blank.fm");
+            };
+            P.eq("multi.diff_blank_context_after", patchedText("a\n\nb\n", "@@ -2 +2,2 @@\n+X\n\n") == "a\nX\n\nb\n"
+                                                       && patchedText("a\n\nb\n", "@@ -2 +2,2 @@\n+X\n \n") == "a\nX\n\nb\n"
+                                                       && patchedText("\n", "@@ -1 +1,2 @@\n+// d\n\n") == "// d\n\n" ? 1 : 0, 1);
+            P.eq("multi.diff_no_context_blank_after", patchedText("a\n\nb\n", "@@ -1,0 +2 @@\n+X\n\n") == "a\nX\n\nb\n" ? 1 : 0, 1);
+            // A new side with no line end: the occurrence that ends the file, whatever line its header says; where no
+            // occurrence does (a line added below since), or for lines put in before others, the line end stays.
+            const std::string noEnd = "\\ No newline at end of file\n";
+            P.eq("multi.diff_new_end_at_the_end", patchedText("a\n}\nb\nc\n}\n", "@@ -2 +2 @@\n-}\n+}\n" + noEnd) == "a\n}\nb\nc\n}" ? 1 : 0, 1);
+            P.eq("multi.diff_new_end_never_joins", patchedText("a\n}\nb\n", "@@ -2 +2 @@\n-}\n+};\n" + noEnd) == "a\n};\nb\n"
+                                                       && patchedText("a\nb\nc\n", "@@ -2,0 +3 @@\n+last\n" + noEnd) == "a\nb\nlast\nc\n" ? 1 : 0, 1);
             // A hunk whose old lines occur three times, each with lines after it: the occurrence nearest its @@ line, the
             // second, alone changes. In another file a first hunk adds 8 lines, so the next hunk's @@ line (the old file's
             // numbering) finds the second of two occurrences only as the hunk before it moved it.
@@ -3659,6 +3858,25 @@ PROBE(plugin, chat)
             ss->add(fake::Response::ok(fake::Sse().start().text("Done.").end()));
             const int b4 = turn("thanks", 1);
             P.eq("checks.cleared_no_nudge", ss->postCount() - b4, 1);
+
+            // Cleared while they are measured: no card, nothing for Claude, and the turn is not sent on.
+            const auto cardsShown = [&] {
+                const std::vector<pg::ChatEntry> es = sa.chatState().entries;
+                return std::count_if(es.begin(), es.end(), [](const pg::ChatEntry& e) { return e.kind == pg::ChatEntry::Kind::checks; });
+            };
+            const auto cardsBefore = cardsShown();
+            sa.setChecksHookForTests([&] { sa.clearChecks(); });
+            ss->add(fake::Response::ok(fake::Sse().start().tool("toolu_c9", "set_checks", input({ { "checks", impossible } })).end("tool_use")));
+            ss->add(fake::Response::ok(fake::Sse().start().text("Done.").end()));
+            const int b5 = turn("louder again", 2);
+            P.eq("checks.cleared_while_measured", ss->postCount() - b5 == 2 && !sa.chatState().checks && cardsShown() == cardsBefore
+                                                      && has(resultText(b5 + 1), "Set 1 check") && !has(resultText(b5 + 1), "Checks: ") ? 1 : 0, 1);
+            // A new chat while a call of Claude Desktop's measures them: the new chat gets no card of them.
+            sa.setChecksHookForTests([&] { std::thread([&] { sa.newChat(); }).join(); });
+            sa.mcpCall("set_checks", input({ { "checks", impossible } }));
+            sa.setChecksHookForTests(nullptr);
+            sa.waitIdle();
+            P.eq("checks.new_chat_no_card", cardsShown() == 0 && !sa.chatState().checks ? 1 : 0, 1);
         }
 
         // ---- CHECKS' DIALS: a failing check names the dials it took; dials_from ---------------------------------------------
@@ -5528,6 +5746,32 @@ PROBE(plugin, chat)
             }
             P.eq("pictures.alone", script->postCount() == alone + 1 && image && !emptyText ? 1 : 0, 1);
         }
+        // Alone and refused as it is read: nothing goes, and the next message carries the state that one would have.
+        {
+            agent.newChat();
+            std::atomic<bool> hold{ true };
+            agent.setPictureReadHookForTests([&] {
+                while (hold.load())
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            });
+            agent.attach({ broken.getFullPathName().toStdString() });
+            const int refusedAt = script->postCount();
+            agent.send("");
+            hold = false;
+            agent.waitIdle();
+            agent.setPictureReadHookForTests(nullptr);
+            const bool none = script->postCount() == refusedAt;
+            script->add(fake::Response::ok(fake::Sse().start().text("Hello.").end()));
+            agent.send("hello");
+            agent.waitIdle();
+            const juce::Array<juce::var> m = messagesOf(script->body(refusedAt));
+            P.eq("pictures.refused_alone_keeps_state", none && m.size() == 1 && says(m[0], "<plugin_state>") && says(m[0], "<file name=\"program.fm\">") ? 1 : 0, 1);
+            agent.attach({ png, jpeg });
+            agent.waitIdle();
+            script->add(fake::Response::ok(fake::Sse().start().text("These.").end()));
+            agent.send("these");
+            agent.waitIdle();
+        }
         // Six a message.
         agent.attach({ png, png, png, png, png, png, png });
         agent.waitIdle();
@@ -5550,6 +5794,29 @@ PROBE(plugin, chat)
                           && (p->name == "knob.png" || p->name == "panel.jpg");
             P.eq("pictures.session_thumbs", thumbs ? 1 : 0, 1);
             P.eq("pictures.session_unsent_dropped", st.attached.empty() ? 1 : 0, 1);
+            // A thumbnail's header is read before it is decoded: one of 12,000 x 12,000 (no decode, no pixels, its bytes
+            // not kept) beside a sound's of 480 x 343.
+            const auto thumb = [](const juce::Image& img) {
+                juce::MemoryOutputStream out;
+                juce::PNGImageFormat().writeImageToStream(img, out);
+                return std::string(static_cast<const char*>(out.getData()), out.getDataSize());
+            };
+            std::string big = thumb(juce::Image(juce::Image::RGB, 4, 4, true));
+            big[18] = big[22] = 0x2e;                          // the IHDR's width and height: 0x00002ee0
+            big[19] = big[23] = static_cast<char>(0xe0);
+            const std::string sound = thumb(juce::Image(juce::Image::RGB, 480, 343, true));
+            juce::Array<juce::var> pictures;
+            for (const std::string& bytes : { big, sound })
+                pictures.add(input({ { "n", "a.png" }, { "w", 1120 }, { "h", 800 }, { "m", "image/png" },
+                                     { "d", juce::Base64::toBase64(bytes.data(), bytes.size()) } }));
+            const juce::var entry = input({ { "k", "tool" }, { "t", "looked" }, { "p", pictures } });
+            const std::size_t decodes = pg::chatimages::decodes();
+            other.chatAgent().loadState(claude::toJson(input({ { "version", 1 }, { "messages", juce::Array<juce::var>() },
+                                                               { "entries", juce::Array<juce::var>{ entry } } })));
+            const pg::ChatState loaded = other.chatAgent().chatState();
+            const std::vector<pg::ChatPicturePtr> ps = loaded.entries.empty() ? std::vector<pg::ChatPicturePtr>{} : loaded.entries[0].pictures;
+            P.eq("pictures.thumb_header_first", ps.size() == 2 && ps[0]->thumb.empty() && ps[0]->thumbData.empty() && ps[1]->thumbWidth == 480
+                                                    && ps[1]->thumb.size() == 480u * 343u * 4u && pg::chatimages::decodes() - decodes == 1 ? 1 : 0, 1);
         }
         agent.newChat();
         P.eq("pictures.new_chat_drops", agent.chatState().attached.empty() ? 1 : 0, 1);
@@ -5661,6 +5928,131 @@ PROBE(plugin, chat)
             P.eq("web.pause_goes_on", script->postCount() == at + 2 && !m.isEmpty() && str(m[m.size() - 1], "role") == "assistant"
                                           && has(claude::toJson(m[m.size() - 1]), "srvtoolu_w3") ? 1 : 0, 1);
             P.eq("web.pause_answer", lastText(agent.chatState(), pg::ChatEntry::Kind::assistant) == "Done searching." ? 1 : 0, 1);
+        }
+        // A search left without its result: gone from the request once words follow it (the w3 above, whose reply never
+        // came, too), and the history valid; `follow` sends the next message and gives its request's messages.
+        const auto follow = [&](const std::string& words) {
+            script->add(fake::Response::ok(fake::Sse().start().text("Then.").end()));
+            const int p = script->postCount();
+            agent.send(words);
+            agent.waitIdle();
+            return messagesOf(script->body(p));
+        };
+        const auto gone = [&](const juce::Array<juce::var>& m, const char* id) {
+            return serverCallsSettled(m) && filled(m) && !has(claude::toJson(m), id);
+        };
+        const auto looking = [](const char* id) { return fake::Sse().start().text("Let me look.").serverTool(id, "web_search", input({ { "query", "OTA" } })); };
+        P.eq("web.pause_unanswered_goes", gone(follow("and now"), "srvtoolu_w3") ? 1 : 0, 1);
+        {
+            // A pause, stopped while it went on.
+            script->add(fake::Response::ok(looking("srvtoolu_x1").end("pause_turn")));
+            fake::Response stall = fake::Response::ok(fake::Sse().start());
+            stall.stall = true;
+            script->add(stall);
+            agent.send("look it up");
+            const auto t0 = std::chrono::steady_clock::now();
+            while (script->streaming.load() == 0 && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(10))
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            agent.stop();
+            agent.waitIdle();
+            const juce::Array<juce::var> m = follow("go on");
+            P.eq("web.stopped_pause", gone(m, "srvtoolu_x1") && has(claude::toJson(m), "Let me look.") ? 1 : 0, 1);
+        }
+        {
+            // A pause whose continuation failed for good.
+            script->add(fake::Response::ok(looking("srvtoolu_x2").end("pause_turn")));
+            script->add(fake::Response::failure(400, "invalid_request_error", "Something is wrong"));
+            agent.send("look again");
+            agent.waitIdle();
+            P.eq("web.failed_pause", gone(follow("go on"), "srvtoolu_x2") ? 1 : 0, 1);
+        }
+        {
+            // Cut off inside the search: the plugin's line goes on in the same turn.
+            script->add(fake::Response::ok(looking("srvtoolu_x3").end("max_tokens")));
+            script->add(fake::Response::ok(fake::Sse().start().text("Going on.").end()));
+            const int p = script->postCount();
+            agent.send("a long look");
+            agent.waitIdle();
+            P.eq("web.cut_off_in_search", script->postCount() == p + 2 && gone(messagesOf(script->body(p + 1)), "srvtoolu_x3") ? 1 : 0, 1);
+        }
+        {
+            // Beside a question, answered in the user's own words.
+            const juce::var options = juce::Array<juce::var>{ input({ { "label", "Mono" } }), input({ { "label", "Poly" } }) };
+            const juce::var ask = input({ { "questions", juce::Array<juce::var>{ input({ { "question", "Mono or poly?" }, { "options", options } }) } } });
+            script->add(fake::Response::ok(looking("srvtoolu_x4").tool("toolu_x4", "ask_user", ask).end("tool_use")));
+            agent.send("a bass?");
+            agent.waitIdle();
+            const juce::Array<juce::var> m = follow("either");
+            const juce::Array<juce::var> last = arr(m.isEmpty() ? juce::var() : m[m.size() - 1].getProperty("content", {}));
+            P.eq("web.beside_a_question", gone(m, "srvtoolu_x4") && !last.isEmpty() && str(last[0], "tool_use_id") == "toolu_x4"
+                                              && says(m[m.size() - 1], "either") ? 1 : 0, 1);
+        }
+        {
+            // Beside a tool that ran as the user pressed Stop.
+            agent.mcpCall("write_file", input({ { "name", "web.fm" }, { "content", "// web\n" } }));
+            agent.setFileWriteHookForTests([&](int) { agent.stop(); });
+            script->add(fake::Response::ok(looking("srvtoolu_x5")
+                                               .tool("toolu_x5", "edit_file", input({ { "name", "web.fm" }, { "old_text", "// web" }, { "new_text", "// net" } }))
+                                               .end("tool_use")));
+            agent.send("edit it");
+            agent.waitIdle();
+            agent.setFileWriteHookForTests(nullptr);
+            P.eq("web.beside_a_stopped_tool", gone(follow("go on"), "srvtoolu_x5") ? 1 : 0, 1);
+            agent.mcpCall("delete_file", input({ { "name", "web.fm" } }));
+        }
+        {
+            // Inside a code call that never ended (dynamic filtering): the search it made, answered, goes with it.
+            const juce::var caller = input({ { "type", "code_execution_20260120" }, { "tool_id", "srvtoolu_x6" } });
+            script->add(fake::Response::ok(fake::Sse()
+                                               .start()
+                                               .serverTool("srvtoolu_x6", "code_execution", input({ { "code", "search()" } }))
+                                               .whole(input({ { "type", "server_tool_use" }, { "id", "srvtoolu_x7" }, { "name", "web_search" },
+                                                              { "input", input({ { "query", "OTA" } }) }, { "caller", caller } }))
+                                               .whole(input({ { "type", "web_search_tool_result" }, { "tool_use_id", "srvtoolu_x7" },
+                                                              { "content", juce::Array<juce::var>() }, { "caller", caller } }))
+                                               .end("pause_turn")));
+            script->add(fake::Response::failure(400, "invalid_request_error", "Something is wrong"));
+            agent.send("filter it");
+            agent.waitIdle();
+            const juce::Array<juce::var> m = follow("go on");
+            P.eq("web.inside_a_code_call", gone(m, "srvtoolu_x6") && !has(claude::toJson(m), "srvtoolu_x7") ? 1 : 0, 1);
+        }
+        {
+            // Beside a tool whose result alone follows: kept, for the API to run, and kept with its result from the next
+            // reply when words come. The summary that came with it asks for the state: it waits for that reply.
+            const auto resultOf = [](const char* id) {
+                return input({ { "type", "web_search_tool_result" }, { "tool_use_id", id }, { "content", juce::Array<juce::var>() } });
+            };
+            script->add(fake::Response::ok(fake::Sse().start().compaction("The OTA was discussed.")
+                                               .serverTool("srvtoolu_x8", "web_search", input({ { "query", "OTA" } }))
+                                               .tool("toolu_x8", "get_status", input({}))
+                                               .endCompacted(160000, 2500, 3000, 120, "tool_use")));
+            script->add(fake::Response::ok(fake::Sse().start().whole(resultOf("srvtoolu_x8")).tool("toolu_x9", "get_status", input({})).end("tool_use")));
+            script->add(fake::Response::ok(fake::Sse().start().text("Both read.").end()));
+            const int p = script->postCount();
+            agent.send("status and data sheet");
+            agent.waitIdle();
+            const juce::Array<juce::var> waits = messagesOf(script->body(p + 1)), after = messagesOf(script->body(p + 2));
+            const juce::Array<juce::var> alone = arr(waits.isEmpty() ? juce::var() : waits[waits.size() - 1].getProperty("content", {}));
+            P.eq("web.beside_results_alone_kept", script->postCount() == p + 3 && has(claude::toJson(waits), "srvtoolu_x8") && serverCallsSettled(waits)
+                                                      && alone.size() == 1 && str(alone[0], "type") == "tool_result" ? 1 : 0, 1);
+            P.eq("web.state_after_the_result", !after.isEmpty() && says(after[after.size() - 1], "<plugin_state>") && serverCallsSettled(after) ? 1 : 0, 1);
+            const juce::Array<juce::var> m = follow("thanks");
+            P.eq("web.late_result_kept", serverCallsSettled(m) && has(claude::toJson(m), "\"id\":\"srvtoolu_x8\"")
+                                             && has(claude::toJson(m), "\"tool_use_id\":\"srvtoolu_x8\"") ? 1 : 0, 1);
+        }
+        {
+            // The container the reply's code ran in goes with the turn's later requests, and not with the next turn's.
+            script->add(fake::Response::ok(looking("srvtoolu_y1").container("container_1").end("pause_turn")));
+            script->add(fake::Response::ok(fake::Sse().start().tool("toolu_y1", "get_status", input({})).end("tool_use")));
+            script->add(fake::Response::ok(fake::Sse().start().text("Found.").end()));
+            const int p = script->postCount();
+            agent.send("dig deeper");
+            agent.waitIdle();
+            (void)follow("enough");
+            const auto containerOf = [&](int post) { return str(claude::parseJson(script->body(post)), "container"); };
+            P.eq("web.container", script->postCount() == p + 4 && containerOf(p).empty() && containerOf(p + 1) == "container_1"
+                                      && containerOf(p + 2) == "container_1" && containerOf(p + 3).empty() ? 1 : 0, 1);
         }
         // A model that cannot filter: the tools again, called directly.
         script->add(fake::Response::failure(400, "invalid_request_error",
@@ -6082,6 +6474,19 @@ PROBE(plugin, chat)
         P.eq("pause.answered", lastText(agent.chatState(), pg::ChatEntry::Kind::assistant) == "Here is the bigger knob." ? 1 : 0, 1);
         P.eq("pause.note", has(lastText(agent.chatState(), pg::ChatEntry::Kind::note), "summarized") ? 1 : 0, 1);
 
+        // With a planner: its plan, which joined the message the summary took, goes again with it.
+        agent.setPlanner("claude-fable-5-2");
+        script->add(fake::Response::ok(fake::Sse().start("claude-fable-5-2").text("1. A bigger dial.").end()));
+        script->add(fake::Response::ok(fake::Sse().start().compaction("The knobs grew.").endPaused(600000, 2500)));
+        script->add(fake::Response::ok(fake::Sse().start().text("Built as planned.").end()));
+        before = script->postCount();
+        agent.send("bigger still");
+        agent.waitIdle();
+        agent.setPlanner("");
+        const juce::Array<juce::var> planned = messagesOf(script->body(before + 2));
+        P.eq("pause.own_plan", script->postCount() - before == 3 && planned.size() == 2 && says(planned[1], "bigger still")
+                                   && says(planned[1], "<plan from=\"Claude Fable 5.2\">\n1. A bigger dial.\n</plan>") ? 1 : 0, 1);
+
         // Kept and opened again: the history starts at the block, and the next request is valid, the files once.
         agent.loadState(agent.saveState());
         script->add(fake::Response::ok(fake::Sse().start().text("Next.").end()));
@@ -6379,6 +6784,9 @@ PROBE(plugin, chat)
         const std::string kept = agent.saveState();
         const std::string print = str(claude::parseJson(kept), "prompt");
         P.eq("prompt.saved", print.size() == 16 ? 1 : 0, 1);
+        // The factory projects come from the website once asked for (the binary holds none).
+        P.eq("prompt.factory_from_the_website", has(pg::ChatAgent::systemPrompt(), "come from the website once the user asks for them")
+                                                    && !has(pg::ChatAgent::systemPrompt(), "come with the plugin") ? 1 : 0, 1);
         juce::Array<juce::var> question, reply, thought, again, messages;
         question.add(input({ { "type", "text" }, { "text", "a pad" } }));
         reply.add(input({ { "type", "thinking" }, { "thinking", "Slow saws" }, { "signature", "sig-old" } }));
@@ -6441,7 +6849,8 @@ PROBE(plugin, chat)
 
     // ---- BUSY: a call of Claude Desktop's that takes the chat while send() joins the last turn ----------------------
     {
-        P.eq("busy.file", agent.mcpCall("write_file", input({ { "name", "busy.fm" }, { "content", "// busy\n" } })).isError ? 1 : 0, 0);
+        P.eq("busy.file", agent.mcpCall("write_file", input({ { "name", "busy.fm" }, { "content", "// busy\n" } })).isError
+                                  || agent.mcpCall("write_file", input({ { "name", "unsent.fm" }, { "content", "// never sent to the chat\n" } })).isError ? 1 : 0, 0);
         std::atomic<bool> release{ false }, inCall{ false };
         std::thread call;
         agent.setFileWriteHookForTests([&](int) {
@@ -6472,7 +6881,14 @@ PROBE(plugin, chat)
         agent.setFileWriteHookForTests(nullptr);
         agent.waitIdle();
         P.eq("busy.idle_after", !agent.chatState().busy && script->postCount() == posts ? 1 : 0, 1);
+        // Sent again: the state made for the message that was refused never went, so a file Claude has not seen goes whole.
+        script->add(fake::Response::ok(fake::Sse().start().text("There.").end()));
+        agent.send("while Claude Desktop works");
+        agent.waitIdle();
+        const juce::Array<juce::var> again = messagesOf(script->body(posts));
+        P.eq("busy.sent_again_with_state", !again.isEmpty() && says(again[again.size() - 1], "<file name=\"unsent.fm\">\n// never sent to the chat\n") ? 1 : 0, 1);
         agent.mcpCall("delete_file", input({ { "name", "busy.fm" } }));
+        agent.mcpCall("delete_file", input({ { "name", "unsent.fm" } }));
     }
 
     // ---- STATE ---------------------------------------------------------------------------------------------------------
@@ -6662,6 +7078,14 @@ PROBE(plugin, chat)
         s2->add(fake::Response::ok(fake::Sse().start().tool("toolu_m", "get_status", input({})).end("tool_use")));
         turnOf("six");
         P.eq("models.once_a_turn", s2->count(gets) == 5 && s2->postCount() == 6 ? 1 : 0, 1);
+        // A 200 whose body was cut short: no list, asked for again at the next turn.
+        const std::string whole = s2->models;
+        s2->modelsStatus = 200;
+        s2->models = whole.substr(0, whole.size() / 2);
+        turnOf("seven");
+        s2->models = whole;
+        turnOf("eight");
+        P.eq("models.cut_short_asked_again", s2->count(gets) == 7 && ownValues(lastBody()) ? 1 : 0, 1);
         pg::chatstore::saveChoice(chosen);
     }
 

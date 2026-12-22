@@ -1421,13 +1421,16 @@ place (its `products/<key>.cmake`, and its names in the docs).
 - **The API** (Anthropic's). Requests follow the Claude API reference (the `claude-api` skill): the `anthropic-version` header
   (`claude::kApiVersion`), adaptive thinking with `output_config.effort`, no sampling parameters, the system prompt
   cached for an hour and the automatic breakpoint, tools with `eager_input_streaming` whose input is parsed strictly
-  here (`INVALID_JSON` results), `"fallbacks": "default"` with its beta on the models that take it, fast mode
+  here (`INVALID_JSON` results: also for text after the object or an escape JSON lacks, which JUCE's parser lets pass),
+  `"fallbacks": "default"` with its beta on the models that take it, fast mode
   (`"speed": "fast"`, chosen with the Fast pill, on Claude Opus 5.5, Fable 5.2 and Mythos 5.2 without a beta and on
-  Opus 5 and 4.8 with
-  `fast-mode-2026-02-01`; such a request goes without `fallbacks`, a 429 or 529 twice runs the turn on at standard
+  Opus 5 with `fast-mode-2026-02-01`; Opus 4.8's ended on 2026-11-30, and Opus 5.6 has none; such a request goes
+  without `fallbacks`, a 429 or 529 twice runs the turn on at standard
   speed, a refusal about the speed turns it off), and an append-only history (preserved thinking: nothing sent before
-  is changed, except as the fallback rule says). Check the reference before changing a request; `plugin.chat` checks
-  the shape.
+  is changed, except as the fallback rule says: a `fallback` block stays where it appeared, its beta sent while the
+  history holds one, and before it go the thinking, the tool calls and a server call without its result; and as "Web
+  search" below says of a server call left without its result). Check the reference before changing a request;
+  `plugin.chat` checks the shape.
 - **Other model providers** (`plugin/Providers.h`, `ChatProviderTurn.cpp`; `ChatPort::setProvider`, the key dialog's
   Provider pill; README, "Other model providers"): an OpenAI-compatible server by its base URL (the presets OpenAI,
   OpenRouter, Ollama and LM Studio on this Mac, or any other) and Google Gemini, beside Anthropic, the default. The
@@ -2111,7 +2114,8 @@ place (its `products/<key>.cmake`, and its names in the docs).
   the session); sent as base64 image blocks before the message's text; six a message, twenty in the history. One
   past `kMaxPixels` (100 megapixels) is refused by its header's size before any decoder sees it (a PNG's IHDR, a
   JPEG's first SOFn, a GIF's first image descriptor and its screen, read step for step as JUCE's loaders read them;
-  ImageIO's properties for the rest on macOS), as is one of those three whose header says none (`chatimages::decodes()` counts the decodes). A
+  ImageIO's properties for the rest on macOS), as is one of those three whose header says none (`chatimages::decodes()` counts the decodes);
+  a saved thumbnail's header is read so too (`decodeThumb`: at most `kThumbMost`, 1024 px, a side), as a state may be anyone's. A
   message sent while some are read shows at once and goes with them: the turn's worker waits for the reads asked
   before it (`takePending`: Stop ends the wait, `kPictureWaitSeconds` bounds it), never the panel. The
   editor draws thumbnails through FunkGui's image registry (`funkgui::images`, v0.20.0): `Panel::syncPictures`
@@ -2121,7 +2125,13 @@ place (its `products/<key>.cmake`, and its names in the docs).
   request on a turn whose model takes them (`turnWeb_`), and a turn whose tools differ from the history's drops its
   thinking (`historyWeb_`, in the chat's file as "web"). Their blocks (`server_tool_use`, the `*_tool_result`s with their
   encrypted parts, text with `citations`) go back as they came (`MessageBuilder` keeps them); `pause_turn` sends the
-  history again with nothing after it. The sources listed under an answer are the citations' pages (the docs ask for
+  history again with nothing after it, in the container the last reply named (`turnContainer_`: from the user's message
+  to the next, never kept, since it expires). A server call without its result may have only tool results after it (the
+  API runs it with the next request, and its result opens a later reply); with anything else after it every request is a
+  400, so `settleServerCalls` takes it out before each request (with the calls made inside it, and the thinking after
+  it), whatever left it: a Stop, a failed continuation, `max_tokens`, a question or a stopped tool beside it. A new user
+  message or text the loop adds needs nothing more; one that should not cost the search waits for its result, as a
+  summary's state does. The sources listed under an answer are the citations' pages (the docs ask for
   them).
 - **ask_user** pauses the turn: the reply's other tools run and their results wait in the history; the question's
   entry stays open (`ChatState::asking`) until `ChatPort::answer` (the labels clicked) or `send` (the user's own words,
@@ -2150,7 +2160,8 @@ place (its `products/<key>.cmake`, and its names in the docs).
   (its text's hash; the newest 16 versions' texts kept, `fileVersions_`). read_file gives a file whole, or a range
   (`from`, `lines`) or the lines holding a text (`find`, `context` lines around each: 0 to 10, 2 unless said; `count`
   only how many in each file; `skip` passes over that many lines found, the last line saying how many are left and the
-  skip that reads on), numbered (a line past the output's room cut where a character starts, with a note, and after a
+  skip that reads on, or a smaller context when the first one's own crowds it out: never the same call again), numbered
+  (a line past the output's room cut where a character starts, with a note, and after a
   find the skip and context that read on past it), and a part read marks nothing seen;
   `find` with `regex` is a pattern (`dsp/Regex.h`; refused in words when it is none it takes) and with no name searches
   every file, in the tabs' order (each file's line count, version (kept, for `expected`) and lines, at most 40 shown in
@@ -2173,7 +2184,9 @@ place (its `products/<key>.cmake`, and its names in the docs).
   old_text and new_text, expected}` (one sent as a JSON string is read as the list), or a unified diff (its
   `---`/`+++` headers name the files, git's a/ and b/ off; a hunk is an edit whose old lines, context and `-`, are found
   where a line starts, the occurrence nearest its `@@` line as the hunks before it moved it, its header's counts
-  unread, a blank line in it a blank context line, at most 256 hunks a file; nothing that could be part of the change
+  unread but to tell new lines before a blank context line from new lines with no context, a blank line in it a blank
+  context line, one whose new side ends with no line end placed at the file's end when it occurs there and given its
+  line end elsewhere, at most 256 hunks a file; nothing that could be part of the change
   is passed over: a context, `-` or `+` line outside a hunk is refused, naming the line that ended the hunk (a context
   line that lost its space, or indented with a tab), so is an `@@` line that is no hunk's header, and a diff that
   creates, deletes, renames or copies a file, its git header-only blocks included, is refused, naming the tool that

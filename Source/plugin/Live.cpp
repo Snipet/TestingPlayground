@@ -19,6 +19,7 @@
 #include "dsp/Measure.h"
 #include "dsp/TextDiff.h"
 #include "fminus/CirDoc.h"
+#include "fminus/Lang.h"
 
 #include "Product.h"
 
@@ -515,7 +516,7 @@ namespace playground
                                            [](char c) { return std::isdigit(static_cast<unsigned char>(c)) != 0 || c == ':' || c == '-'; });
             std::string said = timed ? l.substr(sp + 1) : l;
             if (said.size() > kHintLine)
-                said = said.substr(0, kHintLine - 3) + "...";
+                said = std::string(lang::headOf(said, kHintLine - 3)) + "...";
             named += (shown == 0 ? ": " : "; ") + said;
             ++shown;
         }

@@ -102,7 +102,7 @@ namespace playground::claude
     {
         int64_t input = 0, output = 0, cacheRead = 0, cacheWrite = 0;
         // cacheWrite by the cache's lifetime (usage.cache_creation's ephemeral_5m_input_tokens and
-        // ephemeral_1h_input_tokens); a response without the split counts all of it as five minutes'.
+        // ephemeral_1h_input_tokens, over a compaction's iterations too); what no split says counts as five minutes'.
         int64_t cacheWrite5m = 0, cacheWrite1h = 0;
         int64_t costMicroUsd = -1;            // the provider's own cost (OpenRouter's usage.cost), -1 unsaid
         bool reported = false;                // a usage object came (message_start's or message_delta's)
@@ -143,9 +143,12 @@ namespace playground::claude
         const std::string& error() const noexcept { return error_; }  // an error event's message
         const std::string& errorType() const noexcept { return errorType_; }   // its type ("overloaded_error")
         const Usage& usage() const noexcept { return usage_; }
+        // The id of the container the response names ("" for none): where the server tools' code ran.
+        const std::string& container() const noexcept { return container_; }
 
-        // The content blocks as received (an array of objects). A tool_use block whose streamed input is not a JSON
-        // object has input {} here and its raw text in invalidToolInputs (by tool_use id).
+        // The content blocks as received (an array of objects). A tool_use block whose streamed input is not one JSON
+        // object and nothing after it, or has an escape JSON lacks, has input {} here and its raw text in
+        // invalidToolInputs (by tool_use id).
         juce::var content() const;
         const std::vector<std::pair<std::string, std::string>>& invalidToolInputs() const noexcept { return invalid_; }
 
@@ -159,10 +162,11 @@ namespace playground::claude
         };
 
         void readUsageExtras(const juce::var& usage);
+        void readContainer(const juce::var& holder);
 
         Callbacks cb_;
         std::vector<Block> blocks_;
-        std::string stopReason_, model_, error_, errorType_;
+        std::string stopReason_, model_, error_, errorType_, container_;
         Usage usage_;
         bool finished_ = false;
         std::vector<std::pair<std::string, std::string>> invalid_;

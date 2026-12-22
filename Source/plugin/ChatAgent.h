@@ -50,7 +50,11 @@
 // fetch at most kWebFetchTokens of text, its citations on): Claude searches the web and reads pages and PDFs (a
 // part's data sheet, a paper), on a model that takes it (/v1/models). The API runs them and returns their blocks
 // (server_tool_use and the results, encrypted, and with dynamic filtering the code that filtered them), which go back
-// in the history as they came; a reply paused in the middle (stop_reason pause_turn) is sent back as it is and goes on.
+// in the history as they came; a reply paused in the middle (stop_reason pause_turn) is sent back as it is and goes on,
+// in the container its code ran in (turnContainer_, the last a reply of the turn named). A call left without its result
+// (a pause that was stopped or failed, a reply cut off in it or that called the plugin's tools too) is run with the next
+// request only while nothing but tool results follows it: anything else after it is a 400, so it is taken out of the
+// history before such a request (settleServerCalls), and the state a summary asks for waits for the results after it.
 // What Claude searched and read is shown, and the answer's sources under it (the docs ask for citations). A model that
 // cannot run dynamic filtering (a 400 that names allowed_callers) gets the tools called directly; an organisation that
 // has web search turned off gets the turn without it, and the switch off. The tools a reply was made with bind its
@@ -73,12 +77,13 @@
 // (ChatPrompt.cpp) frozen and cached for an hour, the conversation cached by the top-level automatic breakpoint; the
 // tools fixed for the session, each with eager_input_streaming, their input parsed strictly here; "fallbacks":
 // "default" on the models that take it, so a classifier's refusal is retried on another model. The history is
-// append-only (preserved thinking): every response's content goes back unchanged, but after a fallback block the
-// blocks before it lose their thinking and tool calls, as the API asks. A refusal, the stop button and an error each
-// end the turn with the history still valid.
+// append-only (preserved thinking): every response's content goes back unchanged, but before a fallback block (which
+// stays where it appeared, its beta sent while the history holds one) the blocks lose their thinking and tool calls, as
+// the API asks. A refusal, the stop button and an error each end the turn with the history still valid.
 //
 // Fast mode (the fast-mode docs), when chosen, on the models that take it (/v1/models does not say which: the docs
-// list Claude Opus 5.5, and Claude Opus 5 and Opus 4.8 in preview, behind the fast-mode-2026-02-01 beta): the request
+// list Claude Opus 5.5, Claude Fable 5.2 and Mythos 5.2, and Claude Opus 5 in preview, behind the fast-mode-2026-02-01
+// beta; Claude Opus 4.8's ended on 2026-11-30): the request
 // asks for "speed": "fast", up to 2.5 times the output's speed at twice the price, and goes without "fallbacks" (the
 // docs say nothing of the two together). The footer says "fast" when the response's usage does. When fast capacity
 // stays busy (a 429 or 529 again, after waiting once) the turn goes on at standard speed; when the API refuses fast
@@ -484,6 +489,9 @@ namespace playground
         void setCircuitWriteHookForTests(std::function<void(int attempt)> hook) { circuitWriteHook_ = std::move(hook); }
         // For probes: the same for edit_file, where it has read the files and applied the edits, before each write.
         void setFileWriteHookForTests(std::function<void(int attempt)> hook) { fileWriteHook_ = std::move(hook); }
+        // For probes: called once the checks are measured, before their card is written (evaluateChecks), on the thread
+        // that measured them: a probe clears them, or the chat, there.
+        void setChecksHookForTests(std::function<void()> hook) { checksHook_ = std::move(hook); }
 
         // The system prompt and the tools as sent (for probes and the docs).
         static const std::string& systemPrompt();
@@ -619,7 +627,17 @@ namespace playground
         ChatModel otherPlain(const std::string& id) const;
         std::string otherEffort(const ChatProvider& p, const std::string& model) const;
         static std::pair<std::string, std::string> effortKey(const ChatProvider& p, const std::string& model);
-        std::string contextBlock();                                 // the plugin's state, when it changed
+        // The plugin's state, when it changed since the chat's Claude last got it: its files marked seen and its
+        // signature kept as it is made. `before`: those marks as they were, in the conversation they are of, for a
+        // message that does not go after all (unsend, mutex held): the next one then carries the state.
+        struct Sent
+        {
+            uint64_t conversation = 0;
+            std::map<std::string, uint64_t> seen;
+            uint64_t signature = 0;
+        };
+        std::string contextBlock(Sent* before = nullptr);
+        void unsend(const Sent& before);
         juce::var runTool(const juce::var& toolUse);               // a tool_result block; its rows failed if an error
         juce::var thrownResult(const juce::var& toolUse);          // inside a catch: the tool's error result, in words
         McpResult mcpCallOnce(const std::string& name, const juce::var& arguments, uint64_t call);   // mcpCall's work
@@ -660,7 +678,8 @@ namespace playground
         std::string changedSinceText(const std::string& file, const std::string& version, const std::string& now, bool many);
         std::string keepVersion(const std::string& name, const std::string& text, bool refused = false);
         // The checks measured on the editor's files and the plugin's dials: their entry brought up to date, and the
-        // results in words for Claude ("" with no checks). The worker's.
+        // results in words for Claude ("" with no checks, or when they were cleared or the chat replaced meanwhile). The
+        // worker's.
         std::string evaluateChecks();
         // The planner (setPlanner). planTurn: before a request's first reply, its plan, joined to the user's message.
         // consultPlanner: one request to the planning model with `history` (another model's view of it: no thinking,
@@ -737,6 +756,7 @@ namespace playground
         std::unique_ptr<claude::Transport> transport_;
         std::function<void(int)> circuitWriteHook_;                 // setCircuitWriteHookForTests
         std::function<void(int)> fileWriteHook_;                    // setFileWriteHookForTests
+        std::function<void()> checksHook_;                          // setChecksHookForTests
         std::function<void()> sendHook_;                            // setSendHookForTests
         std::function<void()> pictureReadHook_;                     // setPictureReadHookForTests
 
@@ -755,6 +775,8 @@ namespace playground
         bool turnWeb_ = false;                                      // the turn under way has the web tools
         bool historyWeb_ = false;                                   // the tools the history's thinking was made with
         std::set<std::string> webDirect_;                           // models that call the web tools directly
+        std::string turnContainer_;                                 // the container the web tools' code ran in, from the
+                                                                    // user's message to the next (never kept: it expires)
         std::string activity_;
         std::string usage_;
         std::string key_;                                           // loaded on first use
@@ -836,12 +858,14 @@ namespace playground
         uint64_t attachIssued_ = 0, attachDone_ = 0;
         std::condition_variable attachCv_;                          // attachDone_ moved, or a stop
         // A message sent while pictures were still being read: its words, the plugin's state as it was sent, the
-        // reads it waits for, and its entry, which shows at once and gets the pictures when they are in.
+        // reads it waits for, its entry, which shows at once and gets the pictures when they are in, and the marks its
+        // state changed, for a message that does not go.
         struct Pending
         {
             std::string words, context;
             uint64_t upTo = 0;
             std::size_t entry = 0;
+            Sent before;
         };
         std::optional<Pending> pending_;
 

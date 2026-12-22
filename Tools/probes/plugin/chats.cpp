@@ -22,7 +22,8 @@
 //   CARRY    a chat with no project open (an example started afresh), the editor saved as project C: the chat goes
 //            with C (none left with the instance); C saved as D: D gets a copy, C keeps its own
 //   LIST     a new chat: the list has it first (not written yet) and the one before; written, the newest first;
-//            renamed (the list and the file say so), another opened, the name cleared (its first message's words
+//            renamed (the list and the file say so), another opened (without the last reply's tokens and cost, which are
+//            the other's), the name cleared (its first message's words
 //            again), deleted (the newest other one shows, the files gone), an id that is none refused; a chat listed
 //            that cannot be read: opening it changes nothing, and the chat shown says why
 //   SESSION  the session holds no word of the chat and no "json", only the instance, the owner and the chat's id;
@@ -488,7 +489,9 @@ PROBE(plugin, chats)
             for (const cs::ChatMeta& m : metas)
                 named = named || (m.id == secondId && m.named && m.title == "Bass ideas");
             P.eq("list.renamed", agent.chatState().title == "Bass ideas" && l.chats[0].title == "Bass ideas" && named ? 1 : 0, 1);
+            const bool footer = has(agent.chatState().usage, "Last reply:");
             P.eq("list.opened", agent.openChat(firstId) && has(said(agent.chatState()), "PHRASE-A") ? 1 : 0, 1);
+            P.eq("list.footer_of_the_chat_shown", footer && agent.chatState().usage.empty() ? 1 : 0, 1);
             l = agent.chatList();
             P.eq("list.marks_shown", l.chats.size() == 2 && ((l.chats[0].id == firstId && l.chats[0].current && !l.chats[1].current)
                                                              || (l.chats[1].id == firstId && l.chats[1].current && !l.chats[0].current)) ? 1 : 0, 1);
