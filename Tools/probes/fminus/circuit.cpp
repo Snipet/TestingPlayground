@@ -59,7 +59,9 @@
 //                the dial at 1 is at 1 after its first 64 samples (its first calls, as many as the ramp takes); a ramp's
 //                worth of first calls only where the switch is not at the dial's position: eight notes with it at its
 //                default take one call each (an effect's first block one), eight on instances that missed a pot's move
-//                one each, eight after it moved while they were free a ramp's worth each, all at 1; a NaN planted in a
+//                one each, eight after it moved while they were free a ramp's worth each, all at 1; an instrument gone
+//                back to from a program that stopped with the switch at 1 (Engine.h), the switch then put back to its
+//                default while no note sounds: the next note's is there; a NaN planted in a
 //                carried field is cleared by the circuit's guard and the switch stays at 1
 // and the plugin's self-test (dsp/SelfTester.h, Compiler.h's "The self-test"), a Compiler offering to an Engine played
 // in blocks of 256, on AutoClipper.h's netlists (no assertion is on time; every wait has a deadline, and a wait for a
@@ -1058,6 +1060,37 @@ namespace
                     r.run(input(64), 64);
                     P.eq("switch.first_calls_at_default", static_cast<int64_t>(r.engine().circuitCalls()), 1);
                 }
+            }
+            if constexpr (kInstrument)
+            {
+                // The switch at 1, a key held, a program whose process never ends taken and gone back from; the key let
+                // go, the switch back at 0 with no voice sounding: the next note's switch is there, not on its way.
+                probe::Rig r(kFs, 256);
+                r.load(sw);
+                r.norm()[1] = 1.0f;
+                r.run(input(second / 4), 256, { { 0, pg::EventKind::noteOn, 48, 0.8f } });
+                pg::Patch::Result stops = pg::Patch::compile(
+                    "module Voice\n{\n    int spins;\n    void start(float note, float velocity) {}\n"
+                    "    bool process(float* restrict left, float* restrict right, int n)\n    {\n        while (1)\n"
+                    "            spins = spins + 1;\n        return true;\n    }\n};\n", static_cast<float>(kFs));
+                if (stops.patch)
+                {
+                    stops.patch->setProgram(100);
+                    r.engine().offer(std::move(stops.patch), true);
+                }
+                r.run(input(second / 4), 256);
+                pg::Engine::Stopped st;
+                P.eq("switch.gone_back", r.engine().lastStop(st) && st.reverted && st.program == 100 ? 1 : 0, 1);
+                r.run(input(second), 256, { { 0, pg::EventKind::noteOff, 48, 0.0f } });
+                P.eq("switch.gone_back_no_note", r.engine().activeVoices(), 0);
+                r.norm()[1] = 0.0f;
+                r.run(input(second / 4), 256);
+                r.run(input(64), 64, { { 0, pg::EventKind::noteOn, 50, 0.8f } });
+                std::vector<pg::Engine::VoiceInfo> vs;
+                r.engine().voices(vs);
+                const double at = vs.size() == 1 ? fieldOf(r.engine(), "clip.sw_S1", vs.front().instance) : -1.0;
+                std::printf("after going back, the switch at its default again: the next note's at %g\n", at);
+                P.near("switch.gone_back_then_default", at, 0.0, 0.0);
             }
             // a NaN planted in a carried field: the circuit's guard clears it, and the switch stays
             const bool planted = plantNaN(rig.engine(), "clip.x_C1", 0);

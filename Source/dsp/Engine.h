@@ -17,7 +17,8 @@
 // and the new note starts on its instance. Each start() so gets exactly one stop() before that instance's next start():
 // also a voice whose process returns false while its key is held (its stop() as it is freed), one dropped for going
 // non-finite, and one still sounding when prepare() is called. A program swap is apart: the old program's voices fade
-// out without a stop() (that program, its Shared with it, is going).
+// out without a stop() (that program, its Shared with it, is going); should the Engine go back to that program (a stop's
+// revert, below), those that ended meanwhile get theirs then.
 //
 // Shared on its own (an instrument's; Patch.h). At every absolute multiple of kGrid samples (counted from prepare(), as
 // the voices' parts are) the Engine calls the program's Shared tick(16) at the start of the part that begins there,
@@ -60,7 +61,9 @@
 // panel's own dials). A real control glides to its new value over 20 ms, sample by sample, and while it moves the
 // program reads it as a stream of those samples (a null stream, and the value, while it holds still: FMinus's flat copy
 // of the method); an integer or a toggle is set once a block. A new program starts on the dials' values, without a
-// glide.
+// glide (its start() for a key held across the swap too), and the one it replaces holds its own where they were, part
+// of the way when they were gliding. A start(), a legato() or a stop() at an event reads the dials as they are at the
+// event's sample, as Shared's hooks do.
 //
 // The dials' carry (Controls.h's DialCarry, Compiler.h). The host's values are normalised, and a new program's
 // declarations (a range, a taper, an int's options) would give an old value another meaning; the processor writes the
@@ -134,9 +137,10 @@
 // While the program it replaced is still there (an effect's 20 ms crossfade, an instrument's first block or its old
 // voices fading) and the program was offered `revertible` (the compiler's RUN, until settle()), the Engine goes back to
 // the one it replaced instead, which so plays on: an effect's crossfade turns back from where it is, the stopped side
-// fading out under it; an instrument's held keys start again on it (its voices that were fading go on fading), with its
-// dials going on from where they were for it: at a block's start as its glides were, mid-block from what its instances
-// held since the swap (no snap, and no glide advanced twice in a block). stops() counts the stops of the program that
+// fading out under it; an instrument's held keys start again on it (its voices that were fading go on fading). Its
+// dials go on from where they were for it: at a block's start (an instrument's start() that stopped) as its glides were,
+// else from what its instances held since the swap, gliding (no snap, and no glide advanced twice in a block): an
+// instrument's from the part's end, an effect's from the next block. stops() counts the stops of the program that
 // plays, and lastStop() says the newest: the program, the call, the bounds check that failed (if one did), the sample
 // (from prepare()) and whether the Engine went back. A stopped program plays no more, even across prepare() (restart()
 // makes it as new: a render's).
@@ -455,7 +459,14 @@ namespace playground
         void retireFrozen() noexcept;                 // the held copies into the slots collect() empties
         // The ramps over the block from its sample `from`: streamBuf_, streaming_, feedGen_.
         void glideControls(int n, int from = 0) noexcept;
-        void feed(Patch& p, int offset, int instance) noexcept;   // the dials into p: streams from `offset`
+        // Dial c's stream at the block's sample `at`: null while it holds still, at a sample not in the block, and for a
+        // program that came this block (the streams are the one before's).
+        const float* streamAt(int c, int at) const noexcept;
+        // The dials into an instance of current_ (-1: every one) as they are at the block's sample `at` (dialAt): a
+        // gliding one's stream from there. feedEvent: into the voice's, at callAt_, before a stop() or a legato() there,
+        // when they changed or glide since its last part (a voice of current_ not released; else nothing).
+        void feed(int at, int instance) noexcept;
+        void feedEvent(Voice& v) noexcept;
         // The circuit dials (above): current_'s shims in `instance` with the dials' values at the block's sample `at`
         // (at < 0: their values after the last block, for a block of 0 samples).
         void callCircuits(int at, int instance) noexcept;
@@ -473,13 +484,16 @@ namespace playground
         void exitVoice(Voice& v, int from, int len, bool onGrid) noexcept;
         // current_ has stopped: back to old_ when allowed (an instrument's held keys start again on it, their calls
         // from the block's sample `resume`; -1: at the block's start, before its glides), else the stop published; at
-        // the block's sample `at`. revert() is the going back alone; resumeGlides() an instrument's dials for the
-        // program gone back to after the block's glides: from what its instances hold since the swap (heldDials_).
+        // the block's sample `at`. revert() is the going back alone; resumeHeld() the glides, after the block's, put
+        // where the program gone back to holds its dials since the swap (heldDials_), to go on from there at the next;
+        // resumeGlides() that and an instrument's glides over the rest of the block.
         void stopCheck(int at, int resume) noexcept;
         bool revert(int at) noexcept;
+        void resumeHeld() noexcept;
         void resumeGlides(int from) noexcept;
         void noteStop(int at, bool reverted) noexcept;
-        // A voice of current_ let go at the absolute sample `at`: its instance missed calls if a window was open.
+        // A voice let go at the absolute sample `at`: one of current_, its instance missed calls if a window was open; one
+        // of old_ that has had no stop(), its stop() is owed (unstopped_).
         void freeVoice(Voice& v, uint64_t at) noexcept;
         // A voice of current_ that has had no stop() since its start gets it now, and is released (so its key-up, the
         // pedal's going up or a second steal calls none): a steal, a cut, a drop, its end while held, prepare().
@@ -635,12 +649,14 @@ namespace playground
         Exit exitCur_{}, exitOld_{};
         bool stopNoted_ = false;
         int blockN_ = 0;
-        // An instrument's old program's dials as its instances hold them since the swap (each glide's target: the swap
-        // took their streams), and its carry's ended slots, when the glides were aimed for it (heldFor_): what a revert
-        // after the block's glides goes on from.
+        // The old program's dials as its instances hold them since the swap (where each glide was: takePending), and its
+        // carry's ended slots, when the glides were aimed for it (heldFor_): what a revert after the block's glides goes
+        // on from. And an instrument's old program's instances whose voices ended since the swap with no stop(): theirs
+        // comes with a revert (stopCheck).
         std::array<float, kMaxControls> heldDials_{};
         uint64_t heldCarryOver_ = 0;
         const Patch* heldFor_ = nullptr;
+        std::array<bool, Patch::kInstances> unstopped_{};
         std::atomic<int> largestBlock_{ 0 };
         fsdsp::Seqlock<Stopped> stopped_;
         std::atomic<uint64_t> stops_{ 0 };

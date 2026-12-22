@@ -624,10 +624,12 @@ place (its `products/<key>.cmake`, and its names in the docs).
   run in calls cut on the absolute 16-sample grid and are freed only on it (Engine::kGrid), so keep both.
 - One stop a start (Engine.h, "Voices"): each start() a program's voice gets has exactly one stop() before its
   instance's next start(), whatever ends the voice (a note-off, the pedal, a retrigger, a steal, the quietest cut with
-  every instance taken, process returning false while held, a drop for going non-finite, prepare()); only a program
-  swap fades the old program's voices with none. A new path that frees a voice of `current_` calls `stopVoice` first,
-  so a program's Shared (a key stack) stays right; `dsp.swap` STOPS checks it. A mono program's `legato()` comes between
-  a start and its stop, never after the stop (`monoVoice` is never a released voice).
+  every instance taken, process returning false while held, a drop for going non-finite, prepare()); only a program swap
+  fades the old program's voices with none (one that ended meanwhile gets its own if the Engine goes back to that
+  program: `unstopped_`). A new path that frees a voice of `current_` calls `stopVoice` first, so a program's Shared (a
+  key stack) stays right; `dsp.swap` STOPS checks it. A new call at an event takes the dials there first (`feedEvent`,
+  or `feed(callAt_, ...)`): an instance has only its last part's. A mono program's `legato()` comes between a start and
+  its stop, never after the stop (`monoVoice` is never a released voice).
 - **Shared on its own** (Patch.h's and Engine.h's "Shared on its own"; the synth's only): an instrument's Shared may
   have `tick(int n)`, `noteOn(float note, float velocity)` and `noteOff(float note)`, each appended as a nonblocking
   shim of its own only when `lang::sharedHooks` reads it declared so (a method of the name declared otherwise is the
@@ -773,11 +775,11 @@ place (its `products/<key>.cmake`, and its names in the docs).
   program out over 20 ms from its last samples (`Exit`, `exitVoice`; the effect keeps each block's input for it),
   starts no note on it, goes back to the program it replaced while that one is still there and the program was offered
   `revertible` (the Compiler's RUN, until `settle()`: one exchange of `revertible_` decides who wins), and publishes
-  the stop (`stops()`, `lastStop()`); an instrument's revert after the block's glides goes on from the dials the old
-  program's instances held since the swap (`heldDials_`), never advances a glide twice; a RUN's land() waits for the
-  program's first blocks (a block under way counts as busy, up to the time the largest call's budget takes at 256
-  cycles an iteration: `firstBlocks`), so a stop there fails the RUN as a compile does; a later stop is the
-  compiler thread's (`checkStops`: the status, `stopped`, and `previous_`, the last program of other files that
+  the stop (`stops()`, `lastStop()`); a revert after the block's glides goes on from the dials the old program's
+  instances held since the swap (`heldDials_`, where each glide was: `resumeHeld`), never advances a glide twice; a
+  RUN's land() waits for the program's first blocks (a block under way counts as busy, up to the time the largest call's
+  budget takes at 256 cycles an iteration: `firstBlocks`), so a stop there fails the RUN as a compile does; a later stop
+  is the compiler thread's (`checkStops`: the status, `stopped`, and `previous_`, the last program of other files that
   played, compiled again with its pins and played). A program that stopped is never gone back to, refined or frozen.
   `dsp.budget` checks it all.
 - **The bounds checks** (Patch.h's "Bounds checks"): every compile that plays as the program is written (compile()'s
