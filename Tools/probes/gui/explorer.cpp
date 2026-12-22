@@ -21,7 +21,8 @@
 //   EXAMPLES  a click over the editor's changes asks first (a menu), then starts afresh from the example: its files
 //             the only tabs, the project closed, and it runs
 //   PROJECTS  the projects saved, each with its newest version, the one open marked; a click opens one (its files in
-//             the editor); with the editor's files edited it asks first (a menu), and opens on the menu's choice only;
+//             the editor); with the editor's files edited it asks first (a menu), and opens on the menu's choice only,
+//             with no project open too (a program never saved);
 //             the header's + opens PROJECTS to save
 //   PRESETS   the presets of the project open, the one applied marked; a click applies one (its dial at once, no
 //             compile); the header's + opens PROJECTS with a preset's name to save
@@ -43,10 +44,11 @@
 //   PANEL     the PANEL view has no explorer and no button for it (the program's card from the left margin), the
 //             session still keeping it open; the CODE view shows it again
 //   A11Y      the explorer speaks as a list, its rows as buttons and its headers as toggles; a row pressed through
-//             accessibility does what its click does
+//             accessibility does what its click does; a screen reader moving over every item of the editor (a focus on
+//             each) presses none: the files, the tab shown, the sections, the chat, the view and the project as they were
 //   ASSETS    none at first, its header's + a chooser of WAV, AIFF and FLAC files, those chosen its rows (a name and
 //             its length), a file dropped on the panel one more (its name tidied), the one the program that plays reads
-//             ticked, its cross removing one
+//             ticked, its cross removing one, and a double-click on it one too, not the next that came under it
 //   NARROW    at the least size with the chat open there is no room for it: it is away (still open in the session),
 //             the program's card keeps kProgramMinW; its button folds the chat and shows it; the chat opened again,
 //             away again; at the default size it shows
@@ -54,7 +56,9 @@
 //   CIRCUIT   a netlist's rows (a .cir tab's, the library's) carry the circuit's icon, the program's its own
 #include "FactorySet.h"
 #include "Probe.h"
+#include "Reader.h"
 
+#include "editor/CodeAssist.h"
 #include "editor/Explorer.h"
 #include "editor/Panel.h"
 #include "fminus/LibraryIncludes.h"
@@ -470,6 +474,19 @@ PROBE(gui, explorer)
                                ? 1 : 0, 1);
     P.eq("examples.closes_project", port.project().name.empty() ? 1 : 0, 1);
     P.eq("examples.runs", port.running() == exampleFiles ? 1 : 0, 1);
+    // PROJECTS with no project open and a change nothing holds: a click asks, and opens on the menu's choice only.
+    {
+        panel.editor().setCaret(panel.editor().endPos());
+        panel.editor().insert("\n// never saved");
+        host.tick(1);
+        const std::string mine = panel.editor().text();
+        clickInView(host, ex, [&] { return ex.centreOfRow(S::projects, find(ex, S::projects, projectBefore)); });
+        P.eq("projects.asks_with_none_open", host.pendingMenu() != nullptr && port.project().name.empty()
+                                                 && panel.editor().text() == mine ? 1 : 0, 1);
+        const bool chosen = host.pendingMenu() != nullptr && host.chooseMenuItem(1);
+        settleRun(processor, host);
+        P.eq("projects.then_opens", chosen && port.project().name == projectBefore ? 1 : 0, 1);
+    }
     {
         std::string why;                                 // the project again, for the rows below (lib.fm's among them)
         P.eq("examples.project_back", port.openProject(projectBefore, 0, why) ? 1 : 0, 1);
@@ -553,6 +570,31 @@ PROBE(gui, explorer)
             panel.a11yAction(fileButton, funkgui::A11yAction::press, 0.0);
         host.settle();
         P.eq("a11y.press_shows", fileButton != 0 && panel.fileName(panel.activeFile()) == "lib.fm" ? 1 : 0, 1);
+        // What a press of each would change: the files and their tabs, the sections, the chat, the view, the project;
+        // a card, a menu or a chooser opened.
+        const auto now = [&] {
+            std::string s = port.project().name + '|' + std::to_string(panel.activeFile()) + '|';
+            for (const pg::SourceFile& f : port.draft().files)
+                s += f.name + ':' + std::to_string(std::hash<std::string>{}(f.text)) + ' ';
+            for (const S k : { S::files, S::presets, S::projects, S::library, S::examples })
+                s += ' ' + std::to_string(ex.rows(k));
+            s += panel.chatOpen() ? " chat" : "";
+            s += panel.explorerOpen() ? " explorer" : "";
+            s += panel.panelView() ? " panel" : "";
+            s += panel.codePanelShown() ? " dials" : "";
+            s += panel.codeAssist().findOpen() ? " find" : "";
+            s += panel.renamingFile() ? " renaming" : "";
+            s += panel.keyDialogOpen() || panel.settingsCard().isOpen() || panel.projectBrowser().isOpen() ? " card" : "";
+            return s + ' ' + std::to_string(host.log.menuRequests) + ' ' + std::to_string(host.log.fileRequests);
+        };
+        const uint64_t runs = port.statusRevision();
+        const std::string was = now();
+        const int over = probe::focusEvery(host, panel);
+        processor.settle();
+        host.settle();
+        std::printf("a11y: a focus on each of %d items\n  %s\n  %s\n", over, was.c_str(), now().c_str());
+        P.ge("a11y.focused", over, 40);
+        P.eq("a11y.focus_presses_nothing", now() == was && port.statusRevision() == runs ? 1 : 0, 1);
     }
 
     // ---- PAPER ---------------------------------------------------------------------------------------------------------
@@ -657,6 +699,27 @@ PROBE(gui, explorer)
         host.settle();
         clickAt(host, ex.centreOfClose(S::assets, 1));
         P.eq("assets.cross_removes", ex.rows(S::assets) == 2 && find(ex, S::assets, "snare.wav") < 0 ? 1 : 0, 1);
+        // A double-click on the first one's cross, with the frames between its presses that bring the next row up.
+        if (const auto r = ex.centreOfRow(S::assets, 0))
+            host.move(r->x, r->y);
+        host.settle();
+        const std::optional<funkgui::Point> cross = ex.centreOfClose(S::assets, 0);
+        if (cross)
+        {
+            funkgui::PointerEvent e;
+            e.x = cross->x;
+            e.y = cross->y;
+            e.clicks = 1;
+            panel.pointerDown(e);
+            panel.pointerUp(e);
+            host.tick(4);
+            e.clicks = 2;
+            panel.pointerDown(e);
+            panel.pointerUp(e);
+            panel.doubleClick(e);
+            host.tick(4);
+        }
+        P.eq("assets.double_click_removes_one", cross.has_value() && ex.rows(S::assets) == 1 && port.assets().size() == 1 ? 1 : 0, 1);
     }
 
     pg::projectstore::setDirectoryForTests({});

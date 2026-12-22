@@ -9,6 +9,19 @@
 
 namespace probe
 {
+    // A host whose clock is the plugin's own hosts' (JUCE's counter, seconds since the machine started), where
+    // HeadlessHost's starts at 0: for what an editor times from its opening.
+    struct UptimeHost final : funkgui::HostServices
+    {
+        double now = 90000.0;
+        void setUnboundedDrag(bool) override {}
+        void showParamMenu(funkgui::ParamPort&, float, float) override {}
+        void nudgeFullRate() override {}
+        double nowSeconds() const override { return now; }
+        void beginBatch() override {}
+        void endBatch() override {}
+    };
+
     struct Cadence
     {
         int ticks = 0;                                   // the display link's, 60 a second

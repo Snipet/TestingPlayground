@@ -1522,6 +1522,9 @@ namespace playground::ui
         if (id < base_ || id >= base_ + (1u << 24))
             return false;
         const uint32_t k = id - base_;
+        // A focus brings a block into view and presses nothing (Items.h).
+        if (a == funkgui::A11yAction::focus && (blocks_.empty() || k < 16 || (k - 16) % kA11yStride != 0))
+            return true;
         if (blocks_.empty())
         {
             if (k == 2 && hooks_.addKey)

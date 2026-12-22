@@ -720,8 +720,8 @@ namespace playground::ui
 
     bool AbCard::a11yAction(uint32_t id, funkgui::A11yAction a, float width, float height)
     {
-        if (a != funkgui::A11yAction::press && a != funkgui::A11yAction::toggle && a != funkgui::A11yAction::focus)
-            return false;
+        if (a != funkgui::A11yAction::press && a != funkgui::A11yAction::toggle)
+            return false;                                // a focus presses nothing (Items.h)
         const Places at = places(width, height);
         const auto press = [&](const funkgui::Rect& r) { pointerDown({ r.centreX(), r.centreY() }, width, height); };
         if (id == kPlayAId)

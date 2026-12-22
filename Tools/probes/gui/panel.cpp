@@ -35,7 +35,8 @@
 //             fields, and the spectrum's strongest point is at the sine's frequency and level (a point either way,
 //             3 dB)
 //   SCROLL    at the least size the CODE view's interface is taller than its strip: the wheel over its ground
-//             scrolls it (its items move up, none drawn outside its area), and over a knob it turns the knob instead.
+//             scrolls it (its items move up, none drawn outside its area), and over a knob it turns the knob instead;
+//             a double-click on the bar across leaves the control under it as it was.
 //             As the code scrolls (editor/Scroll.h): a notch 3 * 24 px, reversed set (a built WheelEvent: HeadlessHost
 //             cannot set it) the same way, its bar's thumb dragged in proportion (the items still at whole px).
 //             A trackpad's run of small steps (Panel::scrollGui, which the wheel over the ground calls) lays nothing
@@ -911,6 +912,61 @@ PROBE(gui, panel)
         }
         host.resize(pg::ui::kDefaultWidth, pg::ui::kDefaultHeight);
         host.settle();
+    }
+
+    // SCROLL, across: the bar at the bottom lies over the interface's controls; a double-click on it is the bar's, and
+    // the control under it keeps its value.
+    {
+        std::string params, wide = "column {\n    row {\n        box width=2000 height=40 { label \"WIDE\" }\n    }\n";
+        for (int k = 0; k < 32; ++k)
+        {
+            params += "    param float d" + std::to_string(k) + " [[fminus::range(0, 1)]] [[fminus::default(0)]];\n";
+            wide += std::string(k % 4 == 0 ? "    row {\n" : "") + "        slider d" + std::to_string(k) + "\n" + (k % 4 == 3 ? "    }\n" : "");
+        }
+        wide += "}\n";
+        const std::string source = kInstrument
+            ? "module Voice\n{\n" + params + "    void start(float n, float v) {}\n"
+                  "    bool process(float* restrict left, float* restrict right, int n) { return false; }\n};\n"
+            : "module Effect\n{\n" + params + "    void process(float* restrict left, float* restrict right, int n) {}\n};\n";
+        pg::Processor proc;
+        load(proc, { { pg::kProgramName, source }, { "panel.gui", wide } });
+        proc.editorPort().setPanelView(true);
+        pg::ui::Panel across(proc.ports(), proc.editorPort());
+        funkgui::HeadlessHost ah(across, 0, 2.0f);
+        settleRun(proc, ah);
+        // A scroll down at which a slider lies under the bar's thumb (a press there moves nothing), and where.
+        int under = -1;
+        funkgui::Point at{};
+        for (int k = 0; k < 40 && under < 0; ++k)
+        {
+            const funkgui::Rect thumb = across.guiScroller(true).thumb(across.guiBarArea(true));
+            for (float x = thumb.x + 10.0f; x < thumb.right() - 4.0f && under < 0; x += 10.0f)
+            {
+                at = { x, thumb.centreY() };
+                for (int c = 0; c < 32 && under < 0; ++c)
+                    if (across.guiControl(c).shown() && across.guiControl(c).contains(at))
+                        under = c;
+            }
+            if (under < 0)
+            {
+                across.scrollGui(0.0f, 7.0f);
+                ah.tick(1);
+            }
+        }
+        std::printf("across: %.0f to scroll, the bar's point %.0f %.0f, over d%d\n", static_cast<double>(across.guiScroller(true).max()),
+                    static_cast<double>(at.x), static_cast<double>(at.y), under);
+        P.eq("scroll.across_control_under_the_bar", across.guiScroller(true).max() > 0.0f && under >= 0 ? 1 : 0, 1);
+        if (under >= 0)
+        {
+            funkgui::ParamPort& port32 = *proc.ports()[static_cast<std::size_t>(under)];
+            port32.beginGesture();
+            port32.setValue01(0.7f);
+            port32.endGesture();
+            ah.tick(1);
+            ah.doubleClick(at.x, at.y);
+            ah.settle();
+            P.near("scroll.across_double_click_is_the_bars", static_cast<double>(port32.value01()), 0.7, 1.0e-4);
+        }
     }
 
     // ---- PRAGMAS -------------------------------------------------------------------------------------------------------

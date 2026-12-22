@@ -407,8 +407,9 @@ namespace playground::ui
         GitCard& gitCard() noexcept { return git_; }
         DiffCard& compareCard() noexcept { return compare_; }
         void projectMenu();
-        chat::BranchMark projectBranch() const;   // the pill's git mark (package 05): the project open's
-        void syncGit();
+        // The project pill's git mark (package 05): the project open's, as the listing last read has it.
+        const chat::BranchMark& projectBranch() const noexcept { return branch_; }
+        void syncGit(bool wasOpen = false);              // wasOpen: the card was open before the input just given it
         // The top bar's presets (EditorPort::presetCycle): the arrows step the project open's presets (and [ and ],
         // while no text field has the caret), wrapping; the name between them opens their list (PresetPicker.h).
         void stepPresets(int step);
@@ -431,13 +432,18 @@ namespace playground::ui
         // a name the library has not, or no room for a tab.
         bool addLibraryFile(const std::string& name);
         funkgui::Point centreOfProblem(int i) const;
+        std::string problemsMore() const;                // what the list's last row ends with: how many it does not show
         const std::vector<Problem>& problems() const noexcept { return problems_; }
         const std::string& statusText() const noexcept { return status_; }
         // The top bar's mark: its tile's top-left as last drawn (LogoMark.h's px are from it).
         funkgui::Point markTile() const noexcept { return markTile_; }
-        // The top bar's load at its right: the alerts' words and the CPU's share ("CLIPPED   CPU 4.2%"), and the
-        // snowflake left of the share while the frozen copy plays (EditorPort::frozen), its place.
+        // The top bar's load at its right: the alerts' words and the CPU's share ("CLIPPED   CPU 4.2%", which the
+        // footer says under the pointer while there are alerts), what is drawn of it (the load alone, or the alerts'
+        // short words in its place, "NAN, CLIPPED") and where, and the snowflake left of that while the frozen copy
+        // plays (EditorPort::frozen), its place.
         const std::string& meterText() const noexcept { return meter_; }
+        const std::string& meterShown() const noexcept { return meterAlerts_.empty() ? meterLoad_ : meterAlerts_; }
+        const funkgui::Rect& meterBox() const noexcept { return meterBox_; }
         bool frozenShown() const noexcept { return frozenShown_; }
         funkgui::Point centreOfFrozen() const;
         void runNow();                                   // RUN
@@ -591,7 +597,8 @@ namespace playground::ui
         // SETTINGS (SettingsCard.h): the card of pages, in every host, opened by the top bar's gear (at the page it showed
         // last), the Standalone's Settings... (at EditorPort::settingsPage) and the muted notice (at Audio and MIDI): at
         // `page` (a page's id, "" the last; false while another card is open); the notice while an effect's input is
-        // muted, and its Settings... button.
+        // muted, and its Settings... button. The code window's Panel has no card: it opens the editor's window's, whose
+        // chat and devices the pages read, and brings that window to the front.
         bool openSettings(const std::string& page = {});
         SettingsCard& settingsCard() noexcept { return settings_; }
         funkgui::Point centreOfSettings() const;         // the gear
@@ -700,6 +707,7 @@ namespace playground::ui
         bool projectsPress_ = false;                     // the press began in PROJECTS: its drag and release go there
         uint32_t sends_ = 0;                             // messages sent from the box (a press's: did it send?)
         bool guiBarPress_ = false;                       // the press was on a .gui interface's bar: its thumb drags
+        bool guiBarClick_ = false;                       // ... the last one, let go or not: its double-click is the bar's
 
         int  itemAt(funkgui::Point) const;               // the item under p, -1 for none (an edge before the cards'
                                                          // items, under the code editor's overlays)
@@ -743,8 +751,8 @@ namespace playground::ui
         std::string chatsLabel() const;
         std::string chatTitle() const;                   // the card's title: Claude, or another provider's name
         void openChats();
-        void askDeleteChat();
-        void openRenameDialog();
+        void askDeleteChat(const ChatListEntry& chat);   // the chat shown as the menu opened: only it is deleted or
+        void openRenameDialog(const ChatListEntry& chat);   // renamed, never one that shows by the answer
         void renameFromDialog();
         void layoutChat();                               // the chat card's insides
         void placeChatBar();                             // the message box's bar: the pills, send
@@ -774,7 +782,7 @@ namespace playground::ui
         void keyDialogPointerDown(funkgui::Point);
         std::vector<int> dialogStops() const;            // its Tab order: 10 + a field, or a button (dialogControl_)
         void moveDialogFocus(int dir);
-        void pressDialogControl();
+        void pressDialogControl(int control);
         void refuseInDialog(const std::string& why);
         std::vector<std::string> whyLines(float maxW) const;
         static float fieldScroll(const funkgui::text::LineEdit&, float maxW);
@@ -864,6 +872,15 @@ namespace playground::ui
         uint64_t listsRevision_ = 0;
         uint64_t gitSeen_ = 0;                                    // package 05: EditorPort::gitPolled as last polled
         std::string gitAfterCompare_;                             // part 3: the Git card to bring back when COMPARE closes
+        // The project pill's git mark, and what the listing it came from was read at (syncExplorer's poll while the
+        // explorer shows, syncBranch while it is away).
+        chat::BranchMark branch_;
+        std::string branchOf_;
+        int branchVersion_ = 0;
+        uint64_t branchGit_ = 0, branchRead_ = 0;
+        double branchAt_ = 0.0;
+        void syncBranch(const ProjectState& st, double nowSec);
+        void takeBranch(const ProjectState& st, const std::vector<ProjectEntry>& projects, uint64_t git, uint64_t read, double nowSec);
         uint64_t explorerKey_ = 0;
         bool explorerStale_ = true;                      // made again at the next frame, whatever the hash
         int explorerBuilds_ = 0;
@@ -928,7 +945,8 @@ namespace playground::ui
         void openPictures();                             // the attach button's file chooser
         void openSamples();                              // the ASSETS header's: audio files as samples
         void addSamples(const std::vector<std::string>& paths);
-        std::size_t entriesAtFold_ = 0;
+        std::size_t entriesAtFold_ = 0;                  // the conversation's entries when it was folded, or first shown
+        std::optional<uint64_t> seenConversation_;       // ChatState::conversation as last read
         int modelItem_ = -1, thinkingItem_ = -1, fastItem_ = -1, webItem_ = -1, sendItem_ = -1;
         funkgui::CellModel* zoom_ = nullptr;             // the zoom's steps (zoomModel_)
         float width_ = 0.0f, height_ = 0.0f;
@@ -939,10 +957,12 @@ namespace playground::ui
         bool inputHeld() const;
         int layouts_ = 0;                                // layout()'s calls (probes)
         std::string title_, subtitle_, status_, meter_;
-        std::string meterAlerts_, meterLoad_;            // meter_'s two parts, drawn either side of the snowflake
+        std::string meterAlerts_, meterLoad_;            // the alerts' short words, the CPU's share (meterShown)
+        funkgui::Rect meterBox_;                         // the text drawn, its box
+        int alertsItem_ = -1;                            // the alerts under the pointer: the footer says meter_
         bool frozenShown_ = false;                       // the snowflake: the frozen copy plays
         int frozenItem_ = -1;
-        void placeMeter();                               // the snowflake's place, left of the load's text
+        void placeMeter();                               // the text's box, and the snowflake's place left of it
         std::string projectText_;                        // the project open, its version, the preset applied, in words
         ProjectBrowser projects_{ port_ };
         PresetPicker picker_{ port_ };
@@ -1056,11 +1076,12 @@ namespace playground::ui
         int focusBeforeName_ = -1;
         void afterName(bool wasOpen);                    // its notice to the status, the focus back once it closed
         uint32_t chatA11y_ = 0;                          // bumps when the conversation's items change
-        std::string pendingSend_;                        // a message waiting for a key
+        bool sendAfterKey_ = false;                      // the box's message (its pictures too) waits for a key
 
         // The key dialog.
         bool keyOpen_ = false;
         bool renaming_ = false;                          // the dialog renames the chat shown (keyOpen_ too)
+        std::string renameId_;                           // ... its id when it opened (ChatPort::renameChat)
         funkgui::text::LineEdit keyEdit_;
         std::string keyWhy_;                             // why the key typed was refused
         int focusBeforeKey_ = -1;

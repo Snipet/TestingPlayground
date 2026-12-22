@@ -757,6 +757,8 @@ namespace playground::ui
         host_ = host;
         width_ = width;
         height_ = height;
+        if (a == funkgui::A11yAction::focus)
+            return false;                                // a focus presses nothing (Items.h)
         if (id == kClearId)
         {
             field_.set({}, kMaxSearchLength);

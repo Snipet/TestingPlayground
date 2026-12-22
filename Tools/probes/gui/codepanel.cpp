@@ -17,7 +17,8 @@
 //   CLICK      a click on the switch hides the dials: none shown, the editor down to the problems list, the session's
 //              choice for the code hidden and the interface's still shown; the footer says so; a second click brings
 //              them back where they were
-//   KEYS       Cmd-J from the editor (its caret and text kept) hides and shows; with nothing focused too; a screen
+//   KEYS       Cmd-J from the editor (its caret and text kept) hides and shows; with nothing focused too; off the Mac
+//              Ctrl-J as the hosts there send it (cmd and ctrl both); a screen
 //              reader's press
 //   SIZES      the program's card at its least: the switch's icon alone at the line's right end (the text size's part
 //              giving way there at 24 px, the room kept; shown wide beside the switch's word), the line's other
@@ -278,6 +279,19 @@ PROBE(gui, codepanel)
         host.keys("cmd+j");
         host.settle();
         P.eq("keys.unfocused", panel.codePanelHidden() ? 1 : 0, 1);
+#if !defined(__APPLE__)
+        {
+            // Ctrl-J as the hosts there send it: the one key is cmd and ctrl both (JUCE's command modifier is Ctrl).
+            funkgui::KeyEvent ctrlJ;
+            ctrlJ.ch = U'j';
+            ctrlJ.mods.cmd = true;
+            ctrlJ.mods.ctrl = true;
+            const bool used = panel.key(ctrlJ);
+            const bool shown = !panel.codePanelHidden();
+            P.eq("keys.ctrl_j", used && shown && panel.key(ctrlJ) && panel.codePanelHidden() ? 1 : 0, 1);
+            host.settle();
+        }
+#endif
         // A screen reader's press on the switch.
         const funkgui::A11yItem* it = switchItem(host.accessibility());
         P.eq("keys.a11y_found", it != nullptr ? 1 : 0, 1);

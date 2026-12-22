@@ -775,11 +775,12 @@ namespace playground::ui
 
     bool ExportCard::a11yAction(uint32_t id, funkgui::A11yAction a, float width, float height)
     {
-        if (a != funkgui::A11yAction::press && a != funkgui::A11yAction::focus)
-            return false;
+        const bool field = id == kDescriptionId || id == kAuthorId || id == kTagsId;
+        if (a != funkgui::A11yAction::press && !(a == funkgui::A11yAction::focus && field))
+            return false;                                // a focus takes a field and presses nothing (Items.h)
         const Places at = places(width, height);
         const auto at_ = [](const funkgui::Rect& r) { return funkgui::Point{ r.centreX(), r.centreY() }; };
-        if (readOnly_ && (id == kDescriptionId || id == kAuthorId || id == kTagsId))
+        if (readOnly_ && field)
             return false;                                // a factory project's info takes no edit
         if (id == kDescriptionId)
             focusOn(Field::description);

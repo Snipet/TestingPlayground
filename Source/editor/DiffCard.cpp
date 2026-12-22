@@ -557,9 +557,8 @@ namespace playground::ui
 
     bool DiffCard::a11yAction(uint32_t id, funkgui::A11yAction a, funkgui::HostServices* host, float width, float height)
     {
-        if (a != funkgui::A11yAction::press && a != funkgui::A11yAction::toggle && a != funkgui::A11yAction::focus
-            && a != funkgui::A11yAction::showMenu)
-            return false;
+        if (a != funkgui::A11yAction::press && a != funkgui::A11yAction::toggle && a != funkgui::A11yAction::showMenu)
+            return false;                                // a focus presses nothing (Items.h)
         const Places at = places(width, height);
         const auto press = [&](const funkgui::Rect& r) { pointerDown({ r.centreX(), r.centreY() }, host, width, height); };
         if (id == kLeftId || id == kRightId)

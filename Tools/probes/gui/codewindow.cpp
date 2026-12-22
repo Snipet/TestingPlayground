@@ -32,7 +32,9 @@
 //              the code window's files, and its status says what the code window's does (running, edited); Claude's
 //              write (a draft) reaches the code window as an undoable edit
 //   SWITCH     the editor's window's Code half and the code window's Panel half ask the owner to bring the other to the
-//              front, and change no view; the editor's window's Panel half changes nothing while the editor is out
+//              front, and change no view; the editor's window's Panel half changes nothing while the editor is out; the
+//              code window's gear opens the Settings card in the editor's window (whose chat the AI page reads), and
+//              brings it to the front
 //   BACK       the code window's button (or its close: the session in) brings the editor back: the same TextEditor, the
 //              text typed out there and the undo steps made there (Claude's write merged there, the typing), the
 //              explorer and the editor in place, the actions back; the session in
@@ -517,6 +519,11 @@ PROBE(gui, codewindow)
         click(codeHost, code.centreOfView(true));        // the code window's Panel half
         P.eq("switch.panel_raises", owner.raisedMain, m0 + 1);
         P.eq("switch.code_stays", !code.panelView() && !port.panelView() ? 1 : 0, 1);
+        click(codeHost, code.centreOfSettings());        // the code window's gear
+        P.eq("switch.gear", panel.settingsCard().isOpen() && !code.settingsCard().isOpen() && owner.raisedMain == m0 + 2 ? 1 : 0, 1);
+        host.keys("escape");
+        host.settle();
+        P.eq("switch.gear_closed", panel.settingsCard().isOpen() ? 1 : 0, 0);
     }
 
     // ---- IR (while out) ------------------------------------------------------------------------------------------------

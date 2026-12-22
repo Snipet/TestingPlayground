@@ -1494,7 +1494,7 @@ namespace playground::ui
                 why_ = presets_.empty() ? "This project has no presets yet." : "Choose a preset first.";
                 return;
             }
-            if (!chosenIsOpen() && port_.project().edited && ask_ != Ask::open)
+            if (!chosenIsOpen() && port_.project().changed && ask_ != Ask::open)
             {
                 ask_ = Ask::open;
                 why_ = "It opens \"" + chosenName_ + "\": the editor's changes no version holds are lost. Apply anyway does.";
@@ -1520,7 +1520,7 @@ namespace playground::ui
         int version = 0;
         if (const int c = chosen_[idx(L::versions)]; focus_ == L::versions && c >= 0 && c < static_cast<int>(versions_.size()))
             version = versions_[static_cast<std::size_t>(c)].number;
-        if (port_.project().edited && ask_ != Ask::open)
+        if (port_.project().changed && ask_ != Ask::open)
         {
             ask_ = Ask::open;
             why_ = "The editor's files have changes no version holds: Open anyway replaces them.";
@@ -2603,6 +2603,8 @@ namespace playground::ui
         if (a != funkgui::A11yAction::press && a != funkgui::A11yAction::focus && a != funkgui::A11yAction::toggle
             && a != funkgui::A11yAction::showMenu)
             return false;
+        if (a == funkgui::A11yAction::focus && id != kSearchId)
+            return false;                                // a focus takes the field and presses nothing (Items.h)
         const Places at = places(width, height);
         const auto press = [&](const funkgui::Rect& r) {
             funkgui::PointerEvent e;

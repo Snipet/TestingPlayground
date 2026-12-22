@@ -727,8 +727,8 @@ namespace playground::ui
 
     bool GitCard::a11yAction(uint32_t id, funkgui::A11yAction a, float /*width*/, float /*height*/)
     {
-        if (a != funkgui::A11yAction::press && a != funkgui::A11yAction::focus)
-            return false;
+        if (a != funkgui::A11yAction::press && !(a == funkgui::A11yAction::focus && (id == kRemoteId || id == kBranchId)))
+            return false;                                // a focus takes a field and presses nothing (Items.h)
         if (id == kRemoteId && fields())
             focusOn(Field::remote);
         else if (id == kBranchId && fields())

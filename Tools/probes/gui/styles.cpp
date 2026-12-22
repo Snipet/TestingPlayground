@@ -16,7 +16,7 @@
 //   WRAP      at the least size the knobs' row is more than one line, and no knob leaves its section
 //   PAGES     a bar of three pages: the first shows; a click on the third shows it and hides the first's; the processor
 //             keeps the page by its title, its state carries it to another processor, whose Panel opens on it; the
-//             program run again with an edited interface keeps it; pills and a side list switch their pages too; the
+//             program run again with an edited interface keeps it, a tabs element with no page before it or not; pills and a side list switch their pages too; the
 //             live= knob on a page not shown, moved by the host, asks for no frame and leaves the rate calm (nor does
 //             the dial the interface hides keep it up), and on the page shown it asks and keeps the full rate (Panel.h
 //             "Unchanged frames")
@@ -484,6 +484,19 @@ PROBE(gui, styles)
         load(processor, { { pg::kProgramName, program() }, { "panel.gui", gui("STYLES 2") } });
         settleRun(processor, host);
         P.eq("pages.edited_keeps", panel.guiControl(busB).shown() && !panel.guiControl(drive).shown() ? 1 : 0, 1);
+        // A tabs element with no page before another: it has no title of its own in what the session keeps, and takes
+        // none of the next one's.
+        {
+            pg::GuiTree tree;
+            tree.nodes.resize(4);
+            tree.nodes[0].kind = tree.nodes[1].kind = pg::GuiKind::tabs;
+            tree.nodes[1].children = { 2, 3 };
+            tree.nodes[2].text = "ONE";
+            tree.nodes[3].text = "TWO";
+            const std::vector<std::string> titles = pg::ui::guiPageTitles(tree, { 0, 1, 0, 0 });
+            P.eq("pages.kept_past_an_empty_one", titles == std::vector<std::string>{ "TWO" }
+                                                     && pg::ui::guiPagesOf(tree, titles) == std::vector<int>{ 0, 1, 0, 0 } ? 1 : 0, 1);
+        }
 
         // FX: pills.
         if (bar.tabs().size() == 3)
