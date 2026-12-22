@@ -16,7 +16,12 @@
 //            past 300 s, a glide whose at + over ends past it and an instrument's note whose at + len does, the user's
 //            recording, JSON that is none, a folder without program.fm, an option it has not: 1,
 //            each saying why; a program that reads a sample (#pragma sample): 1, naming it, nothing written (its
-//            fields still listed)
+//            fields still listed); what the standard library reports by throwing: a name too long and the effect's
+//            --input given a folder: 1, in words; a link to itself beside program.fm (not on Windows) is no file of the
+//            program's; a program.fm that starts with a byte order mark compiles as without it
+//   OUTPUTS  (not on Windows) the metrics into a pipe (a FIFO) arrive there and it stays one; the report through a link
+//            goes to the file it names and the link stays; a stdout that takes nothing (Linux's /dev/full): 1, saying so,
+//            for the metrics, the report and the fields' list
 //   MORE     a library file the program #includes and the folder lacks: added, saying so; --list-fields names the
 //            fields; measure_output's profile (its line in the report); the effect's own input (--input, a WAV at 44.1
 //            kHz): rendered at its rate, the same bits as trace's export of it in this process; the extension
@@ -514,6 +519,85 @@ PROBE(plugin, render)
                                  && !work.getChildFile("sampled.wav").exists() ? 1 : 0, 1);
         P.eq("exit.samples_fields_listed", listed.code == 0 && has(listed.out, "hit.frames") ? 1 : 0, 1);
     }
+    {
+        const juce::File odd = work.getChildFile("odd");
+        writeProgram(odd, "\xEF\xBB\xBF" + program("", ""));
+        const std::string at = odd.getFullPathName().toStdString();
+#if !defined(_WIN32)
+        std::error_code ec;
+        std::filesystem::create_symlink("loop.fm", std::filesystem::path(at) / "loop.fm", ec);
+#endif
+        const Ran marked = render({ at, "-q", "-r", "{\"hold_seconds\": 0.3, \"tail_seconds\": 0.1}" });
+        std::printf("a byte order mark and a link to itself (exit %d): %s", marked.code, marked.out.c_str());
+        P.eq("exit.mark_and_odd_entry", marked.code == 0 && has(marked.out, "Done in") ? 1 : 0, 1);
+        const Ran longName = render({ at + "/" + std::string(300, 'x') + ".fm" });
+        std::printf("a name too long (exit %d): %.60s...\n", longName.code, longName.out.c_str());
+        P.eq("exit.name_too_long", longName.code == 1 && has(longName.out, "there is no file") ? 1 : 0, 1);
+        if constexpr (!kInstrument)
+        {
+            const Ran folder = render({ work.getChildFile("plain").getFullPathName().toStdString(), "-i", at });
+            std::printf("--input a folder (exit %d): %s", folder.code, folder.out.c_str());
+            P.eq("exit.input_folder", folder.code == 1 && has(folder.out, "is a folder, not a file") ? 1 : 0, 1);
+        }
+    }
+
+    // ---- OUTPUTS ------------------------------------------------------------------------------------------------------
+#if !defined(_WIN32)
+    {
+        const std::string at = work.getChildFile("plain").getFullPathName().toStdString();
+        const std::string brief = "{\"hold_seconds\": 0.3, \"tail_seconds\": 0.1}";
+        const std::string pipe = w + "metrics.fifo";
+        std::string got;
+        bool isPipe = false;
+        // Its reader there before the renderer opens it, and still there after it ends: what it wrote waits in the pipe.
+        if (::mkfifo(pipe.c_str(), 0600) == 0)
+            if (const int fd = ::open(pipe.c_str(), O_RDONLY | O_NONBLOCK); fd >= 0)
+            {
+                const Ran r = render({ at, "-q", "-r", brief, "-m", pipe });
+                std::printf("the metrics into a pipe (exit %d): %s", r.code, r.out.c_str());
+                char chunk[4096];
+                for (ssize_t n = 0; (n = ::read(fd, chunk, sizeof chunk)) > 0;)
+                    got.append(chunk, static_cast<std::size_t>(n));
+                ::close(fd);
+                struct stat st{};
+                isPipe = r.code == 0 && ::lstat(pipe.c_str(), &st) == 0 && S_ISFIFO(st.st_mode);
+            }
+        P.eq("outputs.pipe", isPipe && juce::JSON::parse(juce::String(got)).hasProperty("metrics")
+                                 && !juce::File(juce::String(pipe) + ".part").exists() ? 1 : 0, 1);
+
+        const std::filesystem::path link(w + "report-link.txt"), named(w + "report-named.txt");
+        std::error_code ec;
+        juce::File(juce::String(named.string())).replaceWithText("before\n");
+        std::filesystem::create_symlink(named, link, ec);
+        const Ran linked = render({ at, "-r", brief, "-o", link.string() });
+        P.eq("outputs.link_stays", linked.code == 0 && std::filesystem::is_symlink(link, ec) ? 1 : 0, 1);
+        P.eq("outputs.link_file_written", has(readText(juce::File(juce::String(named.string()))), "Render hash:") ? 1 : 0, 1);
+
+#if defined(__linux__)
+        const auto toFull = [&](const std::vector<std::string>& args) {
+            juce::StringArray a{ "/bin/sh", "-c", "exec \"$0\" \"$@\" > /dev/full", juce::String::fromUTF8(rendererPath().c_str()) };
+            for (const std::string& x : args)
+                a.add(juce::String::fromUTF8(x.c_str()));
+            Ran r;
+            juce::ChildProcess p;
+            if (p.start(a, juce::ChildProcess::wantStdErr))
+            {
+                r.out = p.readAllProcessOutput().toStdString();
+                p.waitForProcessToFinish(60000);
+                r.code = static_cast<int>(p.getExitCode());
+            }
+            return r;
+        };
+        const Ran metrics = toFull({ at, "-q", "-r", brief, "-m", "-" }), report = toFull({ at, "-r", brief }),
+                  fields = toFull({ work.getChildFile("spins").getFullPathName().toStdString(), "--list-fields" });
+        std::printf("a full stdout (exit %d, %d, %d): %s", metrics.code, report.code, fields.code, metrics.out.c_str());
+        P.eq("outputs.stdout_full", metrics.code == 1 && report.code == 1 && fields.code == 1 && has(metrics.out, "cannot write to stdout")
+                                        ? 1 : 0, 1);
+#else
+        probe::skip(P, "outputs.stdout_full", "no /dev/full on this platform");
+#endif
+    }
+#endif
 
     // ---- MORE ---------------------------------------------------------------------------------------------------------
     {
