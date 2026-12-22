@@ -47,7 +47,8 @@
 //
 // One folder, one instance: start() locks it (.fmsync-lock: flock, released when the process ends), and a folder
 // another instance holds is passed over for "<name> 2", "<name> 3", ... (one that cannot be locked at all is an
-// error); the manifest lets a folder edited while no instance synced it be taken back three-way when one starts again
+// error); one that went away with its disk is locked again when it is back, and left alone while another instance has
+// it; the manifest lets a folder edited while no instance synced it be taken back three-way when one starts again
 // (an edit in the folder lands, an edit on both sides is a conflict). The folder is the instance's: a project opened,
 // a state loaded or an example started change the draft, and the folder follows as for any edit of the plugin's (a
 // save in the folder the sync has not taken by then is a conflict, never lost).

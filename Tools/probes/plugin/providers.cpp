@@ -7,6 +7,8 @@
 //             query or fragment; no slash at the end), its origin, host and path; the presets by their address; an
 //             address the system reads otherwise never local (a leading zero, hex, a short form, a trailing dot; a
 //             backslash, a '%', a bracket left open or followed by a name, a port that is no number), the plain ones are
+//   JSON      a server's text nested 200,000 deep is no JSON (plugin/Json.h), where juce::JSON's own parse would use up the
+//             stack; one as deep as any answer reads
 //   STORE     another provider's key sealed and bound to its server: read back for that origin only, never in clear
 //             in its file or its name; an Anthropic key refused for another provider; forgotten
 //   DEFAULT   a new chat talks to Anthropic, as before: its provider, its name, a key needed
@@ -405,6 +407,10 @@ PROBE(plugin, providers)
                                                  "http://[fd12:3456::1]:8080/v1", "http://[FC00::1]/v1", "http://studio.local:1234/v1",
                                                  "http://my.localhost/v1", "https://api.example.com:8443/v1", "https://8.8.8.8/v1" }) ? 1 : 0, 1);
     }
+
+    // ---- JSON ------------------------------------------------------------------------------------------------------------
+    P.eq("json.too_deep", claude::parseJson(std::string(200000, '[')).isVoid() ? 1 : 0, 1);
+    P.eq("json.as_answers", claude::parseJson(std::string(20, '[') + "7" + std::string(20, ']')).isArray() ? 1 : 0, 1);
 
     // ---- STORE -----------------------------------------------------------------------------------------------------------
     {

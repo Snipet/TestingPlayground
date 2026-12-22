@@ -1244,7 +1244,8 @@ place (its `products/<key>.cmake`, and its names in the docs).
   change over it, and a draft file that becomes a copy is written over quietly when the folder's is as last agreed.
   Two names equal but for case are one file on the Mac's and Windows' disks: no copy, and no write of a draft file, goes
   over a file the listing spells otherwise (`twinOf`), and removals come before writes.
-  One instance a folder (`.fmsync-lock`, flock); the folder is the instance's, so a project opened or a state loaded
+  One instance a folder (`.fmsync-lock`, flock; taken again when a folder that went with its disk is back); the folder is
+  the instance's, so a project opened or a state loaded
   flows out as any edit (a save not yet taken is then a conflict). The audio thread never sees any of it; the editor
   reads it through `EditorPort::folder` and `folderRevision`. Probes never launch an app: `openFolder` goes to
   `Processor::setFolderLauncher`'s hook, and the default refuses under a probe's sandbox.

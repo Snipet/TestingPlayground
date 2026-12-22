@@ -26,6 +26,7 @@
 // line by line in find's own case, never a netlist's *@ line, in one file or every file: all or none, at most
 // kMaxReplaced, in one chatSetDraftIf of every file it read.
 #include "plugin/ChatAgent.h"
+#include "plugin/Json.h"
 
 #include "dsp/Regex.h"
 #include "dsp/TextDiff.h"
@@ -1134,7 +1135,7 @@ namespace playground
             // as the list. A diff never starts with [.
             if (filesVar.isString() && filesVar.toString().trimStart().startsWithChar('['))
             {
-                const juce::var list = juce::JSON::parse(filesVar.toString());
+                const juce::var list = json::parse(filesVar.toString());
                 if (!list.isArray())
                     return fail("files is a list of files or a unified diff: this string starts with [ but is no JSON list. Nothing "
                                 "was changed.");

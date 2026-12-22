@@ -90,8 +90,9 @@
 //            is in flight stays open, the version saved all the same; a version added to the large project while a
 //            small one is open lands (the poll after the saver is done, alone) with no file read on the message thread
 //            and under a twentieth of saveVersion's CPU, the large one then open and the chats' owner its id; the version
-//            open opened again mid-save stays open as opened, not edited; a processor that goes with a save in flight
-//            and one more asked for saves both, in turn
+//            open opened again mid-save stays open as opened, not edited; a version opened, or an example started
+//            afresh, saved or run again before its compile has landed: its own dials, or the defaults; a processor that
+//            goes with a save in flight and one more asked for saves both, in turn
 //   FULL     a save on a full disk (DiskFaults.h: the write cut short), and a preset's: refused in words, the project's
 //            file as it was and loading, nothing left beside it; the view's the same, its stars kept
 //   WHOLE    a project saved many times while another thread asks for its presets and the listing: never missing
@@ -1495,6 +1496,29 @@ PROBE(plugin, projects)
             const std::optional<ps::Project> made = ps::load("Fresh");
             P.near("async.fresh_saved_first", fresh && made ? at(made->latest().dials, "mixed") : -1.0, 3.0, 1e-3);
             P.near("async.fresh_saved_second", fresh && made ? at(made->latest().dials, "toned") : -1.0, 4.0, 1e-3);
+            // A version opened, and an example started afresh, then RUN with a change before poll() saw either's compile:
+            // the program that plays takes the version's own dials, and the defaults, never those of the one before.
+            const auto runEdited = [&](const char* as) {
+                pg::Draft more = qp.draft();
+                more.files[0].text += "// run at once\n";
+                qp.setDraft(more);
+                qp.run(more.files);
+                q.settle();
+                q.poll();
+                const bool kept = qp.running() == more.files && qp.startSave(as, w);
+                q.settle();
+                return kept ? ps::load(as) : std::optional<ps::Project>();
+            };
+            const bool wide = qp.openProject("Turned", 2, w);
+            q.settle();
+            q.poll();
+            const bool back = wide && qp.openProject("Turned", 1, w);
+            const std::optional<ps::Project> ranOpened = runEdited("Turned");
+            P.near("async.opened_then_run_dial", back && ranOpened ? at(ranOpened->latest().dials, "mixed") : -1.0, 8.0, 1e-3);
+            qp.startAfresh(two, "a probe's program");
+            const std::optional<ps::Project> ranFresh = runEdited("Fresh");
+            P.near("async.fresh_then_run_first", ranFresh ? at(ranFresh->latest().dials, "mixed") : -1.0, 3.0, 1e-3);
+            P.near("async.fresh_then_run_second", ranFresh ? at(ranFresh->latest().dials, "toned") : -1.0, 4.0, 1e-3);
             for (const char* n : { "Turned", "Fresh" })
                 (void)qp.deleteProject(n, w);
         }

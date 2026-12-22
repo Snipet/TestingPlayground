@@ -1472,10 +1472,16 @@ namespace playground
             // A version's program (or a preset's): its dials, by name, once it compiled (an older request's result
             // waits for its own); a fresh start's (an example's, RANDOM's): every dial at its default, as in a new
             // instance. Those slots take them in place of the carry, each written once.
+            // One run again before poll() saw it (RUN pressed at once, or Claude's run) gives them to the program that
+            // landed in its place, which is that version or example as edited since.
+            const bool later = s.ok && !ab_.st.on && abEnding_ == 0
+                            && s.request > std::max({ dialsRequest_, defaultsRequest_, abDialsRequest_ });
+            const bool opened = s.ok && dialsRequest_ != 0 && (s.request == dialsRequest_ || (later && dialsRequest_ > defaultsRequest_));
+            const bool afresh = s.ok && defaultsRequest_ != 0 && (s.request == defaultsRequest_ || (later && defaultsRequest_ > dialsRequest_));
             Given given;
-            if (s.ok && dialsRequest_ != 0 && s.request == dialsRequest_)
+            if (opened)
                 given = givenByName(s.controls, s.panel.options, projectDials_);
-            else if (s.ok && defaultsRequest_ != 0 && s.request == defaultsRequest_)
+            else if (afresh)
             {
                 for (int c = 0; c < kMaxControls; ++c)
                     if (const Control& k = s.controls[static_cast<std::size_t>(c)]; k.used)
@@ -1536,7 +1542,7 @@ namespace playground
             }
             if (defaultsRequest_ != 0 && s.request >= defaultsRequest_)
             {
-                if (s.ok && s.request == defaultsRequest_)
+                if (afresh)
                     setDialsToDefaults(s.controls);              // the unused slots' too
                 defaultsRequest_ = 0;
             }

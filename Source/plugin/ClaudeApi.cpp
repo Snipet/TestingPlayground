@@ -1,6 +1,8 @@
 // Source/plugin/ClaudeApi.cpp: see ClaudeApi.h.
 #include "plugin/ClaudeApi.h"
 
+#include "plugin/Json.h"
+
 #include "fminus/Lang.h"
 
 #include <algorithm>
@@ -25,7 +27,7 @@ namespace playground::claude
     juce::var parseJson(const std::string& text)
     {
         juce::var v;
-        if (juce::JSON::parse(juce::String::fromUTF8(text.data(), static_cast<int>(text.size())), v).failed())
+        if (json::parse(juce::String::fromUTF8(text.data(), static_cast<int>(text.size())), v).failed())
             return {};
         return v;
     }
@@ -733,7 +735,7 @@ namespace playground::claude
             {
                 // The API's own call: its input as it streamed (valid; kept as the API wrote it).
                 juce::var input;
-                if (b.json.empty() || !juce::JSON::parse(juce::String::fromUTF8(b.json.c_str()), input).wasOk()
+                if (b.json.empty() || !json::parse(juce::String::fromUTF8(b.json.c_str()), input).wasOk()
                     || input.getDynamicObject() == nullptr)
                     input = b.object.getProperty("input", juce::var(new juce::DynamicObject()));
                 bo->setProperty("input", input);
@@ -752,7 +754,7 @@ namespace playground::claude
                 // Streamed eagerly: the API did not validate the input, so it is parsed strictly here.
                 juce::var input;
                 const bool ok = b.json.empty()
-                             || (oneObject(b.json) && juce::JSON::parse(juce::String::fromUTF8(b.json.c_str()), input).wasOk());
+                             || (oneObject(b.json) && json::parse(juce::String::fromUTF8(b.json.c_str()), input).wasOk());
                 if (b.json.empty())
                     input = juce::var(new juce::DynamicObject());
                 if (!ok || input.getDynamicObject() == nullptr)

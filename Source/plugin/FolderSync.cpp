@@ -509,21 +509,27 @@ namespace playground
             if (fs::is_directory(folder_, ec))           // else away with the disk it is on: said below
                 note("the folder was gone: made again", now);
         }
-        std::map<std::string, Stat> l;
-        if (!list(d, l))
-        {
-            // No descriptor left, a disk away for a moment: never an empty folder. Its files are what they were until
-            // it is read again, and has held still again.
-            std::vector<std::string> unread{ "the folder could not be read" };
-            if (conditions_ != unread)
+        // Left alone until a later look, with why.
+        const auto rest = [&](const char* words) {
+            std::vector<std::string> said{ words };
+            if (conditions_ != said)
             {
-                conditions_ = std::move(unread);
+                conditions_ = std::move(said);
                 bump();
             }
             lookedOnce_ = false;
             nextLook_ = now + kPollSeconds;
             return false;
-        }
+        };
+        // The lock went with a folder that could not be made again (its disk away): taken again now that there is one,
+        // unless another instance took the folder meanwhile, whose it is until that one lets it go.
+        if (std::string ignored; lockFd_ < 0 && lock(folder_, ignored) == Lock::held)
+            return rest("another instance is using the folder");
+        std::map<std::string, Stat> l;
+        // No descriptor left, a disk away for a moment: never an empty folder. Its files are what they were until it is
+        // read again, and has held still again.
+        if (!list(d, l))
+            return rest("the folder could not be read");
         if (!lookedOnce_ || l != listing_)
         {
             listing_ = std::move(l);

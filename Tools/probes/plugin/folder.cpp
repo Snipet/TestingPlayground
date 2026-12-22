@@ -54,7 +54,8 @@
 //            the disk will not let be written again is kept aside once, whatever it holds
 //   UNREAD   (POSIX: no descriptor left) a folder that cannot be listed is no empty one: the draft untouched, a note
 //            until it can be, and a save then lands; it is looked at every kPollSeconds, an edit waiting or not, and one
-//            away with no place to make it again is said once
+//            away with no place to make it again is said once; back, it is locked again, and left alone while another
+//            instance has it
 //   LOCKED   a file the plugin deletes that the folder cannot let go of never comes back into the draft; it is noted, and
 //            removed once it can be
 //   WATCH    macOS, FSEvents: a save lands well before the look kept for a missed event (kWatchedSeconds); elsewhere
@@ -956,8 +957,22 @@ PROBE(plugin, folder)
         std::printf("a folder away for 2 s, an edit waiting: %llu revisions\n", static_cast<unsigned long long>(far.revision() - from));
         P.eq("unread.away_said_once", noted(far.state(""), "the folder could not be read") && !noted(far.state(""), "made again")
                                           && far.revision() - from <= 1u && g.writes == 0 ? 1 : 0, 1);
-        far.stop();
+        // Back while another instance has it: that one's, untouched; then this one's again, its lock with it.
         fs::remove(home, ec);
+        fs::rename(away, home, ec);
+        Fake h;
+        h.draft = g.draft;
+        pg::FolderSync other(h.plugin()), third(h.plugin());
+        const bool taken = other.start(home, "Far", t, why) && other.state("").name == "Far";
+        for (const double end = t + 2.0; t < end; t += 0.05)
+            far.pass(t);
+        P.eq("unread.back_in_use", taken && noted(far.state(""), "another instance is using the folder") && g.writes == 0 ? 1 : 0, 1);
+        other.stop();
+        passFor(far, t, 2.0);
+        P.eq("unread.back_locked", !noted(far.state(""), "another instance") && third.start(home, "Far", t, why)
+                                       && third.state("").name == "Far 2" ? 1 : 0, 1);
+        third.stop();
+        far.stop();
     }
 #endif
 

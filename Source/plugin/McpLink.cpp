@@ -1,5 +1,6 @@
 // Source/plugin/McpLink.cpp: see McpLink.h.
 #include "plugin/McpLink.h"
+#include "plugin/Json.h"
 
 #include "mcp/McpProtocol.h"
 #include "mcp/McpTarget.h"
@@ -401,7 +402,7 @@ namespace playground
     {
         try
         {
-            const juce::var request = juce::JSON::parse(juce::String::fromUTF8(line.c_str()));
+            const juce::var request = json::parse(juce::String::fromUTF8(line.c_str()));
             juce::var reply = replyTo(request.getProperty("id", juce::var()));
             reply.getDynamicObject()->setProperty("error", juce::String::fromUTF8(failure::sentence("answering").c_str()));
             answer(client, reply);
@@ -415,7 +416,7 @@ namespace playground
     void McpLink::request(const std::shared_ptr<Client>& client, const std::string& line)
     {
         failure::at("request");
-        const juce::var request = juce::JSON::parse(juce::String::fromUTF8(line.c_str()));
+        const juce::var request = json::parse(juce::String::fromUTF8(line.c_str()));
         const juce::var id = request.getProperty("id", juce::var());
         const juce::String method = request["method"].toString();
         const juce::var params = request["params"];
