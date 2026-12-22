@@ -32,7 +32,8 @@
 //   SIDES    both channels count: an instrument whose right channel is its left inverted reads the pitch, the centroid,
 //            the partials and the pitch line of one whose channels are alike, an effect that inverts one or puts its
 //            distortion out of phase in the two the THD+N and the centroid of one that treats both alike; one silent
-//            channel is 100 dB or more out of balance to its side, and a check for a balance near 0 fails
+//            channel is 100 dB or more out of balance to its side, and a check for a balance near 0 fails; dc is the larger
+//            channel's, opposite offsets never none
 //   SHORT    an effect's thd_db over a window too short to part the sine's second harmonic from it is not measured, saying
 //            why, in the report too, and over 0.1 s it reads within a dB of the whole held part's
 //   CLICKS   measure's click metric and trace's click finding agree: a sound with a step every 40 ms (an engine's
@@ -44,11 +45,10 @@
 //            stretches(): two notes and a bend cut where the lowest key or the wheel changes, each with the key above;
 //            a window's parts no held span covers the key sounding there, else the key released last, else (before
 //            any note-on) the one given; the wheel's moves within a cent of each other one stretch, bent by their mean;
-//            a recording that ends with a key down is measured to its end (its release and voice end not measured, saying
-//            why) and one that ends in All Notes Off to that (its level and release a released note's), an earlier note
-//            released or not; voice_end_s the same in blocks of
-//            64 and 8192; a silent voice's pitch_cents, and two notes' inharmonic_db and chord_peak_db, not measured,
-//            saying why
+//            a recording that ends with a key down is measured to its end, or that of a dial's move after it (its release
+//            and voice end not measured, saying why) and one that ends in All Notes Off to that (its level and release a
+//            released note's), an earlier note released or not; voice_end_s the same in blocks of 64 and 8192; a silent
+//            voice's pitch_cents, and two notes' inharmonic_db and chord_peak_db, not measured, saying why
 //   WINDOW   a request's window, at 48 and 192 kHz: an instrument's voice that sounds on after a short note (a sine for
 //            its first second, sixteen harmonics after) measured over 1.5 to 2.5 s reads the bright part (its centroid
 //            within 5 % of the harmonics' power centroid, its RMS and its pitch), where the held part reads the sine;
@@ -1225,6 +1225,23 @@ PROBE(dsp, metrics)
             P.near("sides.wide_thd_db", at(wide.values, "thd_db"), at(alike.values, "thd_db"), 1.0);
             P.near("sides.inverted_centroid", at(inverted.values, "centroid_out_hz"), at(alike.values, "centroid_out_hz"), 1.0);
         }
+        // An offset in each channel, opposite: the larger one's, with its sign, where the two together cancel.
+        const auto offset = [&](double l, double r) {
+            const std::string add = "left[i] += " + lit(l) + "; right[i] += " + lit(r) + ";";
+            ms::Request d = q;
+            d.want = { "dc" };
+            return at(measured(pg::singleFile(kInstrument ? "module Voice\n{\n    bool held;\n    void start(float note, float v) { held = "
+                                                            "true; }\n    void stop() { held = false; }\n    bool process(float* restrict left, "
+                                                            "float* restrict right, int n)\n    {\n        for (int i = 0; i < n; ++i) { "
+                                                            + add + " }\n        return held;\n    }\n};\n"
+                                                          : "module Effect\n{\n    void process(float* restrict left, float* restrict right, "
+                                                            "int n)\n    {\n        for (int i = 0; i < n; ++i) { "
+                                                            + add + " }\n    }\n};\n"),
+                               48000.0, d).values, "dc");
+        };
+        P.near("sides.opposite_dc", std::fabs(offset(0.2, -0.2)), 0.2, 1e-3);
+        P.near("sides.larger_dc", offset(0.1, -0.2), -0.2, 1e-3);
+        P.near("sides.alike_dc", offset(-0.1, -0.1), -0.1, 1e-3);
         // One channel alone: out of balance as far as the metric goes, never "0 dB, balanced".
         const auto only = [&](double l, double r) {
             ms::Check c{ "Balanced", {}, q, ms::DialsFrom::current, {} };
@@ -1409,10 +1426,12 @@ PROBE(dsp, metrics)
         // A recording (its MIDI, and the transport sent at its end): a note of a -12 dBFS sine from 0.5 s, never let go in
         // its 2 s (a note released at 0.2 s before it or not), or ended by All Notes Off at 1.5 s, reads as one released.
         const pg::Sources tone = pg::singleFile(toneVoice(440.0, 0.25));
-        const auto recorded = [&](const pg::Sources& program, std::vector<std::pair<std::size_t, pg::Event>> events) {
+        const auto recorded = [&](const pg::Sources& program, std::vector<std::pair<std::size_t, pg::Event>> events,
+                                  std::vector<ms::DialMove> moves = {}) {
             ms::Request q;
             q.tailSeconds = 0.3f;
             q.events = std::move(events);
+            q.automate = std::move(moves);
             pg::Transport t;
             t.known = t.playing = true;
             q.transport = { { 0, t }, { 96000, t } };
@@ -1431,8 +1450,16 @@ PROBE(dsp, metrics)
         P.near("held.key_down_peak_db", at(down.values, "peak_db"), 20.0 * std::log10(0.25), 0.05);
         P.eq("held.key_down_no_release", down.values.count("release_s") == 0 && down.values.count("voice_end_s") == 0
                                                  && down.unmeasured.count("release_s") != 0 && down.unmeasured.count("voice_end_s") != 0
-                                                 && has(down.report, "to the recording's end, a key still down (2.00 s)")
+                                                 && has(down.report, "to the end of what it plays, a key still down (2.00 s)")
                                                  && has(down.report, "Release: not measured, a key is still down") ? 1 : 0, 1);
+        // A dial moved after the recording's end: the key is held through it, and the words give where that ends.
+        std::string dialled = toneVoice(440.0, 0.25);
+        dialled.replace(dialled.find("* g * env"), 9, "* gain[0] * g * env");
+        dialled.insert(dialled.find("    float rate"), "    param float gain [[fminus::range(0, 1)]] [[fminus::default(1)]];\n");
+        const ms::Result past = recorded(pg::singleFile(dialled), { { 24000, on } }, { { "gain", 2.1, 0.5f, 0.4 } });
+        std::printf("a recording with a key down, a dial moved after it: %s", past.report.c_str());
+        P.eq("held.key_down_move_after", past.values.count("release_s") == 0
+                                                 && has(past.report, "to the end of what it plays, a key still down (2.50 s)") ? 1 : 0, 1);
         P.ge("held.key_down_after_another_hz", at(after.values, "centroid_hz"), 900.0);
         P.near("held.all_notes_off_rms_db", at(cut.values, "rms_db"), rms, 0.05);
         P.near("held.all_notes_off_release_s", at(cut.values, "release_s"), 0.05, 0.011);

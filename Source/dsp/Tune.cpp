@@ -418,13 +418,15 @@ namespace playground::measure
 
         // A few points spread over the ranges, then Nelder-Mead from the best; when it settles, the sequence's next few
         // points and again from the best, until goOn() says stop. Each round renders points no round has, so a score flat
-        // about the best (a click, a release that never ends: the same everywhere but where it goes) ends no search.
+        // about the best (a click, a release that never ends: the same everywhere but where it goes) ends no search. goOn()
+        // changes in a render alone, so the rounds have a bound of their own: a dial whose range a float cannot hold (its
+        // place in it no number) makes every point one seen before, and no round of it renders.
         const int spread = std::min(static_cast<int>(2 * n + 2), budget / 5);
         int point = 1;                                   // the sequence's next
         for (; point <= spread && goOn(); ++point)
             evaluate(halton(point, n));
         double step = 0.2;
-        for (int restart = 0; goOn(); ++restart)
+        for (int restart = 0; restart < budget && goOn(); ++restart)
         {
             if (restart > 0)
                 for (std::size_t k = 0; k <= n && goOn(); ++k)
@@ -499,16 +501,16 @@ namespace playground::measure
         // The outcome in words: the goals met of those searched for (one left out, `unmeasured`, is never met).
         const int metCount = static_cast<int>(std::count(out.bestMet.begin(), out.bestMet.end(), true));
         const int metBefore = static_cast<int>(std::count(out.startMet.begin(), out.startMet.end(), true));
-        const int searched = static_cast<int>(std::count_if(request.goals.begin(), request.goals.end(), [&](const Goal& g) {
+        out.searched = static_cast<int>(std::count_if(request.goals.begin(), request.goals.end(), [&](const Goal& g) {
             return unmeasured.count(g.metric) == 0;
         }));
-        const int left = static_cast<int>(request.goals.size()) - searched;
+        const int left = static_cast<int>(request.goals.size()) - out.searched;
         std::string t = "Tuned " + std::to_string(n) + " dial" + (n == 1 ? "" : "s") + " in " + std::to_string(out.renders)
                       + " render" + (out.renders == 1 ? "" : "s") + " (" + seconds2(out.seconds)
                       + (out.timedOut ? ", stopped at the time limit: the best so far" : out.stopped ? ", stopped by the user" : "") + "): " + std::to_string(metCount) + " of "
-                      + std::to_string(searched) + " goals met (" + std::to_string(metBefore) + " as the dials were"
+                      + std::to_string(out.searched) + " goals met (" + std::to_string(metBefore) + " as the dials were"
                       + (left > 0 ? "; " + std::to_string(left) + " left out, below" : std::string()) + ").\n";
-        if (metBefore == searched && out.renders == 1)
+        if (metBefore == out.searched && out.renders == 1)
             t = std::string("Every goal ") + (left > 0 ? "measured " : "")
               + "is met already, as the dials are (1 render): nothing to tune.\n";
         t += "Dials:";

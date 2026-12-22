@@ -5781,7 +5781,7 @@ namespace playground
                 out += "The dials are left as they were: nothing better was found.";
             else
                 out += "The dials are left as they were (apply was false): set_dial sets them.";
-            note("tuned " + tuned + ": " + std::to_string(met) + " of " + std::to_string(t.bestMet.size()) + " goals met in "
+            note("tuned " + tuned + ": " + std::to_string(met) + " of " + std::to_string(t.searched) + " goals met in "
                  + std::to_string(t.renders) + " renders" + (dropped ? ", stopped by Claude Desktop (the dials kept)"
                                                              : t.timedOut ? ", stopped at the time limit" : ""));
             return out;

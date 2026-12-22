@@ -364,8 +364,8 @@ namespace playground::measure
                                                   // makes it longer (0: length); a call ends there (render())
         std::size_t heldUntil = 0;                // the last note-off, or All Notes Off with a key down (an effect: its
                                                   // input's end)
-        bool keyDown = false;                     // a recording that ends with a key still down: heldUntil is its end,
-                                                  // where no note-off comes
+        bool keyDown = false;                     // a recording that ends with a key still down, which no note-off ends:
+                                                  // heldUntil is its end, or the last of the request's moves after it
         std::size_t firstNote = 0;                // the first note-on
         std::vector<std::pair<std::size_t, Event>> events;          // the MIDI, by sample (Event::offset unused)
         // The transport the host sends with the first block at or after its sample; `here`: at the position the

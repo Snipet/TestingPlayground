@@ -72,6 +72,7 @@ namespace playground::measure
         Metrics startValues, bestValues;          // the goals' metrics there
         double startScore = 0.0, bestScore = 0.0;
         std::vector<bool> startMet, bestMet;      // each goal's
+        int searched = 0;                         // the goals it searched for: all but those left out (above), never met
         struct SweepRow
         {
             float value = 0.0f;                   // the swept dial's plain value

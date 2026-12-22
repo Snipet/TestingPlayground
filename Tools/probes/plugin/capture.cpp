@@ -1038,7 +1038,7 @@ PROBE(plugin, capture)
             const juce::var down = object({ { "phrase", "capture" }, { "from", 0.0 }, { "to", keyDownTo } });
             const std::string text = textOf(r.rec.chatAgent().mcpCall("measure_output", object({ { "scenario", down } })));
             std::printf("replay, a part to %.3f s, a key down:\n%s", keyDownTo, text.c_str());
-            P.eq("replay.key_down_at_the_end", keyDownTo > 0.0 && has(text, "to the recording's end, a key still down (")
+            P.eq("replay.key_down_at_the_end", keyDownTo > 0.0 && has(text, "to the end of what it plays, a key still down (")
                                                    && has(text, "Held: peak ") && !has(text, "Held: peak silent") ? 1 : 0, 1);
         }
         // The user's marks as the part's ends: the part between them.

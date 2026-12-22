@@ -19,15 +19,17 @@
 //            (gain) turned up and names that dial alone (not one at its default, nor one it fixes itself); the same
 //            check from its snapshot or the defaults passes, and from a snapshot it fails names the dial moved since; at
 //            two rates, a program whose init stops at one of them has the checks there not measured, naming the access
-//            that stopped it, and the other's measured, whichever comes first
+//            that stopped it, and the other's measured, whichever comes first, and with no check but those there still says so
+//            (never that it does not compile)
 //   TUNE     tune_dials finds a level for an RMS, a release for a release time (an instrument), a gain for a gain and
 //            a drive for a THD+N (an effect), each goal met within its budget; two dials at once; goals met already
 //            take one render; an int, a name the program has not and an empty request are refused; progress can stop
 //            it; the same request gives the same dials; an effect's window after its test signals leaves a goal on them
 //            out of the search, and with no other goal does not search, saying why (an instrument's two notes the same for
 //            a goal that takes one); a goal flat but over the top fifth of a dial (a click there gone) is found within the
-//            budget, and one out of reach spends it, saying so; from a silent start (the level dial at 0) a goal its
-//            silence leaves unmeasured is searched for
+//            budget, and one out of reach spends it, saying so; a dial whose range a float cannot hold ends the search
+//            (every point of it is one seen); from a silent start (the level dial at 0) a goal its silence leaves
+//            unmeasured is searched for
 //   SWEEP    tune_dials' sweep: the level dial over three values, a row each in their order, its metric 10 dB apart,
 //            one render each, nothing set, the same twice; a judged goal marks each cell and names the values that meet
 //            every goal, or the nearest; an int's A/B (the synth's saw brighter than its sine); an unknown dial (every
@@ -769,7 +771,8 @@ PROBE(dsp, tune)
                                                       && since[0].away[0].now == fine && since[0].away[0].reference == up ? 1 : 0, 1);
 
         // At two rates, a program that plays at one of them only: the checks at the other not measured, for the access
-        // that stopped its init there, those at this one measured, whichever is asked first; no word of a compile.
+        // that stopped its init there, those at this one measured, whichever is asked first; no word of a compile. So too
+        // with no check but those at the rate it stops at: it may play at the plugin's.
         ms::Check slow{ "At 48 kHz", atMost("alerts", 0.5), base, ms::DialsFrom::current, {} };
         ms::Check fast = slow;
         fast.request.rate = 192000.0;
@@ -786,6 +789,13 @@ PROBE(dsp, tune)
                          && at192.text.rfind("not measured: at 192000 Hz the program does not play: ", 0) == 0
                          && at192.text.find("191999") != std::string::npos && at192.text.find("line") != std::string::npos ? 1 : 0, 1);
         }
+        std::string whyAlone;
+        const std::vector<ms::CheckResult> alone =
+            ms::evaluate(pg::singleFile(kInstrument ? kSizedVoice : kSizedEffect), { fast }, {}, &whyAlone);
+        std::printf("a check at 192 kHz alone: %s; errors: '%s'\n", alone[0].text.c_str(), whyAlone.c_str());
+        P.eq("checks.rate_that_stops_alone", !alone[0].measured && whyAlone.empty()
+                                                 && alone[0].text.rfind("not measured: at 192000 Hz the program does not play: ", 0) == 0
+                                                 && alone[0].text.find("191999") != std::string::npos ? 1 : 0, 1);
     }
 
     // ---- TUNE ----------------------------------------------------------------------------------------------------------
@@ -868,6 +878,7 @@ PROBE(dsp, tune)
             const ms::TuneResult h = ms::tune(files(), gone);
             report("window after the signals, and the alerts", h);
             P.eq("tune.window_unmeasured_left_out", h.error.empty() && h.renders == 1 && h.bestMet.size() == 2 && h.bestMet[1]
+                                                        && h.searched == 1
                                                         && h.text.find("- sine_gain_db (") != std::string::npos
                                                         && h.text.find("): not measured, the window starts after the sine and the noise end "
                                                                        "(hold_seconds, 1.00 s): left out of the search.") != std::string::npos
@@ -909,6 +920,15 @@ PROBE(dsp, tune)
         report("out of reach", spent);
         P.eq("tune.out_of_reach_spends_budget", spent.renders == 40 && spent.text.find("Not every goal was met within 40 renders") != std::string::npos
                                                     ? 1 : 0, 1);
+        // A dial whose range a float cannot hold (its width is infinite) has no place in it: every point is one seen, so the
+        // search ends after its first render, with no time limit and nothing to stop it.
+        std::string wide = kInstrument ? kHardVoice : kHardEffect;
+        const std::string narrow = "param float clear [[fminus::range(0, 1)]] [[fminus::default(0.1)]]";
+        wide.replace(wide.find(narrow), narrow.size(), "param float clear [[fminus::range(-2e38, 2e38)]] [[fminus::default(2e38)]]");
+        const ms::TuneResult ended = ms::tune(pg::singleFile(wide), flat);
+        report("a range past a float", ended);
+        P.eq("tune.range_past_a_float_ends", ended.error.empty() && ended.renders == 1 && !ended.stopped && ended.bestMet.size() == 1
+                                                 && !ended.bestMet[0] ? 1 : 0, 1);
         // The level at 0: the first render is silent, so its wobble is not measured, which the level changes: searched for,
         // beside a goal it measures too, and with none.
         ms::TuneRequest quietStart;
@@ -937,7 +957,7 @@ PROBE(dsp, tune)
             two.goals = { atMost("inharmonic_db", -6.0), atMost("chord_peak_db", 0.0) };
             const ms::TuneResult c = ms::tune(files(), two);
             report("two notes", c);
-            P.eq("tune.one_note_stops", c.renders == 1 && c.error.rfind("Nothing to tune for: inharmonic_db is not measured in this render: "
+            P.eq("tune.one_note_stops", c.searched == 0 && c.renders == 1 && c.error.rfind("Nothing to tune for: inharmonic_db is not measured in this render: "
                                                                         "it takes one note", 0) == 0 ? 1 : 0, 1);
         }
     }

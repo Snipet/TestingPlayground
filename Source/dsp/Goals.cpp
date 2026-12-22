@@ -157,12 +157,10 @@ namespace playground::measure
             return *s;
         };
         std::string cut;                                     // a render cancelled: it and those after it not measured
-        // The program does not compile, or stops as it begins at the one rate asked: none is measured. One whose init
-        // stops at a rate (Session::initStopped) may play at another: each check then says so of its own, below.
-        const bool oneRate = std::all_of(checks.begin(), checks.end(),
-                                         [&](const Check& c) { return c.request.rate == checks.front().request.rate; });
+        // The program does not compile: none is measured. One whose init stops at a rate (Session::initStopped) compiles,
+        // and may play at another (the plugin's): each check at that rate says so of its own, below.
         if (Session& first = sessionFor(checks.front().request.rate);
-            !first.compiled() && (oneRate || first.initStopped() == Patch::Method::none))
+            !first.compiled() && first.initStopped() == Patch::Method::none)
         {
             for (CheckResult& r : out)
                 r.text = "not measured: the program does not compile";

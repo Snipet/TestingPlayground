@@ -448,8 +448,8 @@ namespace playground::soundpicture
                   + "Top: the waveform, " + (v.stereo ? "left in blue and right in orange, " : "left and right the same, ")
                   + "on a scale that fits its peak (the labels at the left), and the level in green (RMS over 10 ms; 0 "
                     "dBFS at the top to -60 at the bottom, the labels at the right)."
-                  + (v.heldUntil > 0.0 ? std::string(kInstrument ? " The dashed pink line is the note-off (or where a "
-                                                                   "recording ends with a key down)."
+                  + (v.heldUntil > 0.0 ? std::string(kInstrument ? " The dashed pink line is the note-off (or, a key still "
+                                                                   "down, the end of what plays)."
                                                                  : " The dashed pink line is where the input stops.")
                                        : std::string())
                   + (window ? " The cyan lines (shaded on the waveform) are the window, " + windowWords

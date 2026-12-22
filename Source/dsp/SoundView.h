@@ -60,8 +60,8 @@ namespace playground::measure
         std::string errors;                       // the compiler's messages when it did not
         double rate = 48000.0;
         std::size_t length = 0;                   // samples rendered
-        double heldUntil = -1.0;                  // seconds: the note-off, or the end of a recording that ends with a
-                                                  // key down (an effect's input's end; -1 for none)
+        double heldUntil = -1.0;                  // seconds: the note-off, or with a key still down where a recording ends
+                                                  // the end of what plays (an effect's input's end; -1 for none)
         double windowFrom = -1.0, windowTo = -1.0;   // seconds: the window the spectrum and the RMS are over (-1: none)
         std::string title;                        // what played ("Note 48 (C3) at velocity 0.80, held 1.00 s, ...")
         std::string dials;                        // "cutoff 1200, resonance 0.3"

@@ -88,8 +88,9 @@ namespace playground::measure
             return n > 0 ? std::sqrt(e / static_cast<double>(n)) : 0.0;
         }
 
-        // Over spans (the held part): the RMS of both channels, the mean sample, the left/right correlation (1: mono, 0:
-        // unrelated, -1: out of phase) and the balance in dB (left's energy over right's).
+        // Over spans (the held part): the RMS of both channels, the larger channel's mean sample, signed (opposite offsets
+        // do not cancel), the left/right correlation (1: mono, 0: unrelated, -1: out of phase) and the balance in dB
+        // (left's energy over right's).
         double rmsOver(const Stereo& s, const std::vector<Span>& spans)
         {
             double e = 0.0;
@@ -102,12 +103,15 @@ namespace playground::measure
 
         double dcOver(const Stereo& s, const std::vector<Span>& spans)
         {
-            double m = 0.0;
+            double l = 0.0, r = 0.0;
             std::size_t n = 0;
             for (const auto& [from, to] : spans)
                 for (std::size_t i = from; i < to && i < s.size(); ++i, ++n)
-                    m += 0.5 * (static_cast<double>(s.l[i]) + s.r[i]);
-            return n > 0 ? m / static_cast<double>(n) : 0.0;
+                {
+                    l += s.l[i];
+                    r += s.r[i];
+                }
+            return n > 0 ? (std::fabs(r) > std::fabs(l) ? r : l) / static_cast<double>(n) : 0.0;
         }
 
         void stereoOver(const Stereo& s, const std::vector<Span>& spans, double& corr, double& balanceDb)
@@ -532,7 +536,7 @@ namespace playground::measure
             { "rms_db", "dBFS", "the RMS of both channels while held, DC and all", 1.0, false, 0.0 },
             { "lufs", "LUFS", "BS.1770 integrated loudness while held (under 0.4 s: one block)", 1.0, false, 0.0 },
             { "rms_a_db", "dBFS", "while held, rms_db A-weighted in the band", 1.0, false, 0.0 },
-            { "dc", "", "the mean sample while held", 0.002, false, 0.0 },
+            { "dc", "", "the mean sample while held (the larger channel's)", 0.002, false, 0.0 },
             { "correlation", "", "left against right while held: 1 mono, 0 unrelated, -1 out of phase", 0.05, false, 0.0 },
             { "balance_db", "dB", "left's energy over right's while held (+-120: one side silent)", 0.5, false, 0.0 },
             { "centroid_hz", "Hz", "the spectrum's power-weighted mean frequency in the band: how bright", 0.05, true, 1.0 },
@@ -608,7 +612,7 @@ namespace playground::measure
               "the same, but more than 6 bins of its Blackman-Harris frames (as long as the held part, to 2 s) from every "
               "multiple of 220 Hz: aliases, noise",
               3.0, false, 0.0 },
-            { "dc", "", "the sine's output mean sample while held", 0.002, false, 0.0 },
+            { "dc", "", "the sine's output mean sample while held (the larger channel's)", 0.002, false, 0.0 },
             { "correlation", "", "the sine's output, left against right while held: 1 mono, 0 unrelated, -1 out of phase",
               0.05, false, 0.0 },
             { "balance_db", "dB", "the sine's output, left's energy over right's while held (+-120: one side silent)", 0.5, false,
@@ -2469,7 +2473,8 @@ namespace playground::measure
                         break;
                 }
             }
-            // A recording that ends with a key down (a part of a take, a stop as a note sounds) holds it to its end.
+            // A recording that ends with a key down (a part of a take, a stop as a note sounds) holds it to its end, or to
+            // that of the request's own moves after it.
             if (recorded && heldCount > 0)
             {
                 tl.heldUntil = std::max(tl.heldUntil, lastChange(tl));
@@ -3099,8 +3104,8 @@ namespace playground::measure
 
         if constexpr (kInstrument)
         {
-            // The notes held together from the start (or the scenario's phrase): the held part ends at the last note-off (or
-            // where a recording ends with a key down: Timeline::heldUntil).
+            // The notes held together from the start (or the scenario's phrase): the held part ends at the last note-off (or,
+            // a key still down where a recording ends, with the last thing it plays: Timeline::heldUntil).
             const bool phrased = !request.phrase.empty() || !request.events.empty() || request.startKey();
             std::vector<int> notes;
             if (phrased)
@@ -3159,7 +3164,7 @@ namespace playground::measure
             }
             else
                 out += "Played: from the first note-on (" + seconds(static_cast<double>(from) / rate) + ") to "
-                     + (plan.keyDown ? "the recording's end, a key still down (" : "the last note-off (")
+                     + (plan.keyDown ? "the end of what it plays, a key still down (" : "the last note-off (")
                      + seconds(static_cast<double>(heldEnd) / rate) + "), then " + seconds(tail) + " more.\n";
 
             // The held part: each note from 50 ms after its note-on to its note-off (Measure.h), the spectra all of it;
