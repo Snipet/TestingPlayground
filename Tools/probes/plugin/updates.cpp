@@ -21,7 +21,8 @@
 //   SKIP      a skipped version is kept in app.json and the processor's newer is false for it; a later one shows again
 //   LOAD      a check made over an app.json it wrote reads its answer, latest, checkedMs and skipped, and asks nothing
 //   LOCK      two checks writing one app.json at once (one the answer, the other skipped), with a field neither knows
-//             (What's new's "seen"): neither's write is lost, the unknown field kept
+//             (What's new's "seen"): neither's write is lost, the unknown field kept; an app.json that is there and does
+//             not open (DiskFaults.h) is not written over: the change waits for the next write, every field kept
 //   PRICES    a good reply's prices handed to the usage ledger (usage::pricesInUse), its rows as the table takes them
 //             (the cache's defaults, a row without a price left out); an older table not taken
 //   LEDGER    end to end, the check to the Usage page (package 09's refresh): a ledger seeded with a model's requests,
@@ -42,6 +43,7 @@
 //             no (factory.json); Not now: updates later, the factory unasked, the offer not due again
 //   DOWNLOAD  openDownloadPage gives the site's fixed /download to the processor's hook, and opens nothing under a probe
 //             without one
+#include "DiskFaults.h"
 #include "Probe.h"
 
 #include "plugin/ChatAgent.h"
@@ -565,6 +567,26 @@ PROBE(plugin, updates)
         for (const juce::File& f : h.findChildFiles(juce::File::findFiles, false, "*.tmp"))
             temps += f.exists() ? 1 : 0;
         P.eq("lock.no_temporary_left", temps, 0);
+        if (const std::string no = probe::noUnreadable(); no.empty())
+        {
+            const juce::File file = h.getChildFile("app.json");
+            a->setAnswer(up::Answer::no);
+            (void)settle(*a);
+            const juce::String was = file.loadFileAsString();
+            {
+                const probe::Unreadable held(pg::files::pathOf(file.getFullPathName().toStdString()));
+                b->skip("0.6.0");
+                (void)settle(*b);
+            }
+            const bool same = file.loadFileAsString() == was;
+            b->setSeen("0.2.0");
+            (void)settle(*b);
+            const juce::var now = appJson(h);
+            P.eq("lock.unreadable_not_replaced", same && now["updates"].toString() == "no" && now["skipped"].toString() == "0.6.0"
+                                                     && now["seen"].toString() == "0.2.0" && static_cast<int>(now["future"]["a"]) == 1 ? 1 : 0, 1);
+        }
+        else
+            probe::skip(P, "lock.unreadable_not_replaced", no);
     }
 
     // ---- PRICES --------------------------------------------------------------------------------------------------------

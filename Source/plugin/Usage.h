@@ -162,7 +162,8 @@ namespace playground::usage
         void add(const Key& key, const Counts& counts);
         // The counts not written yet added to the file (read, added, written beside and renamed, under the folder's
         // .lock), on `today`. True when nothing waits any more; false (the counts kept for the next) when the lock or
-        // the write failed. A file that is not a ledger is kept beside as usage.json.bad, never added to.
+        // the write failed, or the file is there and cannot be read now (it is never written over). A file that is not a
+        // ledger is kept beside as usage.json.bad (.bad.2, .bad.3, ... after one there), never added to.
         bool flush(std::string_view today);
         bool flush() { return flush(usage::today()); }
         Snapshot snapshot(Range range, std::string_view today) const;
@@ -204,7 +205,8 @@ namespace playground::usage
     // so a flush and a reset can be seen failing; nothing else changes.
     void setWritesFailForTests(bool fail);
 
-    // The file's rows (none when it is missing or no ledger), and the JSON a set of rows is written as.
-    std::vector<Row> read(const std::filesystem::path& file, bool* damaged = nullptr);
+    // The file's rows (none when it is missing, no ledger: `damaged`, or there and not to be read now: `unread`), and the
+    // JSON a set of rows is written as.
+    std::vector<Row> read(const std::filesystem::path& file, bool* damaged = nullptr, bool* unread = nullptr);
     std::string write(const std::vector<Row>& rows);
 }

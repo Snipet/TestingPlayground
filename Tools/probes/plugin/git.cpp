@@ -34,7 +34,9 @@
 //            info); README.md and .gitattributes written once; one item a line in project.json; a second write removes
 //            what the first listed and the second has not, never a file it did not write nor one the list leaves out;
 //            a path that is a link refused, nothing written
-//   LINKS    the links file round-trips; a project renamed on disk keeps its link (by its id)
+//   LINKS    the links file round-trips; a project renamed on disk keeps its link (by its id); on a full disk (DiskFaults.h)
+//            a link is refused in words and the file as it was; one that is there and does not open is not written over:
+//            the links read stand, and another's is there afterwards
 //   CONNECT  a commit a version, in order, with its note, its date and its trailer; the link; linked twice refused; a
 //            remote that is not empty refused and the folder it made gone; a folder there already left as it was (a
 //            new one beside it); a remote that cannot be reached and a cancel each leave nothing made; the Git folder
@@ -60,6 +62,7 @@
 //            link run no git (a git that leaves a marker); a pull opens the new version when the project is open and
 //            unedited, and leaves it in the list when it is edited; a chosen git that is no git: the job says so; an
 //            exception planted in the job (fminus/Failure.h): failed in its words, and the next press runs
+#include "DiskFaults.h"
 #include "Probe.h"
 
 #include "fminus/Failure.h"
@@ -258,6 +261,47 @@ namespace
                 if (e.name == "Renamed")
                     seen = e.id;
             P.eq("links.rename_keeps", !seen.empty() && ps::linkOf(seen).has_value() ? 1 : 0, 1);
+            const fs::path linksFile = storeA / ps::kLinksFile;
+            ps::Link other = l;
+            other.id = "8c1f4e2a-0b3c-4d5e-8f90-123456789abc";
+            other.folder = "Other-8c1f4e2a";
+            const std::string was = readFile(linksFile);
+            if (const std::string no = probe::noFullDisk(); no.empty())
+            {
+                std::string fullWhy;
+                bool written = true;
+                {
+                    const probe::FullDisk full(100);
+                    written = ps::setLink(other, &fullWhy);
+                }
+                std::printf("links: on a full disk: %s\n", fullWhy.c_str());
+                P.eq("links.full_disk_kept", !written && !fullWhy.empty() && readFile(linksFile) == was && was.find('\r') == std::string::npos
+                                                 && ps::linkOf(id).has_value() && !ps::linkOf(other.id).has_value() ? 1 : 0, 1);
+            }
+            else
+                probe::skip(P, "links.full_disk_kept", no);
+            if (const std::string no = probe::noUnreadable(); no.empty())
+            {
+                // Another process links a third, and a scanner holds the file as this one looks.
+                std::string text = was;
+                const std::string third = "9d2f4e2a-0b3c-4d5e-8f90-123456789abc";
+                const std::size_t at = text.find("\"links\": [");
+                text.insert(at + 10, "{\"id\": \"" + third + "\", \"folder\": \"Third\", \"branch\": \"main\"}, ");
+                writeFile(linksFile, text);
+                std::string unreadWhy;
+                bool written = true, stands = false;
+                {
+                    const probe::Unreadable held(linksFile);
+                    stands = ps::linkOf(id).has_value();
+                    written = ps::setLink(other, &unreadWhy);
+                }
+                std::printf("links: not to be read: %s\n", unreadWhy.c_str());
+                P.eq("links.unreadable_not_replaced", at != std::string::npos && stands && !written && !unreadWhy.empty()
+                                                          && ps::linkOf(third).has_value() && ps::linkOf(id).has_value() ? 1 : 0, 1);
+                ps::removeLink(third);
+            }
+            else
+                probe::skip(P, "links.unreadable_not_replaced", no);
             ps::removeLink(id);
             P.eq("links.removed", ps::linkOf(id).has_value() ? 0 : 1, 1);
         }
@@ -878,6 +922,21 @@ namespace
         }
         P.eq("remember.one_record", there(shared / pathOf(pg::gitrecord::kFile)) && !linksHasGit(storeA) && !linksHasGit(storeB)
                                         ? 1 : 0, 1);
+        // The record there and not to be read (a scanner's hold): a choice is refused in words, the record as it was.
+        if (const std::string no = probe::noUnreadable(); no.empty())
+        {
+            const fs::path record = shared / pathOf(pg::gitrecord::kFile);
+            const std::string was = readFile(record);
+            std::string why;
+            bool written = true;
+            {
+                const probe::Unreadable held(record);
+                written = pg::gitrecord::setChosen("/somewhere/else/git", &why);
+            }
+            P.eq("remember.unreadable_not_replaced", !written && !why.empty() && !was.empty() && readFile(record) == was ? 1 : 0, 1);
+        }
+        else
+            probe::skip(P, "remember.unreadable_not_replaced", no);
         // Use the one found: the choice forgotten, and what was found under it; the look after finds git itself.
         {
             pg::Processor proc;

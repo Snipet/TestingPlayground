@@ -6,14 +6,16 @@
 //   STORE    a chat written: its .chat and .meta sealed ("FPC1"), 0600 in 0700 folders, the store's salt 0600, no word
 //            of it in clear anywhere under the folder; it loads back; a byte changed: refused, saying why; another
 //            writer's change since it was read, of the same size and time (only the file's identity tells it): a
-//            conflict, nothing written; files not sealed here (a chat and its .meta, a chat alone) are not listed, a
-//            chat sealed here without its .meta is, titled "Chat"; an owner or an id that is no folder's
-//            name (../, upper case, a slash) is refused before it reaches a path
+//            conflict, nothing written; the .meta that could not be written once: the save failed, the next of the
+//            same writer's ok under the same id (no conflict), and a chat never written leaves none; files not sealed
+//            here (a chat and its .meta, a chat alone) are not listed, a chat sealed here without its .meta is, titled
+//            "Chat"; an owner or an id that is no folder's name (../, upper case, a slash) is refused before it
+//            reaches a path
 //   ID       a project gets a UUID when it is first saved, kept by its next save; renamed in the Finder it keeps it
 //            (load, idOf), and nameOfId finds it by it; a copy made in the Finder gets an id of its own when opened,
-//            the original keeping its; a project from before ids gets one when opened, written into its file; a
-//            project read before a save rewrote it (one from before ids, a Finder copy) gets its id written into the
-//            file as it is now (the save's own id, or one of its own), the version saved kept
+//            the original keeping its, renamed since the copy too; a project from before ids gets one when opened,
+//            written into its file; a project read before a save rewrote it (one from before ids, a Finder copy) gets
+//            its id written into the file as it is now (the save's own id, or one of its own), the version saved kept
 //   SWITCH   a chat in project A; opening B (no chats yet) shows a new chat, A's kept; a chat in B; opening A again
 //            brings A's back (its words, its history), and its next request sends A's thinking block unchanged
 //            (preserved thinking); B's comes back with B
@@ -72,6 +74,7 @@
 
 #include <juce_core/juce_core.h>
 
+#include <fcntl.h>
 #include <sys/stat.h>
 
 #include <algorithm>
@@ -310,6 +313,22 @@ PROBE(plugin, chats)
             P.eq("store.conflict_writes_nothing", bytesOf(chatFile) == after ? 1 : 0, 1);
             cs::Stamp none;
             P.eq("store.new_over_existing", cs::saveChat(owner, meta, state, none) == cs::SaveResult::conflict ? 1 : 0, 1);
+            // Its .meta refused once (a folder in its place), then the same writer's next save.
+            cs::Stamp own = cs::loadChat(owner, meta.id)->stamp;
+            metaFile.deleteFile();
+            metaFile.createDirectory();
+            const cs::SaveResult half = cs::saveChat(owner, meta, state + "  ", own);
+            metaFile.deleteRecursively();
+            const cs::SaveResult next = cs::saveChat(owner, meta, state + "   ", own);
+            P.eq("store.meta_refused_once", half == cs::SaveResult::failed && next == cs::SaveResult::ok
+                                                && cs::chatsOf(owner).size() == 1 && cs::loadChat(owner, meta.id)->state == state + "   " ? 1 : 0, 1);
+            // A new chat whose .chat is refused: nothing of it left.
+            const cs::ChatMeta never{ cs::newId(), "Never", false, 1000, 2000 };
+            const juce::File neverChat = dir.getChildFile(juce::String(never.id) + ".chat");
+            neverChat.createDirectory();
+            const bool refused = cs::saveChat(owner, never, state, none) == cs::SaveResult::failed;
+            neverChat.deleteRecursively();
+            P.eq("store.new_refused_leaves_none", refused && !dir.getChildFile(juce::String(never.id) + ".meta").exists() ? 1 : 0, 1);
         }
         // Names that are no folder's.
         P.eq("store.owner_dotdot", cs::validOwner("../x") || cs::validOwner("..") || cs::validOwner("a/b") ? 1 : 0, 0);
@@ -373,6 +392,26 @@ PROBE(plugin, chats)
         P.eq("id.stale_copy_keeps_the_save", copySaved && staleCopy && staleCopy->id == gamma && ps::validProjectId(ownId) && ownId != gamma
                                                  && idInFile("Gamma copy") == ownId && idInFile("Gamma") == gamma && gammaCopy
                                                  && gammaCopy->versions.size() == staleCopy->versions.size() + 1 ? 1 : 0, 1);
+        // A copy, then the original renamed before either is opened: neither name is the one written in its file, so the
+        // copy is the one made later, and a rename does not make the original so (Linux: the file's birth, not its last
+        // change, which JUCE reads there in whole seconds: hence the wait).
+        const juce::File delta = projects.getChildFile("Delta.fmproject"), deep = projects.getChildFile("Deep Delta.fmproject");
+        const bool deltaSaved = ps::saveVersion("Delta", program("delta"), 0, {}).has_value();
+        const std::string deltaId = idInFile("Delta");
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        const bool deltaCopied = delta.copyFileTo(projects.getChildFile("Delta copy.fmproject"));
+#if defined(__linux__)
+        struct statx born{};
+        const bool births = ::statx(AT_FDCWD, delta.getFullPathName().toRawUTF8(), 0, STATX_BTIME, &born) == 0 && (born.stx_mask & STATX_BTIME) != 0;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+#else
+        const bool births = true;
+#endif
+        if (births)
+            P.eq("id.renamed_original_keeps", deltaSaved && deltaCopied && delta.moveFileTo(deep) && ps::idOf("Deep Delta") == deltaId
+                                                  && idInFile("Deep Delta") == deltaId ? 1 : 0, 1);
+        else
+            probe::skip(P, "id.renamed_original_keeps", "this file system keeps no time a file was made at");
     }
 
     // The processors go before the folders are given back (each keeps its chat as it goes).

@@ -489,11 +489,16 @@ namespace playground::chatstore
             return unsealBytes(kMagic, static_cast<const uint8_t*>(block.getData()), block.getSize(), derived, what, why);
         }
 
-        // chat.json as an object (empty when it is missing or damaged), and back with `edit` applied.
-        juce::var loadChatJson()
+        // chat.json as an object (empty when it is missing or damaged; none when it is there and cannot be read now), and
+        // back with `edit` applied: one that cannot be read now is left as it is, its other fields with it.
+        std::optional<juce::var> loadChatJson()
         {
-            const juce::var v = juce::JSON::parse(choiceFile());
-            if (v.getDynamicObject() != nullptr)
+            const std::filesystem::path p = files::pathOf(choiceFile().getFullPathName().toStdString());
+            const std::optional<std::string> text = files::readWhole(p);
+            if (!text && !files::missing(p))
+                return std::nullopt;
+            if (const juce::var v = juce::JSON::parse(juce::String::fromUTF8(text.value_or(std::string()).c_str()));
+                v.getDynamicObject() != nullptr)
                 return v;
             return juce::var(new juce::DynamicObject());
         }
@@ -502,9 +507,11 @@ namespace playground::chatstore
         {
             if (!ensureDirectory(nullptr))
                 return;
-            juce::var v = loadChatJson();
-            edit(*v.getDynamicObject());
-            const std::string text = juce::JSON::toString(v, true).toStdString() + "\n";
+            const std::optional<juce::var> v = loadChatJson();
+            if (!v)
+                return;
+            edit(*v->getDynamicObject());
+            const std::string text = juce::JSON::toString(*v, true).toStdString() + "\n";
             writePrivate(choiceFile(), text.data(), text.size(), nullptr);
         }
     }
@@ -1298,8 +1305,19 @@ namespace playground::chatstore
             return SaveResult::conflict;
         ChatMeta m = meta;
         m.title = tidyTitle(m.title);
-        if (!sealChat(f, state, why) || !sealChat(metaFile(dir, m.id), metaJson(m), why))
+        // The .meta first: when it cannot be written the chat is as the caller's stamp says, so the next save of the same
+        // writer's finds no conflict. When the chat itself cannot be, its .meta says a title and a time the next save
+        // writes again; a new chat's goes (a chat is its .chat file).
+        const bool had = f.existsAsFile();
+        const juce::File mf = metaFile(dir, m.id);
+        if (!sealChat(mf, metaJson(m), why))
             return SaveResult::failed;
+        if (!sealChat(f, state, why))
+        {
+            if (!had)
+                mf.deleteFile();
+            return SaveResult::failed;
+        }
         stamp = stampOf(f);
         return SaveResult::ok;
     }
