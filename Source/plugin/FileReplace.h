@@ -1,7 +1,10 @@
 // Source/plugin/FileReplace.h: a file written beside its place renamed over it in one step, on every platform, the
-// way every store of the plugin's that another process reads keeps its file (Usage.cpp's usage.json, FactoryStore.cpp's
-// factory.json and its set, UpdateCheck.cpp's app.json, ChatStore.cpp's key and chats), and the pair that makes a path
-// of UTF-8 text and back (pathOf, utf8Of: the git code's). JUCE-free, so any of their sides may take it.
+// way every store of the plugin's that another process reads keeps its file (ProjectStore.cpp's projects and view,
+// ProjectLinks.cpp's links, Usage.cpp's usage.json, FactoryStore.cpp's factory.json and its set, UpdateCheck.cpp's
+// app.json, ChatStore.cpp's key and chats), written whole or not at all (writeWhole, write), read so that a file held
+// by another program is not taken for a missing one (readWhole, missing), a lock between processes (FileLock), and the
+// pair that makes a path of UTF-8 text and back (pathOf, utf8Of: the git code's). JUCE-free, so any of their sides may
+// take it.
 //
 // POSIX: rename(2), which lands whatever reads the old file (a reader keeps the file it opened). Windows: MoveFileExW
 // with MOVEFILE_REPLACE_EXISTING, which fails while another handle holds the old file without sharing its deletion, as
@@ -12,7 +15,9 @@
 // replacePath is the same rule for the MCP server, which takes no plugin code.
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -24,6 +29,44 @@ namespace playground::files
 
     // `from` renamed over `to`; false with `ec` set when it did not move.
     bool replace(const std::filesystem::path& from, const std::filesystem::path& to, std::error_code& ec);
+
+    // `bytes` (none: an empty file) written to `temp`, made or emptied first, and known to be there once it is closed: by
+    // the stream's word and by the file's size, since a full disk or a quota may cut a write short without an error
+    // (JUCE's replaceWithText and replaceWithData say nothing of either). On a failure `temp` is removed.
+    bool writeWhole(const std::filesystem::path& temp, std::string_view bytes);
+    // A name beside `to` for one write of it: hidden (a leading dot) and its own (a random tag), so that two processes
+    // which write one file at once never write into one temporary.
+    std::filesystem::path besideFor(const std::filesystem::path& to);
+    // Both, and replace: `bytes` written whole beside `to`, then renamed over it. On a failure nothing is left beside it
+    // and `to` is as it was. Its folder must be there.
+    bool write(const std::filesystem::path& to, std::string_view bytes);
+
+    // What `p` holds; none when it is missing, does not open or cannot be read to its end.
+    std::optional<std::string> readWhole(const std::filesystem::path& p);
+    // Whether there is nothing of the name `p`: what a store asks when a read of its file gave nothing, before it writes
+    // it afresh. A file that is there and does not open (held by a scanner or a backup without sharing it, on Windows;
+    // another user's) is not a missing one: written over, all it holds would be lost.
+    bool missing(const std::filesystem::path& p);
+
+    // A lock between processes (and between two copies of the plugin's code in one: an AU and a VST3 in one host), on a
+    // small file of its own that is made when it is first taken and never deleted: flock on its own open file, on Windows
+    // LockFileEx. Tried every few milliseconds while another holds it, for `waitMs` at most. `busy`: another holds it
+    // still. Neither held nor busy: the lock cannot be had here at all (a folder that is not there or may not be written,
+    // a volume without locks), and the caller goes on as if it were alone.
+    class FileLock
+    {
+    public:
+        FileLock(const std::filesystem::path& file, int waitMs);
+        ~FileLock();
+        FileLock(const FileLock&) = delete;
+        FileLock& operator=(const FileLock&) = delete;
+        bool held() const noexcept { return handle_ != -1; }
+        bool busy() const noexcept { return busy_; }
+
+    private:
+        std::intptr_t handle_ = -1;                      // the descriptor; Windows' HANDLE
+        bool busy_ = false;
+    };
 
     // The plugin's paths are UTF-8 text (JUCE's toStdString, run::run's arguments and working folder), while
     // std::filesystem::path made from a std::string, and its string(), go through the process's ANSI code page on

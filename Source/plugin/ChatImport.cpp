@@ -9,6 +9,8 @@
 // Every write but the export and a sample goes into the editor as one change (one undo step there); an import reads,
 // it never writes or moves the user's files.
 #include "plugin/ChatAgent.h"
+#include "plugin/FileReplace.h"
+#include "plugin/ProjectExport.h"
 
 #include "fminus/CirDoc.h"
 
@@ -393,10 +395,12 @@ namespace playground
             for (const Out& f : outs)
             {
                 const juce::File target = dir.getChildFile(juce::String::fromUTF8(f.name.c_str()));
-                juce::TemporaryFile temp(target);
-                const bool there = target.exists();    // another of its name, as this disk compares names: never replaced
-                const bool wrote = !there && temp.getFile().replaceWithData(f.bytes.data(), f.bytes.size())
-                                && temp.overwriteTargetFileWithTemporary();
+                // Written whole beside (an empty file too), then moved in by a move that refuses a file there: another of
+                // its name, as this disk compares names, is never replaced.
+                const std::filesystem::path temp = files::besideFor(files::pathOf(target.getFullPathName().toStdString()));
+                const juce::File tempFile(juce::String::fromUTF8(files::utf8Of(temp).c_str()));
+                const bool there = target.exists();
+                const bool wrote = !there && files::writeWhole(temp, f.bytes) && projectexport::place(tempFile, target, false);
                 if (!wrote)
                 {
                     dir.deleteRecursively();           // the folder this export made, and nothing else

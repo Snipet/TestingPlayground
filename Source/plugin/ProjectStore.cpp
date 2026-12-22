@@ -3,6 +3,7 @@
 
 #include "plugin/EditorPort.h"
 #include "plugin/Factory.h"
+#include "plugin/FileReplace.h"
 #include "fminus/Failure.h"
 #include "fminus/Xdg.h"
 
@@ -17,6 +18,7 @@
 #include <condition_variable>
 #include <cstdlib>
 #include <deque>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -28,6 +30,7 @@
 
 #if !defined(_WIN32)
 #include <dirent.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #endif
 
@@ -40,8 +43,11 @@ namespace playground::projectstore
         constexpr const char* kFormat = "funk-playground-project";
         constexpr const char* kLegacyFormat = "funk-playground-preset";
         constexpr int kFormatVersion = 1;
-        constexpr juce::int64 kMaxBytes = 128 * 1024 * 1024;  // a project larger than this is no project (its sample
+        constexpr juce::int64 kMaxBytes = 128 * 1024 * 1024;  // a project's file as written, at most (its sample
                                                               // files, kMaxSampleBytes, are a third more as base64)
+        std::atomic<juce::int64> maxBytes{ kMaxBytes };       // the one in use (setMaxBytesForTests). Twice it as read: a
+                                                              // larger file is no project, and one past it opens, so
+                                                              // that its versions can be deleted
 
         // A file's identity: its device and inode where a look gives them (POSIX), so that two spellings of one name
         // (case aside, on a volume that ignores case) are known for one file; none on Windows (0, 0).
@@ -84,6 +90,11 @@ namespace playground::projectstore
         // a thread of its own (Processor::startSave) and a write on the message thread never interleave (one would write
         // over the other's). Recursive: a write may list the folder (exists, the migration), which may write.
         std::recursive_mutex writeMutex;
+        // And one among the processes that share the folder (two hosts, a host and the Standalone), which would write
+        // over each other's versions the same way: the folder's lock (kLockFile), taken by the outermost Writing on a
+        // thread and let go by it. Under writeMutex.
+        std::unique_ptr<files::FileLock> folderLock;
+        int writingDepth = 0;                            // the Writings the thread that holds writeMutex has made
         std::atomic<int> parsed{ 0 };                    // project files read whole (parses())
         std::atomic<int> readerParsed{ 0 };              // of them, by the Reader's thread (readerParses())
         std::atomic<int> listed{ 0 };                    // listings, cached or not (listings())
@@ -119,16 +130,61 @@ namespace playground::projectstore
 
         juce::String str(const std::string& s) { return juce::String::fromUTF8(s.c_str()); }
 
-        // The file of the project named so (case aside), or none.
+        std::filesystem::path pathOf(const juce::File& f) { return files::pathOf(f.getFullPathName().toStdString()); }
+
+        // Every read, change and write of a project's file holds one of these from before its read (above, writeMutex).
+        // The folder's lock is waited for half a second at most (a preset or a category is written on the message
+        // thread); a folder that has none is written as if this process were alone.
+        class Writing
+        {
+        public:
+            Writing() : one_(writeMutex)
+            {
+                if (writingDepth == 0)
+                    folderLock = std::make_unique<files::FileLock>(pathOf(directory().getChildFile(kLockFile)), files::kWaitMs);
+                ++writingDepth;
+            }
+            ~Writing()
+            {
+                if (--writingDepth == 0)
+                    folderLock.reset();
+            }
+            Writing(const Writing&) = delete;
+            Writing& operator=(const Writing&) = delete;
+
+        private:
+            std::lock_guard<std::recursive_mutex> one_;
+        };
+
+        void fail(std::string* why, const std::string& what);
+
+        // Whether another process still holds the folder's lock, with why: what this one read may have changed since.
+        bool folderBusy(std::string* why)
+        {
+            if (folderLock == nullptr || !folderLock->busy())
+                return false;
+            fail(why, "another copy of the plugin is writing in the projects' folder: try again");
+            return true;
+        }
+
+        // The file of the project named so: the one spelt so, else one of the name in another case (a disk that tells
+        // case apart may hold both), or none. A folder read while another process renames a file in it may leave that
+        // file out, so the name itself is looked at too.
         juce::File fileOf(std::string_view name, const char* extension = kExtension)
         {
             const std::string tidy = tidyName(name);
             if (tidy.empty())
                 return {};
+            const juce::File spelt = directory().getChildFile(str(tidy) + extension);
+            juce::File other;
             for (const juce::File& f : directory().findChildFiles(juce::File::findFiles, false, juce::String("*") + extension))
-                if (sameName(f.getFileNameWithoutExtension().toStdString(), tidy))
+            {
+                if (f.getFileName() == spelt.getFileName())
                     return f;
-            return {};
+                if (other == juce::File() && sameName(f.getFileNameWithoutExtension().toStdString(), tidy))
+                    other = f;
+            }
+            return other == juce::File() && spelt.existsAsFile() ? spelt : other;
         }
 
         juce::var dialsVar(const std::vector<Dial>& dials)
@@ -370,6 +426,21 @@ namespace playground::projectstore
             return out;
         }
 
+        // Whether `a` was made later than `b`. JUCE's creation time is the file's birth on macOS and Windows, but on Linux
+        // its inode's last change, which a rename moves: there the birth itself, where the disk keeps one for both.
+        bool madeLater(const juce::File& a, const juce::File& b)
+        {
+#if defined(__linux__)
+            struct statx x{}, y{};
+            if (::statx(AT_FDCWD, a.getFullPathName().toRawUTF8(), 0, STATX_BTIME, &x) == 0
+                && ::statx(AT_FDCWD, b.getFullPathName().toRawUTF8(), 0, STATX_BTIME, &y) == 0
+                && (x.stx_mask & y.stx_mask & STATX_BTIME) != 0)
+                return x.stx_btime.tv_sec != y.stx_btime.tv_sec ? x.stx_btime.tv_sec > y.stx_btime.tv_sec
+                                                                : x.stx_btime.tv_nsec > y.stx_btime.tv_nsec;
+#endif
+            return a.getCreationTime() > b.getCreationTime();
+        }
+
         // The project's sample files that its versions name, each once, in the order first named (`more`: files for the
         // names it lacks, a save's).
         void keepNamedSamples(Project& p, const assets::Set* more = nullptr)
@@ -489,7 +560,7 @@ namespace playground::projectstore
         std::optional<Project> parse(const juce::File& f, std::string* why)
         {
             parsed.fetch_add(1, std::memory_order_relaxed);
-            if (f.getSize() > kMaxBytes)
+            if (f.getSize() > 2 * maxBytes.load())
             {
                 fail(why, f.getFileName().toStdString() + " is too large to be a project");
                 return std::nullopt;
@@ -650,11 +721,13 @@ namespace playground::projectstore
             return true;
         }
 
-        // Writes `p` under p.name: beside, then moved over, so a project is never half written; one of the name in
-        // another case goes. The cache then holds what it wrote (its entry, as the file now is): the listing after a
-        // save of this process's reads nothing whole (the explorer's next poll), where it read the file it had just
-        // written. A read of the file before (another thread's) checks the file again before it keeps its entry
-        // (keepRead), so it never takes this one's place.
+        // Writes `p` under p.name: whole beside its file, then renamed over it in one step (FileReplace.h), so there is
+        // the old project or the new one at every moment and whatever fails; a file of the name in another case takes
+        // the new spelling first. Refused past maxBytes, unless it makes a file already past it smaller. The cache then
+        // holds what it wrote (its entry, as the file now is): the listing after a save of this process's reads nothing
+        // whole (the explorer's next poll), where it read the file it had just written. A read of the file before
+        // (another thread's) checks the file again before it keeps its entry (keepRead), so it never takes this one's
+        // place. The caller holds a Writing.
         bool write(Project p, std::string* why)
         {
             if (readOnly(p.name, why))
@@ -676,21 +749,33 @@ namespace playground::projectstore
                 fail(why, "cannot make the folder " + dir.getFullPathName().toStdString());
                 return false;
             }
+            if (folderBusy(why))
+                return false;
             sortPresets(p.presets);
-            const juce::String json = str(toJson(p));
+            std::string json = toJson(p);
+            std::erase(json, '\r');                      // JUCE's line ends (a text's own are escaped): LF alone
             const juce::File target = dir.getChildFile(str(p.name) + kExtension);
-            const juce::File temp = dir.getChildFile("." + str(p.name) + ".saving");
-            if (!temp.replaceWithText(json, false, false, "\n"))
+            const juce::File old = fileOf(p.name);
+            const bool there = old != juce::File();
+            const juce::int64 bytes = static_cast<juce::int64>(json.size()), most = maxBytes.load();
+            if (bytes > most && !(there && bytes < old.getSize()))
             {
-                fail(why, "cannot write " + temp.getFullPathName().toStdString());
+                fail(why, "\"" + p.name + "\" would take " + assets::sizeText(json.size()) + ": a project takes "
+                              + assets::sizeText(static_cast<std::size_t>(most))
+                              + " at most (save it as a new project, or delete older versions)");
                 return false;
             }
-            const juce::File old = fileOf(p.name);
-            if (old != juce::File() && old.getFileName() != target.getFileName())
-                old.deleteFile();
-            if (!temp.moveFileTo(target))
+            const std::filesystem::path to = pathOf(target), temp = files::besideFor(to);
+            if (!files::writeWhole(temp, json))
             {
-                temp.deleteFile();
+                fail(why, "cannot write " + target.getFullPathName().toStdString() + " (is the disk full?)");
+                return false;
+            }
+            std::error_code ec;
+            const bool respell = there && old.getFileName() != target.getFileName();
+            if ((respell && !files::replace(pathOf(old), to, ec)) || !files::replace(temp, to, ec))
+            {
+                std::filesystem::remove(temp, ec);
                 fail(why, "cannot replace " + target.getFullPathName().toStdString());
                 return false;
             }
@@ -772,7 +857,7 @@ namespace playground::projectstore
             const juce::Array<juce::File> legacy = dir.findChildFiles(juce::File::findFiles, false, juce::String("*") + kLegacyExtension);
             if (legacy.isEmpty())
                 return;
-            const std::lock_guard<std::recursive_mutex> writing(writeMutex);
+            const Writing writing;
             for (const juce::File& f : legacy)
             {
                 if (!f.existsAsFile())
@@ -817,7 +902,7 @@ namespace playground::projectstore
         {
             if (readOnly(name, why))
                 return false;
-            const std::lock_guard<std::recursive_mutex> writing(writeMutex);
+            const Writing writing;
             std::optional<Project> p = load(name, why);
             if (!p)
                 return false;
@@ -932,6 +1017,8 @@ namespace playground::projectstore
         const std::lock_guard<std::mutex> lock(overrideMutex);
         overrideDir = dir;
     }
+
+    void setMaxBytesForTests(int64_t bytes) { maxBytes.store(bytes > 0 ? static_cast<juce::int64>(bytes) : kMaxBytes); }
 
     std::string tidyName(std::string_view name)
     {
@@ -1348,7 +1435,7 @@ namespace playground::projectstore
     {
         if (readOnly(name, why))
             return std::nullopt;
-        const std::lock_guard<std::recursive_mutex> writing(writeMutex);
+        const Writing writing;
         const std::vector<midilearn::Mapping> maps = midilearn::tidy(midi.mappings);
         const std::vector<SampleRef> refs = refsOf(samples);
         const std::string tidy = tidyName(name);
@@ -1511,7 +1598,9 @@ namespace playground::projectstore
     {
         if (readOnly(name, why))
             return false;
-        const std::lock_guard<std::recursive_mutex> writing(writeMutex);
+        const Writing writing;
+        if (folderBusy(why))
+            return false;
         const juce::File f = fileOf(name);
         if (f == juce::File() || !f.deleteFile())
         {
@@ -1680,32 +1769,52 @@ namespace playground::projectstore
             v.reversed = static_cast<bool>(root["reverse"]);
             return tidyView(std::move(v));
         }
+
+        // view(); `unread` set when the file is there and cannot be read now (FileReplace.h's missing()): the view last
+        // read stands, and the file is read again at the next call.
+        View viewNow(bool* unread)
+        {
+            const juce::File f = viewFile();
+            const std::string path = f.getFullPathName().toStdString();
+            const bool there = f.existsAsFile();
+            const juce::int64 modified = there ? f.getLastModificationTime().toMilliseconds() : 0, size = there ? f.getSize() : 0;
+            {
+                const std::lock_guard<std::mutex> lock(viewMutex);
+                if (viewCache.path == path && viewCache.modified == modified && viewCache.size == size)
+                    return viewCache.view;
+            }
+            View v;
+            if (there && size < 1024 * 1024)
+            {
+                const std::optional<std::string> text = files::readWhole(pathOf(f));
+                if (!text && !files::missing(pathOf(f)))
+                {
+                    if (unread != nullptr)
+                        *unread = true;
+                    const std::lock_guard<std::mutex> lock(viewMutex);
+                    return viewCache.path == path ? viewCache.view : View();
+                }
+                v = viewOf(juce::JSON::parse(str(text.value_or(std::string()))));
+            }
+            const std::lock_guard<std::mutex> lock(viewMutex);
+            viewCache = { path, modified, size, v };
+            return v;
+        }
     }
 
-    View view()
-    {
-        const juce::File f = viewFile();
-        const std::string path = f.getFullPathName().toStdString();
-        const bool there = f.existsAsFile();
-        const juce::int64 modified = there ? f.getLastModificationTime().toMilliseconds() : 0, size = there ? f.getSize() : 0;
-        {
-            const std::lock_guard<std::mutex> lock(viewMutex);
-            if (viewCache.path == path && viewCache.modified == modified && viewCache.size == size)
-                return viewCache.view;
-        }
-        View v;
-        if (there && size < 1024 * 1024)
-            v = viewOf(juce::JSON::parse(f.loadFileAsString()));
-        const std::lock_guard<std::mutex> lock(viewMutex);
-        viewCache = { path, modified, size, v };
-        return v;
-    }
+    View view() { return viewNow(nullptr); }
 
     bool setView(const View& wanted, std::string* why)
     {
         const View v = tidyView(wanted);
-        if (v == view())
+        bool unread = false;
+        if (v == viewNow(&unread))
             return true;
+        if (unread)
+        {
+            fail(why, "cannot read " + viewFile().getFullPathName().toStdString() + " now: try again");
+            return false;                                // never written over: its stars are in it
+        }
         const juce::File dir = directory();
         if (!dir.isDirectory() && !dir.createDirectory())
         {
@@ -1723,10 +1832,10 @@ namespace playground::projectstore
         if (v.reversed)
             root->setProperty("reverse", true);
         const juce::File target = viewFile();
-        const juce::File temp = dir.getChildFile(juce::String(kViewFile) + ".saving");
-        if (!temp.replaceWithText(juce::JSON::toString(juce::var(root)), false, false, "\n") || !temp.moveFileTo(target))
+        std::string json = juce::JSON::toString(juce::var(root)).toStdString();
+        std::erase(json, '\r');                          // LF alone, as a project's file
+        if (!files::write(pathOf(target), json))
         {
-            temp.deleteFile();
             fail(why, "cannot write " + target.getFullPathName().toStdString());
             return false;
         }
@@ -1771,7 +1880,7 @@ namespace playground::projectstore
 
     std::optional<std::string> add(Project p, std::string* why)
     {
-        const std::lock_guard<std::recursive_mutex> writing(writeMutex);
+        const Writing writing;
         std::string base = tidyName(ownName(p.name));    // a factory project's copy: its own name
         if (base.empty())
             base = "Imported";
@@ -1784,7 +1893,7 @@ namespace playground::projectstore
         for (int k = 2; exists(name); ++k)
         {
             const std::string suffix = " " + std::to_string(k);
-            name = base.substr(0, kMaxName - suffix.size()) + suffix;
+            name = tidyName(base.substr(0, kMaxName - suffix.size())) + suffix;   // never two spaces where it is cut
         }
         p.name = name;
         p.id = newProjectId();                           // a copy of its own: never the id it came with
@@ -1848,7 +1957,7 @@ namespace playground::projectstore
                     if (mine != theirs)
                         copy = copy || theirs;
                     else
-                        copy = copy || f.getCreationTime() > juce::File(juce::String::fromUTF8(other.c_str())).getCreationTime();
+                        copy = copy || madeLater(f, juce::File(juce::String::fromUTF8(other.c_str())));
                 }
             }
             if (!copy)
@@ -2143,7 +2252,7 @@ namespace playground::projectstore
     {
         if (readOnly(name, why))
             return std::nullopt;
-        const std::lock_guard<std::recursive_mutex> writing(writeMutex);
+        const Writing writing;
         std::optional<Project> loaded = load(name, why);
         if (!loaded)
             return std::nullopt;

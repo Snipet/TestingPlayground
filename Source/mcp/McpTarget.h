@@ -57,13 +57,21 @@ namespace playground::mcp::target
 
     // Written beside, then renamed over in one step (replacePath; never JUCE's moveFileTo, which deletes the old file
     // first): another instance or the server reading it finds the old text or the new, never no file. The temporary
-    // file is the process's and the thread's own (two links of one process may write at once).
+    // file is the process's and the thread's own (two links of one process may write at once), and its size is checked
+    // before it is renamed: a full disk cuts a write short, and JUCE's replaceWithText says nothing of it.
     inline bool writeAtomically(const juce::File& f, const juce::String& text)
     {
         const auto thread = static_cast<juce::int64>(reinterpret_cast<juce::pointer_sized_int>(juce::Thread::getCurrentThreadId()));
         const juce::File temp = f.getSiblingFile("." + f.getFileName() + "." + juce::String(processId()) + "."
                                                  + juce::String::toHexString(thread) + ".writing");
-        if (temp.replaceWithText(text, false, false, "\n")
+        const std::string bytes = text.removeCharacters("\r").toStdString();   // JUCE's JSON ends its lines CR LF
+        temp.deleteFile();
+        {
+            juce::FileOutputStream out(temp);
+            if (out.openedOk())
+                out.write(bytes.data(), bytes.size());
+        }
+        if (temp.getSize() == static_cast<juce::int64>(bytes.size())
             && replacePath(temp.getFullPathName().toStdString(), f.getFullPathName().toStdString()))
             return true;
         temp.deleteFile();

@@ -80,6 +80,13 @@
 // and every write (saveVersion, savePreset, removePreset, removeVersion, remove, setInfo) refuses one, with why. add()
 // of a project named so takes its own name.
 //
+// A file is written whole beside its place, checked, then renamed over it in one step (FileReplace.h), so whatever fails
+// (a full disk, a crash, a file another program holds) leaves the project as it was, and the write says why. One writer
+// at a time in the folder: a mutex in this process, and between the processes that share it a lock on kLockFile (hidden,
+// empty), which a write waits for half a second at most and is refused past it, in words; a folder without locks is
+// written without. A file is 128 MB at most as written (a save past it is refused); one an older build left past that
+// opens, up to 256 MB, and may be written again smaller.
+//
 // Any thread; the functions do their own I/O. They hold no state but the folder override and a cache of the listing
 // and of each project's presets (a file read again only when its size or its time changes; what this process writes
 // or reads whole, it keeps there as it is), and the Reader below.
@@ -111,11 +118,14 @@ namespace playground::projectstore
     inline constexpr const char* kExtension = ".fmproject";
     inline constexpr const char* kLegacyExtension = ".fmpreset";
     inline constexpr const char* kMigratedFolder = "Presets before projects";
+    inline constexpr const char* kLockFile = ".projects-lock";   // what one process holds while it writes (above)
 
     // The folder (tests point it elsewhere; an empty path restores the default). Under a probe's preferences sandbox
     // (<ENV_PREFIX>PREFS_DIR set) it is that folder's presets/. It is made when a project is first saved.
     juce::File directory();
     void setDirectoryForTests(const juce::File& dir);
+    // Probes only: a project's file at most `bytes` as written, twice that as read (0: the store's own, above).
+    void setMaxBytesForTests(int64_t bytes);
 
     struct Dial
     {

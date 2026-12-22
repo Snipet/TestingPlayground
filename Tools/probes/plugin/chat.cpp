@@ -243,7 +243,8 @@
 //            name again numbered ("probe export 2"), the first files untouched, and "probe pair" after "probe pair
 //            input" never touching that one's WAV (the effect's "probe pair 2", whose input would be it); 24-bit reads
 //            as 24 bits; a bad wav word, a list with it and a render of the recording refused, export "false" (a JSON
-//            string) off, and nothing written for them; a trace with export cancelled as it renders writes nothing
+//            string) off, and nothing written for them; a trace with export cancelled as it renders writes nothing;
+//            one onto a full disk (DiskFaults.h: the WAV's last bytes cut short) says so and leaves no file
 //   PLANNER  a planning model (setPlanner): none at first, one the models do not list refused; chosen, a message's
 //            first request goes to it (its model, tool_choice none, the tools defined, no thinking block in its
 //            history, the brief after the user's words), its plan streams into a plan entry, and the builder's first
@@ -335,6 +336,7 @@
 //            built-in values and the next turn asks again; once listed, the model's own max_tokens, level and
 //            compaction go and it is not asked again; a turn of several requests asks once
 //   NEW      newChat forgets the conversation
+#include "DiskFaults.h"
 #include "Pictures.h"
 #include "Probe.h"
 
@@ -4868,6 +4870,22 @@ PROBE(plugin, chat)
                 P.eq("export.false_string_off", !no.isError && has(toolText(no), "Traced offline") && !has(toolText(no), "Exported") ? 1 : 0, 1);
                 P.eq("export.refused_write_nothing", folder.findChildFiles(juce::File::findFiles, false).size() == filesBefore.size() ? 1 : 0, 1);
             }
+            if (const std::string no = probe::noFullDisk(); no.empty())
+            {
+                const juce::Array<juce::File> filesBefore = folder.findChildFiles(juce::File::findFiles, false);
+                juce::var again = juce::JSON::parse(juce::JSON::toString(ask));
+                again.getDynamicObject()->setProperty("export", input({ { "name", "probe full" } }));
+                std::string said;
+                {
+                    const probe::FullDisk full(static_cast<std::size_t>(wavFile.getSize()) - 40);
+                    said = toolText(sa.mcpCall("trace", again));
+                }
+                std::printf("export on a full disk: %s\n", said.substr(0, 400).c_str());
+                P.eq("export.full_disk", has(said, "is the disk full?") && !has(said, std::string("Exported on ") + pg::kThisMachine)
+                                             && folder.findChildFiles(juce::File::findFiles, false).size() == filesBefore.size() ? 1 : 0, 1);
+            }
+            else
+                probe::skip(P, "export.full_disk", no);
             {
                 // Cancelled mid-render (Claude Desktop's cancel): the trace says how far it got, and writes no file.
                 const juce::Array<juce::File> filesBefore = folder.findChildFiles(juce::File::findFiles, false);

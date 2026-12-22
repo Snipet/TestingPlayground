@@ -92,7 +92,8 @@
 //            cannot be written (the folder read-only) not shown as made; a socket nothing listens on (a crash) and its
 //            card, removed by the server, which lists neither. In folders of their own: a card whose process is gone is
 //            not listed, nor chosen, while the same card with a live process is; target.json rewritten 300 times while
-//            a thread looks for it, never missing (renamed over, never deleted first)
+//            a thread looks for it, never missing (renamed over, never deleted first), and on a full disk (DiskFaults.h)
+//            the choice there as it was, the write said failed
 //   RENAME   the second named "Bass" (trimmed): the host told its state changed, once (not again for the same name
 //            nor for one refused); its link, its port and list_instances say "Bass (Synth 2)", `instance` reaches it
 //            as "bass", "2", "Synth 2" and "Bass (Synth 2)", and by words naming its number ("moog synth 2" while the
@@ -108,6 +109,7 @@
 //            still list (from tools.json) and the guide's parts come from guide.md, as the plugin gave them (host.fm
 //            among them)
 #include "Pictures.h"
+#include "DiskFaults.h"
 #include "Probe.h"
 
 #include "dsp/Measure.h"
@@ -1706,6 +1708,13 @@ PROBE(plugin, mcp)
             looker.join();
             std::printf("target.json rewritten 300 times: %d looks, %d found none\n", looks.load(), missing.load());
             P.eq("target.atomic", written && looks.load() > 0 && missing.load() == 0 ? 1 : 0, 1);
+            bool cut = true;
+            {
+                const probe::FullDisk full(10);
+                cut = pg::mcp::target::writeTarget(atomicDir, { "5", "bbbbbbbbbbbbbbbb" });
+            }
+            const pg::mcp::target::Choice still = pg::mcp::target::readTarget(atomicDir);
+            P.eq("target.full_disk_kept", !cut && still.token == "aaaaaaaaaaaaaaaa" ? 1 : 0, 1);
             juce::File(juce::String::fromUTF8(atomicDir.c_str())).deleteRecursively();
         }
 
