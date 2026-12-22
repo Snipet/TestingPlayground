@@ -3,6 +3,7 @@
 #include "fminus/Failure.h"
 #include "fminus/PanelSpec.h"
 #include "fminus/ShaderLib.h"
+#include "fminus/Utf8Path.h"
 #include "fminus/Xdg.h"
 
 #include "Product.h"
@@ -136,10 +137,11 @@ namespace playground
         std::string shadercIdentity(const std::string& shaderc)
         {
             std::error_code ec;
-            const std::uintmax_t size = std::filesystem::file_size(shaderc, ec);
+            const std::filesystem::path file = files::pathOf(shaderc);
+            const std::uintmax_t size = std::filesystem::file_size(file, ec);
             if (ec)
                 return shaderc + " ?";
-            const auto time = std::filesystem::last_write_time(shaderc, ec);
+            const auto time = std::filesystem::last_write_time(file, ec);
             if (ec)
                 return shaderc + " ?";
             const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(time.time_since_epoch()).count();
@@ -365,8 +367,9 @@ namespace playground
             return std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
         }
 
-        // Runs argv[0] with its output (both streams) into `log`; its exit status, or -1 when it could not run or took
-        // longer than kTimeoutMs (it is killed).
+        // Runs shaderc (`program`, UTF-8) with `args` over the files of the build's folder `dir`, its output (both
+        // streams) into dir/log.txt; its exit status, or -1 when it could not run or took longer than kTimeoutMs (it is
+        // killed). The files' names among `args` are as inFolder() gives them.
 #if defined(_WIN32)
         // One argument as CommandLineToArgvW reads it back: quoted, with backslashes before a quote doubled.
         std::wstring quoted(const std::wstring& a)
@@ -389,18 +392,24 @@ namespace playground
             return out + L"\"";
         }
 
-        int run(const std::vector<std::string>& args, const std::filesystem::path& log)
+        // A file of the build's folder (or the folder, "."), as shaderc is given it: its name alone, shaderc running in
+        // the folder. shaderc reads its arguments and opens its files in the ANSI code page, which may have no form for
+        // the path of the user's temporary folder.
+        std::string inFolder(const std::filesystem::path&, const char* name) { return name; }
+
+        int run(const std::string& program, const std::vector<std::string>& args, const std::filesystem::path& dir)
         {
             SECURITY_ATTRIBUTES inherit{ sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE };
-            HANDLE out = CreateFileW(log.wstring().c_str(), GENERIC_WRITE, FILE_SHARE_READ, &inherit, CREATE_ALWAYS,
+            HANDLE out = CreateFileW((dir / "log.txt").c_str(), GENERIC_WRITE, FILE_SHARE_READ, &inherit, CREATE_ALWAYS,
                                      FILE_ATTRIBUTE_NORMAL, nullptr);
             if (out == INVALID_HANDLE_VALUE)
                 return -1;
             HANDLE in = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit, OPEN_EXISTING,
                                     FILE_ATTRIBUTE_NORMAL, nullptr);
-            std::wstring line;
+            const std::wstring exe = files::pathOf(program).wstring(), folder = dir.wstring();
+            std::wstring line = quoted(exe);
             for (const std::string& a : args)
-                line += (line.empty() ? L"" : L" ") + quoted(std::filesystem::path(a).wstring());
+                line += L" " + quoted(files::pathOf(a).wstring());
             // shaderc inherits these two alone (STARTUPINFOEX's handle list), whatever else the process holds open.
             // The C runtime opens its files inheritable (an ofstream's too), and a file a shaderc inherited stays open,
             // with no leave to rename or delete it, until that shaderc exits: another thread's cache entry on its way
@@ -426,9 +435,8 @@ namespace playground
                     si.StartupInfo.hStdOutput = out;
                     si.StartupInfo.hStdError = out;
                     si.lpAttributeList = attrs;
-                    const std::wstring exe = std::filesystem::path(args[0]).wstring();
                     ok = CreateProcessW(exe.c_str(), line.data(), nullptr, nullptr, TRUE,
-                                        CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr,
+                                        CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr, folder.c_str(),
                                         &si.StartupInfo, &pi);
                 }
                 DeleteProcThreadAttributeList(attrs);
@@ -455,8 +463,8 @@ namespace playground
             return status;
         }
 
-        // A new private folder beside the others in `tmp` (mkdtemp's), its path; "" when none could be made.
-        std::string madeTempFolder(const std::filesystem::path& tmp)
+        // A new private folder beside the others in `tmp` (mkdtemp's); empty when none could be made.
+        std::filesystem::path madeTempFolder(const std::filesystem::path& tmp)
         {
             std::random_device rd;
             for (int attempt = 0; attempt < 32; ++attempt)
@@ -465,24 +473,39 @@ namespace playground
                 std::snprintf(name, sizeof name, "tp-shader-%08x", static_cast<unsigned>(rd()));
                 std::error_code ec;
                 if (std::filesystem::create_directory(tmp / name, ec) && !ec)
-                    return (tmp / name).string();
+                    return tmp / name;
             }
             return {};
         }
 #else
-        int run(const std::vector<std::string>& args, const std::filesystem::path& log)
+        // A file of the build's folder (or the folder, "."), as shaderc is given it: whole (posix_spawn has no working
+        // folder of its own on every platform).
+        std::string inFolder(const std::filesystem::path& dir, const char* name)
         {
+            return std::strcmp(name, ".") == 0 ? dir.string() : (dir / name).string();
+        }
+
+        // A new private folder in `tmp`; empty when none could be made.
+        std::filesystem::path madeTempFolder(const std::filesystem::path& tmp)
+        {
+            std::string pattern = (tmp / "tp-shader-XXXXXX").string();
+            return mkdtemp(pattern.data()) != nullptr ? std::filesystem::path(pattern) : std::filesystem::path();
+        }
+
+        int run(const std::string& program, const std::vector<std::string>& args, const std::filesystem::path& dir)
+        {
+            const std::filesystem::path log = dir / "log.txt";
             posix_spawn_file_actions_t actions;
             posix_spawn_file_actions_init(&actions);
             posix_spawn_file_actions_addopen(&actions, 1, log.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
             posix_spawn_file_actions_adddup2(&actions, 1, 2);
             posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
-            std::vector<char*> argv;
+            std::vector<char*> argv{ const_cast<char*>(program.c_str()) };
             for (const std::string& a : args)
                 argv.push_back(const_cast<char*>(a.c_str()));
             argv.push_back(nullptr);
             pid_t pid = 0;
-            const int spawned = posix_spawn(&pid, args[0].c_str(), &actions, nullptr, argv.data(), environ);
+            const int spawned = posix_spawn(&pid, program.c_str(), &actions, nullptr, argv.data(), environ);
             posix_spawn_file_actions_destroy(&actions);
             if (spawned != 0)
                 return -1;
@@ -1085,18 +1108,12 @@ namespace playground
             }
             std::error_code ec;
             const std::filesystem::path tmp = shaderTempBase(ec);
-#if defined(_WIN32)
-            const std::string pattern = ec ? std::string() : madeTempFolder(tmp);
-            if (pattern.empty())
-#else
-            std::string pattern = (tmp / "tp-shader-XXXXXX").string();
-            if (ec || mkdtemp(pattern.data()) == nullptr)
-#endif
+            const std::filesystem::path dir = ec ? std::filesystem::path() : madeTempFolder(tmp);
+            if (dir.empty())
             {
                 out.error = file + ":1:1: note: the shader cannot be built: no temporary folder\n";
                 return out;
             }
-            const std::filesystem::path dir = pattern;
             const std::string source = shaderSource(ready.body, inputs, tools);
             bool written = writeFile(dir / "fs.sc", source) && writeFile(dir / "varying.def.sc", tools.varyingDef)
                         && (tools.bgfxShaderSh.empty() || writeFile(dir / "bgfx_shader.sh", tools.bgfxShaderSh));
@@ -1115,10 +1132,11 @@ namespace playground
                 int status = -1;
                 {
                     const ShadercTurn turn;
-                    status = run({ tools.shaderc, "-f", (dir / "fs.sc").string(), "-o", (dir / "fs.bin").string(), "--type",
-                                   "fragment", "--platform", tools.platform, "-p", tools.profile, "--varyingdef",
-                                   (dir / "varying.def.sc").string(), "-i", dir.string() },
-                                 dir / "log.txt");
+                    status = run(tools.shaderc,
+                                 { "-f", inFolder(dir, "fs.sc"), "-o", inFolder(dir, "fs.bin"), "--type", "fragment",
+                                   "--platform", tools.platform, "-p", tools.profile, "--varyingdef",
+                                   inFolder(dir, "varying.def.sc"), "-i", inFolder(dir, ".") },
+                                 dir);
                 }
                 const std::string bin = status == 0 ? readFile(dir / "fs.bin") : std::string();
                 if (!bin.empty())

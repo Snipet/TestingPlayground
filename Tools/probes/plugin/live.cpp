@@ -15,6 +15,8 @@
 //   MONO    an instrument's: a #pragma mono program's voices are one at a time (of 1: mono), where LISTEN's are of 16
 //   BYPASS  the host's bypass: listen says so
 //   SILENT  a host that calls nothing: listen says the host is not calling the plugin, and measures nothing
+//   PAIR    the link's wake-up pair (mcp/McpProtocol.h's socketPair): a byte written to one end is read at the other; on
+//           Windows, where it is two loopback sockets, each end is the other's
 //   LINK    through the socket: a listen of 5 s, get_status answered meanwhile (before the listen's reply), then a cancel
 //           that stops the listen at once (its reply says it stopped early), the readers back to none
 //   SINCE   get_status's dial lines in their units (a frequency in kHz, a scaled percentage with its number, an int by
@@ -554,6 +556,24 @@ PROBE(plugin, live)
         const std::string none = listen(0.3, false);
         std::printf("listen, no host:\n%s", none.c_str());
         P.eq("silent.not_called", has(none, "0 blocks: the host is not calling the plugin") && has(none, "nothing was measured") ? 1 : 0, 1);
+    }
+
+    // ---- PAIR ----------------------------------------------------------------------------------------------------------
+    {
+        int pair[2] = { -1, -1 };
+        const bool made = pg::mcp::socketPair(pair);
+        char c = 0;
+        P.eq("pair.crosses", made && pg::mcp::pairWrite(pair[1], "p", 1) == 1 && pg::mcp::recvSome(pair[0], &c, 1) == 1 && c == 'p' ? 1 : 0, 1);
+#if defined(_WIN32)
+        P.eq("pair.own_ends", made && pg::mcp::sameConnection(pg::mcp::asSocket(pair[1]), pg::mcp::asSocket(pair[0])) ? 1 : 0, 1);
+#else
+        probe::skip(P, "pair.own_ends", "a pipe of the process's own, with no address another process could connect to");
+#endif
+        if (made)
+        {
+            pg::mcp::closeFd(pair[0]);
+            pg::mcp::closeFd(pair[1]);
+        }
     }
 
     // ---- LINK ----------------------------------------------------------------------------------------------------------

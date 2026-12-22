@@ -10,14 +10,13 @@
 #include <funkgui/gpu/GpuPicture.h>
 #endif
 
-#include <algorithm>
+#include <juce_graphics/juce_graphics.h>
+
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
-#include <filesystem>
-#include <fstream>
-#include <iterator>
-#include <system_error>
+#include <string>
 
 namespace playground::picture
 {
@@ -47,26 +46,24 @@ namespace playground::picture
     {
         if (w <= 0 || h <= 0 || x0 < 0 || y0 < 0 || x0 + w > img.w || y0 + h > img.h)
             return {};
-        funkgui::Image part;
-        part.w = w;
-        part.h = h;
-        part.rgba.resize(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4);
-        for (int y = 0; y < h; ++y)
-            std::copy_n(img.rgba.data() + (static_cast<std::size_t>(y0 + y) * static_cast<std::size_t>(img.w) + static_cast<std::size_t>(x0)) * 4,
-                        static_cast<std::size_t>(w) * 4,
-                        part.rgba.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4);
-        std::error_code ec;
-        const std::filesystem::path dir = std::filesystem::temp_directory_path(ec);
-        if (ec)
+        // Encoded in memory, its pixels set as funkgui::writePng sets them: that writes a file, and the temporary folder's
+        // path may have no form in Windows' ANSI code page, which its rename reads.
+        juce::Image part(juce::Image::ARGB, w, h, false, juce::SoftwareImageType());
+        {
+            const juce::Image::BitmapData bits(part, juce::Image::BitmapData::writeOnly);
+            for (int y = 0; y < h; ++y)
+            {
+                const uint8_t* q = img.rgba.data()
+                                 + (static_cast<std::size_t>(y0 + y) * static_cast<std::size_t>(img.w) + static_cast<std::size_t>(x0)) * 4;
+                for (int x = 0; x < w; ++x, q += 4)
+                    bits.setPixelColour(x, y, juce::Colour(q[0], q[1], q[2], q[3]));
+            }
+        }
+        juce::MemoryOutputStream out;
+        juce::PNGImageFormat format;
+        if (!format.writeImageToStream(part, out))
             return {};
-        const std::filesystem::path file = dir / ("tp-panel-" + std::to_string(reinterpret_cast<uintptr_t>(&part)) + ".png");
-        if (!funkgui::writePng(part, file.string().c_str()))
-            return {};
-        std::ifstream in(file, std::ios::binary);
-        std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        in.close();
-        std::filesystem::remove(file, ec);
-        return bytes;
+        return std::string(static_cast<const char*>(out.getData()), out.getDataSize());
     }
 
     Drawn draw(const funkgui::PrimList& frame)

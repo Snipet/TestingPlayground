@@ -64,8 +64,9 @@
 // There a link is any symbolic link or junction (a reparse point of either kind); "mine" is a copy this user may move;
 // contents are compared byte for byte (no code signature); the copy is robocopy's (no link followed: /SL /XJ); the
 // swap into place is two renames (the old copy aside into the staging folder, the new one in; a failure puts the old
-// one back), so a part is missing for a moment, never broken; the Trash is the Recycle Bin (SHFileOperation, which asks
-// before it deletes anything it cannot recycle); and "All users" is one PowerShell script, its text passed to
+// one back; each tried again for up to 5 s while something holds the folder, as an antivirus reading what was just
+// copied does), so a part is missing for a moment, never broken; the Trash is the Recycle Bin (SHFileOperation, which
+// asks before it deletes anything it cannot recycle); and "All users" is one PowerShell script, its text passed to
 // %SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe as -EncodedCommand (never a file), run through Windows'
 // own administrator prompt (UAC: ShellExecuteEx "runas"). The script calls .NET alone (no cmdlet: no module is loaded
 // from a folder this user could change), robocopy and icacls by their full paths, and quotes every path as a literal;

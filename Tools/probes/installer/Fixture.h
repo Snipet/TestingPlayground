@@ -32,6 +32,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -435,6 +436,7 @@ namespace fixture
         std::string lastScript, lastPrompt;
         bool cancelPrompt = false;                   // the user cancels the administrator prompt
         std::atomic<int> copiesStarted{ 0 };
+        std::function<void(const fs::path& to)> copied;      // called as each copy ends (a file of it held open)
 
         bool copy(const fs::path& from, const fs::path& to, std::string& error) override
         {
@@ -443,7 +445,10 @@ namespace fixture
                 std::unique_lock<std::mutex> lock(gateMutex_);
                 gateCv_.wait(lock, [&] { return gateAt_ <= 0 || n < gateAt_; });
             }
-            return pi::copyItem(from, to, error);
+            const bool ok = pi::copyItem(from, to, error);
+            if (copied)
+                copied(to);
+            return ok;
         }
         std::vector<fs::path> runningApps() override { return apps; }
         bool restartAuRegistrar() override

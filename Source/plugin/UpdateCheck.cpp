@@ -14,6 +14,7 @@
 #include <juce_core/juce_core.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -114,6 +115,8 @@ namespace playground::updates
                         fd_ = fd;
                         return;
                     }
+                    if (!files::lockHeld())
+                        return;                      // as on POSIX, below
 #else
                     const int fd = ::open(p.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
                     if (fd >= 0)
@@ -125,6 +128,9 @@ namespace playground::updates
                         }
                         ::close(fd);
                     }
+                    else if (errno != EINTR)
+                        return;                      // only a lock another holds is waited for, not a folder that
+                                                     // is not there or that nothing may be written in
 #endif
                     std::this_thread::sleep_for(std::chrono::milliseconds(3));
                 }

@@ -116,6 +116,7 @@ namespace playground::ui
         {
             constrainer_.setWindow(this);
             setUsingNativeTitleBar(true);
+            setWantsKeyboardFocus(false);                // the keys are its editor's: JUCE's window would take them itself
             setConstrainer(&constrainer_);
             funkgui::EditorConfig config = editorConfig();
             // Each size the user gives it (a drag of its edges or its corner, a zoom) goes to the session.
@@ -159,6 +160,17 @@ namespace playground::ui
             port_.setCodeWindow(cw);
             owner_.followLater();
         }
+
+#if !JUCE_MAC
+        // A key the code left (its EditorHost had it first) goes to the window the editor is in: the Standalone's takes
+        // Settings...'s (plugin/standalone/App.cpp), a host's none. On macOS AppKit runs the menu bar's from any window.
+        bool keyPressed(const juce::KeyPress& key) override
+        {
+            if (auto* top = owner_.getTopLevelComponent(); top != nullptr && top->keyPressed(key))
+                return true;
+            return juce::DocumentWindow::keyPressed(key);
+        }
+#endif
 
         void moved() override
         {
@@ -256,8 +268,11 @@ namespace playground::ui
     void Editor::tick()
     {
         follow();                                        // a session loaded (or an editor opened) with it out or in
+#if !JUCE_LINUX
         // In a host, the window floats over the host's windows (as its plug-in windows do) while the host is the
-        // active app, and is a plain window while another app is (it then sits behind that app's windows).
+        // active app, and is a plain window while another app is (it then sits behind that app's windows). Not on
+        // Linux: JUCE's X11 window changes this only by being made again (a new window takes the focus from the host),
+        // and it cannot tell whether the host is the active app, only whether one of the plugin's own windows is.
         if (window_ != nullptr && processor_.wrapperType != juce::AudioProcessor::wrapperType_Standalone)
         {
             const bool front = juce::Process::isForegroundProcess();
@@ -267,6 +282,7 @@ namespace playground::ui
                 window_->setAlwaysOnTop(front);
             }
         }
+#endif
     }
 
     void Editor::open()

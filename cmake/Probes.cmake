@@ -111,6 +111,10 @@ function(fp_add_probes key)
   juce_add_console_app(${FP_PROBES} PRODUCT_NAME "${FP_PROBES}" VERSION ${PRODUCT_VERSION})
   set(_fp_probe_own ${FP_PLUGIN_SOURCES} ${FP_EDITOR_SOURCES} ${FP_CREATE_EDITOR_GENERIC} ${FP_PROBE_SOURCES}
                     ${FP_NOGPU_SHARED})
+  if(FP_LINUX AND FP_WITH_GPU)
+    # The code window, which plugin.linux opens on the X display (the editor's factory stays the generic one).
+    list(APPEND _fp_probe_own ${FP_SOURCE_ROOT}/editor/gpu/CodeWindow.cpp)
+  endif()
   target_sources(${FP_PROBES} PRIVATE ${_fp_probe_own})
   fp_warn_sources(${_fp_probe_own})
   target_include_directories(${FP_PROBES} PRIVATE ${FP_SOURCE_ROOT} ${FP_GENERATED_DIR} ${FP_PROBE_ROOT}/common

@@ -69,6 +69,7 @@ namespace playground::ui
         uint32_t ticks() const noexcept { return ticks_; }                 // the Panel's ticks (the settings' Debug page)
 
         void paint(juce::Graphics&) override;
+        void parentHierarchyChanged() override;      // in a window: the zoom fitted to its display; out of one: letGo()
         void resized() override;
         void mouseMove(const juce::MouseEvent&) override;
         void mouseExit(const juce::MouseEvent&) override;
@@ -108,6 +109,7 @@ namespace playground::ui
         bool   copyText(std::string_view utf8) override;
         std::string clipboardText() const override;
         void   announce(std::string_view text, Announce priority) override;
+        void   letGo();                              // the menu and the chooser dismissed, their callbacks never run
 
         void frame(double now);                      // tick, record, and rasterise when the picture changed
         bool sameAsLast(const funkgui::PrimList&) const;

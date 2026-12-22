@@ -36,7 +36,8 @@
 //            file the program #includes) left out (the library's added again, saying so), and a copy of another
 //            build's host.fm left out, saying so; the effect's own input as WAVE_FORMAT_EXTENSIBLE (24-bit at 96 kHz)
 //            rendered at its rate, one past what a render plays of it (311 s at 8 kHz) refused with nothing written, and
-//            a scenario's "host" rate said as the input's
+//            a scenario's "host" rate said as the input's; a file beside the program whose name no Windows code page of
+//            the West has: passed over, the program rendered
 // Its files go to the probe's sandbox (<prefix>PREFS_DIR, under CTest), trace's export to its renders folder there.
 #include "Probe.h"
 
@@ -816,6 +817,20 @@ PROBE(plugin, render)
                                             && !lists(strings(jsonFile(work.getChildFile("stale.json")).getProperty("program", {})), "host.fm")
                                             ? 1 : 0, 1);
         sync.stop(false);
+    }
+    {
+        // Files beside the program that no program holds, named in katakana (no Windows code page of the West has them):
+        // passed over, the program rendered.
+        const juce::File dir = work.getChildFile("beside");
+        dir.createDirectory();
+        const juce::String memo = juce::String::fromUTF8("\xE3\x83\xA1\xE3\x83\xA2");
+        const bool made = dir.getChildFile("program.fm").replaceWithText(juce::String(program("", "")))
+                       && dir.getChildFile(memo + ".txt").replaceWithText("a note\n") && dir.getChildFile(memo + ".fm").replaceWithText("int\n");
+        const Ran beside = render({ dir.getFullPathName().toStdString(), "-q", "-m", w + "beside.json" });
+        std::printf("files named outside ASCII beside the program (exit %d): %s", beside.code, beside.out.c_str());
+        P.eq("notes.names_outside_ascii", made && beside.code == 0
+                                              && strings(jsonFile(work.getChildFile("beside.json")).getProperty("program", {}))
+                                                     == std::vector<std::string>{ pg::kProgramName } ? 1 : 0, 1);
     }
     if constexpr (!kInstrument)
     {

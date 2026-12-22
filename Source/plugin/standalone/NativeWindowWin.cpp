@@ -5,7 +5,8 @@
 // to Default State, Exit), Edit (StandaloneMenu.h's), Help (About). The commands macOS alone has (Services, Hide, Hide
 // Others, Show All, Bring All to Front) are left out; Minimize and Zoom are the title bar's. The shortcuts are shown
 // with Ctrl, and the editor still gets every key first: a menu's shortcut is only its label here (JUCE's menu bar sends
-// none), so no key the editor uses is taken.
+// none), so no key the editor uses is taken. The Edit items' keys are the editor's own, and App.cpp's window takes
+// Settings...'s.
 #include "plugin/standalone/NativeWindow.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>

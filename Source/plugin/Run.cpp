@@ -3,6 +3,8 @@
 // host's threads that would then run code of ours.
 #include "plugin/Run.h"
 
+#include "fminus/Utf8Path.h"
+
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -45,6 +47,16 @@ namespace playground::run
             std::wstring w(static_cast<std::size_t>(n), L'\0');
             MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
             return w;
+        }
+
+        std::string narrow(const std::wstring& w)
+        {
+            if (w.empty())
+                return {};
+            const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+            std::string s(static_cast<std::size_t>(n), '\0');
+            WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
+            return s;
         }
 #endif
 
@@ -128,12 +140,16 @@ namespace playground::run
             std::vector<std::string> dirs;
 #if defined(_WIN32)
             const char separator = ';';
-            std::string all;
-            if (const DWORD n = GetEnvironmentVariableA("PATH", nullptr, 0); n > 0)
+            // Read wide and made UTF-8, as every path here is: a folder's name may have no form in the ANSI code page.
+            std::wstring held;
+            DWORD n = GetEnvironmentVariableW(L"PATH", nullptr, 0);
+            while (n > held.size())                      // the size it needs, until it fits (0: there is none)
             {
-                all.resize(n);
-                all.resize(GetEnvironmentVariableA("PATH", all.data(), n));
+                held.resize(n);
+                n = GetEnvironmentVariableW(L"PATH", held.data(), n);
             }
+            held.resize(n);
+            const std::string all = narrow(held);
 #else
             const char separator = ':';
             const char* env = std::getenv("PATH");
@@ -147,7 +163,7 @@ namespace playground::run
                 dir.erase(std::remove(dir.begin(), dir.end(), '"'), dir.end());
 #endif
                 // An empty entry means the working folder to a shell: never searched here.
-                if (!dir.empty() && std::filesystem::path(dir).is_absolute())
+                if (!dir.empty() && files::pathOf(dir).is_absolute())
                     dirs.push_back(dir);
                 if (at == std::string::npos)
                     return dirs;
@@ -211,16 +227,6 @@ namespace playground::run
 #if defined(_WIN32)
     namespace
     {
-        std::string narrow(const std::wstring& w)
-        {
-            if (w.empty())
-                return {};
-            const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
-            std::string s(static_cast<std::size_t>(n), '\0');
-            WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
-            return s;
-        }
-
         // One argument as CommandLineToArgvW (and the C runtime) reads it back: quoted, backslashes before a quote
         // doubled (Shaders.cpp's rule).
         std::wstring quoted(const std::wstring& a)

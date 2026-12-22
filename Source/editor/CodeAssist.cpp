@@ -3520,10 +3520,9 @@ namespace playground::ui
             else if (s.panel.contains(pointer))
             {
                 const bool gui = !viewShown() && isInterfaceFile(tabs_.name(activeTab()));
-                std::snprintf(out, n, "PANEL   %s   A CLICK (OR CMD-J) %s   %s",
-                              panelSwitchOn() ? "SHOWN UNDER THE EDITOR" : "HIDDEN", panelSwitchOn() ? "HIDES IT" : "SHOWS IT",
-                              gui ? "THE INTERFACE'S FILES KEEP THEIR OWN CHOICE"
-                                  : ".GUI AND .SC FILES KEEP THEIR OWN CHOICE");
+                upper(std::string("Panel   ") + (panelSwitchOn() ? "shown under the editor" : "hidden") + "   a click (or Cmd-J) "
+                      + (panelSwitchOn() ? "hides it" : "shows it")
+                      + (gui ? "   the interface's files keep their own choice" : "   .gui and .sc files keep their own choice"));
             }
             else if (s.position.contains(pointer))
                 std::snprintf(out, n, "LINE AND COLUMN   A CLICK (OR CTRL-G) GOES TO A LINE");
@@ -3536,12 +3535,12 @@ namespace playground::ui
                 std::snprintf(out, n, "%s", words.c_str());
             }
             else if (viewShown())
-                std::snprintf(out, n, "LLVM IR   READ ONLY: WHAT FMINUS MADE OF THE PROGRAM   CMD-F FINDS   CTRL-G GOES TO A LINE");
+                upper("LLVM IR   read only: what FMinus made of the program   Cmd-F finds   Ctrl-G goes to a line");
             else if (s.problems.contains(pointer))
                 std::snprintf(out, n, "PROBLEMS   %d ERRORS   %d WARNINGS   A CLICK GOES TO THE NEXT   CHECKED AS YOU TYPE",
                               errorCount(), warningCount());
             else
-                std::snprintf(out, n, "CTRL-SPACE COMPLETES   SHIFT-ALT-F FORMATS   CMD-F FINDS   CMD-/ COMMENTS   CMD-CLICK GOES TO A DEFINITION");
+                upper("Ctrl-Space completes   Shift-Alt-F formats   Cmd-F finds   Cmd-/ comments   Cmd-click goes to a definition");
             return true;
         }
         if (findOpen_ && findBarRect().contains(pointer))

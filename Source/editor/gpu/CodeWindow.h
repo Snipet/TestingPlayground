@@ -16,7 +16,7 @@
 // size (the Panel's, logical px) and its place (screen points) go to the session as the user changes them, and it opens
 // there again when that place is still on a display, else beside the editor's window. In a host it floats over the
 // host's windows as the host's own plug-in windows do, while the host is the active app (and drops back when another
-// app is). In the Standalone it is a window like the app's own.
+// app is). In the Standalone, and on Linux in a host too (Editor::tick), it is a window like any other.
 //
 // Message thread only.
 #pragma once
@@ -57,7 +57,7 @@ namespace playground::ui
         void close();
         void raiseCode();                                // the code window to the front (the Code half, out)
         void raiseMain();                                // the editor's window to the front (the code window's Panel half)
-        void tick();                                     // 4 Hz: follow the session; float with the host
+        void tick();                                     // 4 Hz: follow the session; float with the host (not on Linux)
 
         Processor& processor_;
         Panel& panel_;

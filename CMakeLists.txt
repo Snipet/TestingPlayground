@@ -16,7 +16,8 @@
 #   Source/fminus/library/       the LIBRARY, every product's (.fm, .cir)          -> generated/<key>/Library.h
 #   Source/plugin/*.cpp          the JUCE AudioProcessor                           -> the plugin and the probes
 #   Source/editor/**/*.cpp       the FunkGui Panel, minus gpu/                     -> the plugin and the probes
-#   Source/editor/gpu/*.cpp      the EditorHost factory (GPU)                      -> the plugin only
+#   Source/editor/gpu/*.cpp      the EditorHost factory (GPU)                      -> the plugin only (its code window
+#                                                                                     Linux's probes too)
 #   Source/mcp/                  the MCP server; icon-<key>.png its extension's    -> <Name>MCP and <Name>.mcpb
 #   Source/sandbox/              the GUI sandbox's helper, with the editor's .gui  -> <Name>GuiSandbox (in the .mcpb)
 #                                code and no plugin code (FP_SANDBOX_SHARED)

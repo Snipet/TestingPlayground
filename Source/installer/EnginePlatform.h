@@ -31,8 +31,9 @@ namespace playground::installer::platform
 
     // A rename to where nothing is (Windows) or that replaces it (macOS's rename(2): the engine renames only to free
     // names), one that never replaces (fails when something is there), and two items exchanged: macOS's RENAME_SWAP,
-    // at once; Windows' three renames (b aside, a to b, b's old self to a; a failure on the way puts b back), so that
-    // b is missing for a moment, never broken.
+    // at once; Windows' three renames (b aside, as `old` beside a; a to b; b's old self to a; a failure on the way puts
+    // b back), so that b is missing for a moment, never broken. After a swap, b's old self is at a, or, when Windows
+    // would not rename it there, still `old` beside a.
     bool renameItem(const fs::path& from, const fs::path& to, int& error);
     bool renameNew(const fs::path& from, const fs::path& to, int& error);
     bool swapItems(const fs::path& a, const fs::path& b, int& error);

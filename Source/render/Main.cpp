@@ -36,8 +36,10 @@
 #include "dsp/Export.h"
 #include "dsp/Measure.h"
 #include "dsp/Sources.h"
+#include "fminus/Failure.h"
 #include "fminus/LibraryIncludes.h"
 #include "fminus/Patch.h"
+#include "fminus/Utf8Path.h"
 
 #include "Product.h"
 
@@ -143,8 +145,9 @@ namespace
     // ---- the program's files ---------------------------------------------------------------------------------------
     bool programFile(const fs::path& p)
     {
-        const std::u8string utf8 = p.filename().u8string();   // string() throws for a name Windows' code page lacks
-        const std::string name(utf8.begin(), utf8.end());
+        // As UTF-8 (Utf8Path.h): any name can be said so, and one outside ASCII is no program file's. A name this passes
+        // is ASCII, so its string() is the same everywhere.
+        const std::string name = pg::files::utf8Of(p.filename());
         std::string lower;
         for (const char c : name)
             lower += static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
@@ -211,7 +214,8 @@ namespace
         return pg::syncCopies(manifest);
     }
 
-    // The files named on the command line: one folder, or files (the first the program). A folder's sync copies are
+    // The files named on the command line (in the process's own code page on Windows, as main() gets it and fs::path takes
+    // it, never UTF-8): one folder, or files (the first the program). A folder's sync copies are
     // left out, as the plugin leaves them (a library file the program #includes is added again below, saying so), and
     // so is a host.fm that is the plugin's own text: neither counts against kMaxFiles.
     bool readProgram(const std::vector<std::string>& args, pg::Sources& files, std::string& why)
@@ -1027,18 +1031,13 @@ int main(int argc, char** argv)
 {
     // What the standard library says by throwing (a disk's error, no memory left) is an error of the input or the output
     // all the same: in words, with no part of a file left.
-    std::string why = "it failed";
     try
     {
         return run(argc, argv);
     }
-    catch (const std::exception& e)
-    {
-        why = e.what();
-    }
     catch (...)
     {
+        dropPart();
+        return fail(kInputError, "it failed: " + pg::failure::caught());
     }
-    dropPart();
-    return fail(kInputError, why);
 }

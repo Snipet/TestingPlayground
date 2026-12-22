@@ -3665,7 +3665,7 @@ namespace playground::ui
     {
         if (!showing() || !area_.contains(pointer))
             return false;
-        static const char* const kButtonWords[] = {
+        static const char* const kButtonWords[] = {          // each through shortcutText below
             "SELECT   CLICK A PART, A WIRE OR NOTHING; DRAG TO MOVE OR TO DRAW A MARQUEE",
             "GROUND (G)   CLICK A PIN OR A WIRE: ITS NET GOES TO GROUND",
             "LABEL (N)   CLICK A PIN OR A WIRE: NAME ITS NET; A NAME ANOTHER NET HAS MERGES THEM",
@@ -3677,17 +3677,17 @@ namespace playground::ui
             "OP AMP (X)   CLICK, THEN CLICK THE CANVAS TO PLACE ONE",
             "SWITCH (S)   A SWITCH AND ITS .SWITCH LINE: CLICK, THEN CLICK THE CANVAS",
             "MORE (A)   VCVS, VCCS, OTA, DC SOURCES, A RHEOSTAT, THE INPUT AND THE OUTPUT",
-            "UNDO (CMD-Z)   THE TAB'S OWN: THE NETLIST VIEW'S STEPS TOO",
-            "REDO (CMD-SHIFT-Z)",
-            "TIDY   LAY THE WHOLE DRAWING OUT AGAIN (ONE STEP: CMD-Z TAKES IT BACK)",
-            "ZOOM OUT (CMD--)",
+            "UNDO (Cmd-Z)   THE TAB'S OWN: THE NETLIST VIEW'S STEPS TOO",
+            "REDO (Cmd-SHIFT-Z)",
+            "TIDY   LAY THE WHOLE DRAWING OUT AGAIN (ONE STEP: Cmd-Z TAKES IT BACK)",
+            "ZOOM OUT (Cmd--)",
             "ZOOM   A CLICK FITS THE DRAWING (F)",
-            "ZOOM IN (CMD-=)",
+            "ZOOM IN (Cmd-=)",
         };
         for (std::size_t b = 0; b < buttons_.size(); ++b)
             if (buttons_[b].contains(pointer))
             {
-                std::snprintf(out, n, "%s", kButtonWords[b]);
+                std::snprintf(out, n, "%s", upper(shortcutText(kButtonWords[b])).c_str());
                 return true;
             }
         // the probes' card and lanes: what they read (absolute volts; the DC point is the pots' defaults')
@@ -3707,7 +3707,8 @@ namespace playground::ui
             if (countRect().contains(pointer))
                 std::snprintf(out, n, "PROBLEMS   A CLICK SELECTS THE NEXT ONE'S PART   SHIFT-CLICK THE ONE BEFORE");
             else
-                std::snprintf(out, n, "SCHEMATIC   CMD-SHIFT-D SHOWS THE NETLIST   EVERY GESTURE IS ONE UNDO STEP");
+                std::snprintf(out, n, "%s",
+                              upper(shortcutText("Schematic   Cmd-Shift-D shows the netlist   every gesture is one undo step")).c_str());
             return true;
         }
         if (!canvas_.contains(pointer))
@@ -3738,8 +3739,8 @@ namespace playground::ui
                 return true;
             }
             case Hit::Kind::part:
-                std::snprintf(out, n, "%s   DRAG MOVES IT   DOUBLE-CLICK OR RETURN EDITS IT   CMD-R TURNS IT",
-                              upper(asciiText(partWords(h.part))).c_str());
+                std::snprintf(out, n, "%s   DRAG MOVES IT   DOUBLE-CLICK OR RETURN EDITS IT   %s",
+                              upper(asciiText(partWords(h.part))).c_str(), upper(shortcutText("Cmd-R turns it")).c_str());
                 return true;
             case Hit::Kind::wire:
                 std::snprintf(out, n, "%s   CLICK SELECTS THE RUN   DRAG DRAWS A WIRE FROM HERE   DOUBLE-CLICK THE NET",

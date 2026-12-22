@@ -5,12 +5,13 @@
 //
 // What JUCE's app did stays: juce::StandalonePluginHolder runs the processor through the audio and MIDI devices, and
 // keeps the plugin's state and the devices' settings in JUCE's own file (~/Library/Application Support/<Name>.settings,
-// so what a user had carries over); the window's place is kept there too (windowX, windowY, as JUCE kept it); its size
-// is the editor's, which the session keeps; the editor stays resizable within its limits; and an effect starts with its
-// input muted (JUCE's guard against a feedback loop).
+// so what a user had carries over; SettingsFile.h says where on each platform); the window's place is kept there too
+// (windowX, windowY, as JUCE kept it); its size is the editor's, which the session keeps; the editor stays resizable
+// within its limits; and an effect starts with its input muted (JUCE's guard against a feedback loop).
 //
 // Windows and Linux (NativeWindowWin.cpp, JUCE's own window): the window keeps the system's title bar, the editor
-// keeps no room for buttons, and the menu bar (File, Edit, Help) is a JUCE one inside the window; with FP_WITH_GPU off
+// keeps no room for buttons, and the menu bar (File, Edit, Help) is a JUCE one inside the window, which runs no
+// shortcut: the window takes Settings...'s (Ctrl-,) itself, once the editor has left it; with FP_WITH_GPU off
 // the editor runs on the CPU (FP_SOFT_EDITOR: editor/nogpu/SoftEditorHost.h).
 //
 // What is new: the window is macOS's own (NativeWindow.mm) without a title bar of its own: its buttons sit over the
@@ -25,6 +26,7 @@
 #include "plugin/StandaloneMenu.h"
 #include "plugin/standalone/Devices.h"
 #include "plugin/standalone/NativeWindow.h"
+#include "plugin/standalone/SettingsFile.h"
 
 #include "Product.h"
 
@@ -45,18 +47,6 @@ namespace playground::standalone
 {
     namespace
     {
-        // JUCE's own Standalone's settings file (StandaloneFilterApp's options): the plugin's state ("filterState"),
-        // the devices ("audioSetup", "shouldMuteInput"), the last state file and the window's place.
-        juce::PropertiesFile::Options settingsOptions()
-        {
-            juce::PropertiesFile::Options o;
-            o.applicationName = juce::String::fromUTF8(product::kName);
-            o.filenameSuffix = ".settings";
-            o.osxLibrarySubFolder = "Application Support";
-            o.folderName = "";
-            return o;
-        }
-
         // The editor's zoom (FunkGui's UI zoom: 1 at 100 %), by which its logical px become the window's points.
         float zoomOf(const juce::AudioProcessorEditor* editor)
         {
@@ -192,6 +182,7 @@ namespace playground::standalone
         {
             constrainer_.setWindow(this);
             setUsingNativeTitleBar(true);                // macOS's window (styled in parentHierarchyChanged)
+            setWantsKeyboardFocus(false);                // the keys are the editor's: JUCE's window would take them itself
 #if !JUCE_MAC
             setMenuBar(native::menuBarModel());          // Windows: the menu bar is the window's own
 #endif
@@ -250,6 +241,18 @@ namespace playground::standalone
             if (auto* processor = dynamic_cast<Processor*>(holder_.processor.get()))
                 processor->showSettings();
         }
+
+#if !JUCE_MAC
+        // Settings...'s key: JUCE's menu bar only shows it (AppKit runs the menu's on macOS). A key comes here when the
+        // focused editor did not take it, from the code window too (editor/gpu/CodeWindow.cpp).
+        bool keyPressed(const juce::KeyPress& key) override
+        {
+            if (key != keyPressOf(shortcutOf(Command::settings)))
+                return juce::DocumentWindow::keyPressed(key);
+            showSettings();
+            return true;
+        }
+#endif
 
         // A new peer (JUCE makes one when the title bar or the resizing changes): macOS's window gets its look.
         void parentHierarchyChanged() override
