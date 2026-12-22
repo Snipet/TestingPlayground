@@ -106,8 +106,9 @@ namespace playground
         std::snprintf(out, n, "%.*f%s%s", d, v, unit[0] != '\0' ? " " : "", unit);
     }
 
-    // The plain value of a text a host or a user typed for a real control: its number, divided by the scale, in Hz
-    // times 1000 when it says k ("1.2k", "1.2 kHz"). NaN when there is no number.
+    // The plain value of a text a host or a user typed for a real control: its number, divided by the scale, times 1000
+    // when it says k ("1.2k", "1.2 kHz") and the control's own unit does not start with one (km/h, kHz, K: what
+    // formatValue shows reads back). NaN when there is no number.
     inline float parseValue(const Control& c, const char* text) noexcept
     {
         char* end = nullptr;
@@ -116,7 +117,7 @@ namespace playground
             return std::nanf("");
         while (*end == ' ')
             ++end;
-        if (*end == 'k' || *end == 'K')
+        if ((*end == 'k' || *end == 'K') && c.unit[0] != 'k' && c.unit[0] != 'K')
             v *= 1000.0;
         if (c.scale != 0.0f)
             v /= static_cast<double>(c.scale);

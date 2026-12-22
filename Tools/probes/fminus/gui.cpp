@@ -294,6 +294,34 @@ panel background=#1d1b19 accent=orange {
         const pg::Control& s = c.controls[sustain];
         P.eq("controls.percent", text(s, 0.6f) == "60 %" ? 1 : 0, 1);
         P.near("controls.parse_scaled", static_cast<double>(pg::parseValue(s, "60")), 0.6, 1e-5);
+        // What a dial shows, typed back, is its value again, whatever its unit starts with; a k alone is a thousand
+        // where the unit has none of its own.
+        const auto shown = [](const char* unit, float scale) {
+            pg::Control u;
+            u.used = true;
+            u.max = 20000.0f;
+            u.scale = scale;
+            std::snprintf(u.unit, sizeof u.unit, "%s", unit);
+            return u;
+        };
+        int lost = 0;
+        const std::pair<const char*, float> units[] = { { "Hz", 1.0f }, { "kHz", 0.001f }, { "km/h", 1.0f }, { "K", 1.0f },
+                                                        { "kg", 1.0f }, { "ms", 1.0f }, { "%", 100.0f }, { "", 1.0f } };
+        for (const auto& [unit, scale] : units)
+            for (const float plain : { 80.0f, 1200.0f })
+            {
+                const pg::Control u = shown(unit, scale);
+                const std::string typed = text(u, plain);
+                const float back = pg::parseValue(u, typed.c_str());
+                if (!(std::fabs(back - plain) < 0.01f))
+                {
+                    ++lost;
+                    std::printf("%s: %g typed back as %g\n", typed.c_str(), static_cast<double>(plain), static_cast<double>(back));
+                }
+            }
+        P.eq("controls.parse_what_it_shows", lost, 0);
+        P.near("controls.parse_k_of_another_unit", static_cast<double>(pg::parseValue(shown("ms", 1.0f), "1.2k")), 1200.0, 1e-3);
+        P.near("controls.parse_k_as_the_unit", static_cast<double>(pg::parseValue(shown("km/h", 1.0f), "80k")), 80.0, 1e-5);
         P.eq("controls.decimals", text(c.controls[resonance], 0.25f) == "0.25" ? 1 : 0, 1);
         P.eq("controls.linear_others", c.controls[attack].taper == pg::ControlTaper::linear ? 1 : 0, 1);
     }
