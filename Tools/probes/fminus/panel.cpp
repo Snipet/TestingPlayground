@@ -12,6 +12,7 @@
 //             small without a name, row with words after it, a title and a label too long (cut)
 //   FILES     lines in an included file count, after the program's; in a file no #include reads they do not; other
 //             pragmas (#pragma once, #pragma panelx) are no panel line and no note
+//   COMMENT   lines inside a block comment are none: no section, no label and no note, the one after it counting
 //   PLAIN     labels and small dials without a section line: no section (the dials in plain rows), the labels kept
 //   DISPLAYS  meter, vu, led, number and scope of in, out and the main module's float, int and bool fields: each with
 //             its kind, source, name (as gives a second one of a source), label and range, a field's tap in order;
@@ -216,6 +217,18 @@ PROBE(fminus, panel)
             unread = unread || x.title == "UNREAD";
         P.eq("files.unread_ignored", unread ? 0 : 1, 1);
         P.eq("files.other_pragmas_no_note", lines(c.notes), 1);         // only the dials in no section
+    }
+
+    // COMMENT
+    {
+        const Compiled c = compile(program("/* the panel before:\n#pragma panel section \"OLD\" shape detune\n"
+                                           "#pragma panel label shape \"OLD NAME\"\n#pragma panel nonsense\n*/\n"
+                                           "#pragma panel label detune \"FINE\"\n",
+                                           kDials));
+        P.eq("comment.no_section", c.ok && c.panel.sections.empty() ? 1 : 0, 1);
+        P.eq("comment.no_label", c.panel.labels[0].empty() ? 1 : 0, 1);
+        P.eq("comment.no_note", c.notes.empty() ? 1 : 0, 1);
+        P.eq("comment.after_it_counts", c.panel.labels[1] == "FINE" ? 1 : 0, 1);
     }
 
     // DISPLAYS, STYLES, OPTIONS, COLOURS

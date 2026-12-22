@@ -94,13 +94,13 @@
 // the plugin's macros (lang::kDefines: DEBUG) as FMinus's Program::Options::defines, so a program's #ifdef DEBUG groups
 // are read wherever the plugin builds it, the frozen copy too: it plays through the program's instances, so a field an
 // #ifdef DEBUG declares must be in both, and it must sound and feed the displays as the program does. A group a
-// conditional skips is no part of the program for the plugin either: the panel's #pragma lines are read from the
-// files as FMinus read them (lang::conditionals). FMinus's warnings (Program::warnings: -Wswitch, a switch on an
-// enumerated value that misses some of its constants without a default) are about a program that compiles and plays
-// as written: compile() gives pass 1's in Result::notes (a netlist's module's cited at the netlist, as its errors),
-// check() among its messages, each a "file:line:col: warning: ... [-Wswitch]" line (clang's note after it at its own
-// place left out: it would mark the word again); a program that fails has them among its errors, where FMinus puts
-// them.
+// conditional skips is no part of the program for the plugin either, nor is a block comment: the panel's #pragma lines
+// are read from the files as FMinus read them (lang::conditionals, lang::textRead). FMinus's warnings
+// (Program::warnings: -Wswitch, a switch on an enumerated value that misses some of its constants without a default) are
+// about a program that compiles and plays as written: compile() gives pass 1's in Result::notes (a netlist's module's
+// cited at the netlist, as its errors), check() among its messages, each a "file:line:col: warning: ... [-Wswitch]" line
+// (clang's note after it at its own place left out: it would mark the word again); a program that fails has them among
+// its errors, where FMinus puts them.
 //
 // The methods the audio thread calls (process, start, stop) must not allocate: FMinus refuses a program whose methods
 // could reach calloc, malloc or free from them (init and end may: a delay line's memory). They need no
@@ -146,9 +146,10 @@
 //
 // Mono (an instrument's). A line `#pragma mono` plays the program one voice at a time, and `#pragma mono <dial>` does
 // while that dial (a bool, or an int: on when it is not 0) is on, so that the panel switches it; the line is read from
-// the files FMinus read, as it read them (a group a conditional skips has none), the first such line alone (another is a
-// note, and so is a dial that is not there or is real: the program is then mono always). The Engine plays it (Engine.h,
-// "Mono"): the keys held in the order they were pressed, the newest sounding, one voice. Voice may have, optionally:
+// the files FMinus read, as it read them (a group a conditional skips has none, nor a block comment: lang::textRead),
+// the first such line alone (another is a note, and so is a dial that is not there or is real: the program is then mono
+// always). The Engine plays it (Engine.h, "Mono"): the keys held in the order they were pressed, the newest sounding,
+// one voice. Voice may have, optionally:
 //   legato(float note, float velocity)   the sounding voice's new note while its key (or the sustain pedal) holds it, in
 //                     place of a start and a stop: a key pressed meanwhile, or, its key let go while others are held, the
 //                     newest of those at the velocity it was pressed with. Glide is the program's: legato gives the new
@@ -227,7 +228,8 @@
 // -188 out of bounds for 'line' of type 'float[512]'"). An init's failed check fails the compile; an end's, the ends.
 //
 // Samples (dsp/Assets.h: the audio files the user added, the explorer's ASSETS). A line `#pragma sample <field>
-// "<file>"` (the quotes optional), read from the files FMinus read as it read them (a skipped group has none), fills
+// "<file>"` (the quotes optional), read from the files FMinus read as it read them (a skipped group has none, nor a
+// block comment), fills
 // the field of that name of the main module (in every instance) and of Shared, whichever have it, with the sample of
 // that name: a field whose type is a module with `const float* data` and `int frames`, and optionally `int channels`
 // and `float rate` (the library's Sample, sample.fm, is one), written after the defaults and before init (reset()): data

@@ -28,7 +28,9 @@
 //   ROWS     a program with no .gui, in plain rows and in #pragma panel sections (every dial style, a colour, a meter
 //            and a led): the preview's cells are the playing panel's in the PANEL view (the same names, sizes and
 //            places, one offset for all), and each dial's pixels view_panel's within a small bound (the displays
-//            aside: demo values against silence); gui.preview.rows.plain.png, .rows.sections.png and their .view.png
+//            aside: demo values against silence); gui.preview.rows.plain.png, .rows.sections.png and their .view.png;
+//            the #pragma panel lines a compile does not read (in a block comment, in an #if 0, in a file no #include
+//            reaches) are none here either
 //   FAILS    a .gui of which nothing reads and a program of no dials (its first note; with dials, they are drawn as the
 //            PANEL view shows them), no files: no preview, saying why; draw() of one draws nothing
 #include "Pictures.h"
@@ -540,6 +542,22 @@ PROBE(gui, preview)
         P.eq("shader.placeholder_said", none.ok && none.spec.shaders.size() == 1 && none.spec.shaders[0].binary.empty()
                                             && has(none.notes, "still.sc: note: not built") && has(none.notes, "placeholder") ? 1 : 0, 1);
         P.eq("shader.placeholder_drawn", pg::preview::draw(none, 0, pg::preview::kMaxWidth).image.w == pg::preview::kMaxWidth ? 1 : 0, 1);
+    }
+
+    // ---- ROWS: the lines a compile does not read --------------------------------------------------------------------------
+    {
+        pg::preview::Request request;
+        request.instrument = kInstrument;
+        request.files = { { pg::kProgramName, "/* before:\n#pragma panel section \"OLD\" cutoff\n*/\n#if 0\n"
+                                              "#pragma panel section \"OFF\" drive\n#endif\n#include \"more.fm\"\n" + rowsProgram(false) },
+                          { "more.fm", "#pragma panel section \"MORE\" level\n" },
+                          { "unread.fm", "#pragma panel section \"UNREAD\" wave\n" } };
+        const pg::preview::Prepared prepared = pg::preview::prepare(request, tools(true));
+        std::string titles;
+        for (const pg::PanelSection& s : prepared.spec.sections)
+            titles += (s.title.empty() ? "-" : s.title) + " ";
+        std::printf("the sections the preview reads: %s\n", titles.c_str());
+        P.eq("rows.lines_as_compiled", prepared.ok && titles == "MORE - " ? 1 : 0, 1);   // (the rest in one without a title)
     }
 
     // ---- FAILS -------------------------------------------------------------------------------------------------------------

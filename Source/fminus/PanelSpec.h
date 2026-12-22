@@ -329,7 +329,8 @@ namespace playground
     inline constexpr const char* kPanelColors[] = { "red",  "orange", "yellow", "green", "teal",
                                                     "blue", "violet", "pink",   "cream", "grey" };
 
-    // The panel `files` ask for (the files compiled, the program first) for `controls`, the program's dials, and
+    // The panel `files` ask for (the files compiled, the program first, their texts as the compile read them:
+    // lang::textRead) for `controls`, the program's dials, and
     // `fields`, those a display may name (displayFields; an instrument has no `in`). Notes, a line each, are appended to `notes`:
     // "program.fm:12:1: note: #pragma panel: ...".
     PanelSpec readPanelSpec(const std::vector<const SourceFile*>& files, const Controls& controls,

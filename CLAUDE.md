@@ -1233,7 +1233,8 @@ place (its `products/<key>.cmake`, and its names in the docs).
   symbol), the highlighter (`CodeHighlighter` dims a skipped group: its state counts the file's conditional
   directives, which index `ui::Conditionals`, a snapshot CodeAssist makes again when the files' change, setting the
   highlighter of each tab whose directives read otherwise), the formatter (a skipped group as it is) and the panel's
-  `#pragma` lines (Patch reads them from the files as FMinus read them). FMinus's warnings (-Wswitch) are a compile's
+  `#pragma` lines (Patch, and the Projects card's preview, read them from the files as FMinus read them: `lang::textRead`,
+  a skipped group's lines and a block comment's emptied). FMinus's warnings (-Wswitch) are a compile's
   notes and the check's messages, `warning:` lines the editor shows in amber; run_program says them on one line.
 - **The formatter never changes what a program means**: it re-indents, re-spaces and breaks lines (before a `{` that
   opens a block, around a `}` after code, and an initialiser's list longer than `lang::kWidth`, 120 columns, after its

@@ -701,6 +701,30 @@ namespace playground::lang
             || name == "elifndef" || name == "else" || name == "endif";
     }
 
+    std::string textRead(std::string_view text, const std::vector<uint8_t>& skipped)
+    {
+        std::string out;
+        out.reserve(text.size());
+        std::vector<Token> tokens;
+        bool inComment = false;
+        std::size_t line = 0, from = 0;
+        while (from <= text.size())
+        {
+            const std::size_t end = std::min(text.find('\n', from), text.size());
+            const std::string_view l = text.substr(from, end - from);
+            const bool comment = inComment;
+            tokens.clear();
+            lexLine(l, static_cast<int>(line), inComment, tokens);   // (a skipped line's comment runs on past it too)
+            if (!comment && (line >= skipped.size() || skipped[line] == 0))
+                out.append(l);
+            if (end < text.size())
+                out += '\n';
+            from = end + 1;
+            ++line;
+        }
+        return out;
+    }
+
     std::vector<FileConditionals> conditionals(const Sources& files, const Defines& defines)
     {
         Walk w(files, defines);
