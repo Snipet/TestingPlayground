@@ -96,7 +96,8 @@ namespace playground
         return std::clamp((plain - c.min) / span, 0.0f, 1.0f);
     }
 
-    // Whether `name`, as a program, a panel's line or a request spells it, is c's: compared as far as a control keeps one.
+    // Whether `name`, as a .gui file or a panel's line spells it, is c's: compared as far as a control keeps one. (A
+    // tool's request gives the name c keeps, as the tools' dial lines do.)
     inline bool isNamed(const Control& c, std::string_view name) noexcept
     {
         return name.substr(0, sizeof c.name - 1) == c.name;

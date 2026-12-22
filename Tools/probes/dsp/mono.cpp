@@ -3,10 +3,11 @@
 // dsp.mono: an instrument's mono programs (Patch.h and Engine.h, "Mono"): the Engine at 48 kHz in blocks of 100 unless a
 // row says otherwise, with programs written for each row, whose Shared logs the hooks and the voices' calls. An
 // instrument:
-//   DECLARE  #pragma mono makes a program mono, with no dial; #pragma mono <bool> names its switch; a real dial, a name no
-//            dial has and a second line are notes (mono always); a line in an #if 0 is none; Voice::legato declared
-//            otherwise, or in a program that is not mono, is the program's own (a note at its place, never called); one
-//            that could allocate is refused with the audio thread's words
+//   DECLARE  #pragma mono makes a program mono, with no dial; #pragma mono <bool> names its switch (one of 32 characters
+//            too, past the 31 its dial's name keeps: whole, or as the dial has it, and never another whose first 31 are
+//            the same); a real dial, a name no dial has and a second line are notes (mono always); a line in an #if 0 is
+//            none; Voice::legato declared otherwise, or in a program that is not mono, is the program's own (a note at
+//            its place, never called); one that could allocate is refused with the audio thread's words
 //   LEGATO   a key pressed while another is held goes to the voice that sounds (legato, no start, no stop), one voice
 //            on one instance; the key it sounds let go goes back to the one still held, at that key's velocity; the
 //            last key let go stops it
@@ -433,6 +434,14 @@ PROBE(dsp, mono)
         const Said whole = said(with(with(kLog, "#pragma mono\n", "#pragma mono " + longName + "\n"), "module Voice\n{\n",
                                      "module Voice\n{\n    param bool " + longName + ";\n"));
         P.eq("declare.long_dial", whole.ok && whole.mono && whole.dial == 0 ? 1 : 0, 1);
+        const std::string kept = "modulationEnvelopeAttackSeconds";        // 31 characters, two dials' first
+        const auto twins = [&](const std::string& name) {
+            return said(with(with(kLog, "#pragma mono\n", "#pragma mono " + name + "\n"), "module Voice\n{\n",
+                             "module Voice\n{\n    param bool " + kept + "A;\n    param bool " + kept + "B;\n"));
+        };
+        P.eq("declare.long_dial_second", twins(kept + "B").dial, 1);
+        P.eq("declare.long_dial_as_kept", twins(kept).dial, 0);
+        P.eq("declare.long_dial_neither", twins(kept + "C").dial, -1);
         const Said real = said(with(with(kLog, "#pragma mono\n", "#pragma mono level\n"), "module Voice\n{\n",
                                     "module Voice\n{\n    param float level;\n"));
         P.eq("declare.real_dial", real.mono && real.dial == -1

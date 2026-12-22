@@ -473,6 +473,20 @@ namespace playground
             return c;
         }
 
+        // The dial that #pragma mono or a param of Shared names, -1 for none: the param of that whole name (two whose
+        // first 31 characters agree are two dials), else the dial that keeps that name (a circuit's; a longer param's, as
+        // its note gives it). `main`: the main module, whose params are the first dials.
+        int dialNamed(const Controls& controls, const fminus::Program::Module& main, std::string_view name)
+        {
+            for (std::size_t c = 0; c < std::min(main.parameters.size(), controls.size()); ++c)
+                if (main.parameters[c].name == name)
+                    return static_cast<int>(c);
+            for (std::size_t c = 0; c < controls.size(); ++c)
+                if (controls[c].used && name == controls[c].name)
+                    return static_cast<int>(c);
+            return -1;
+        }
+
         // The program's files to FMinus's #include, by name: a file's text; a netlist's (.cir), the module `circuits`
         // has for it (its "x.cir.fm": the Generator of compile() and check() generates it the first time, freeze()'s,
         // ir()'s and frozenIr()'s serves the recipe's); and host.fm where the program has no file of that name.
@@ -947,10 +961,7 @@ namespace playground
                     r.notes += at + "it names one dial at most, so what follows " + words.front() + " is left out\n";
                 if (words.empty())
                     continue;
-                int dial = -1;
-                for (int c = 0; c < kMaxControls && dial < 0; ++c)
-                    if (patch->controls_[static_cast<std::size_t>(c)].used && isNamed(patch->controls_[static_cast<std::size_t>(c)], words.front()))
-                        dial = c;
+                const int dial = dialNamed(patch->controls_, *main, words.front());
                 if (dial < 0)
                     r.notes += at + "no dial is named " + words.front() + ", so the program is mono always\n";
                 else if (patch->controls_[static_cast<std::size_t>(dial)].type == ControlType::real)
@@ -1252,10 +1263,7 @@ namespace playground
             if constexpr (kInstrument)
                 for (const fminus::Program::Parameter& p : m->parameters)
                 {
-                    int dial = -1;
-                    for (int c = 0; c < kMaxControls && dial < 0; ++c)
-                        if (patch->controls_[static_cast<std::size_t>(c)].used && isNamed(patch->controls_[static_cast<std::size_t>(c)], p.name))
-                            dial = c;
+                    const int dial = dialNamed(patch->controls_, *main, p.name);
                     if (dial < 0)
                     {
                         r.notes += file + ": note: " + kSharedModule + "::" + p.name + " reads no dial (none is named " + p.name

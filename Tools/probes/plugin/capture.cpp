@@ -76,6 +76,8 @@
 //             arm with restart: the restart plays that run's files; the take starts at the Engine's own position and
 //             replays bit for bit, twice in one Session (the second after the first ended with the pedal down); a take
 //             with no MIDI (a chord held from before) replays no notes of its own
+//   WIDE      a take in which an int dial of 0 to 2147483647 went from its lowest value to its highest: stop's report
+//             gives both numbers
 //   TICKS     (an instrument) a take, as the recorder keeps one, of a program whose Shared's tick (fminus/Patch.h,
 //             "Shared on its own") moved an LFO its voice reads for half a second before the take's first note: the
 //             forecast and the null test say a replay differs because the tick ran before it began (no "exact take" hint:
@@ -1539,6 +1541,25 @@ PROBE(plugin, capture)
         r.rec.poll();
         P.eq("forget.held_then_freed", held == 1 && r.rec.recorder().rings() == 0 ? 1 : 0, 1);
         P.eq("forget.own_code_off", r.rec.engine().ownCode() ? 0 : 1, 1);
+    }
+
+    // ---- WIDE: an int dial of 2^31 values, moved from one end to the other -----------------------------------------------
+    {
+        Rig r;
+        r.rec.editorPort().run(pg::singleFile(
+            kInstrument ? "module Voice\n{\n    param int seed [[fminus::range(0, 2147483647)]];\n"
+                          "    void start(float n, float v) {}\n    bool process(float* restrict left, float* restrict right, int n) { return false; }\n};\n"
+                        : "module Effect\n{\n    param int seed [[fminus::range(0, 2147483647)]];\n"
+                          "    void process(float* restrict left, float* restrict right, int n) {}\n};\n"));
+        r.rec.settle();
+        for (int k = 0; k < 4; ++k)
+            r.block(256, silence, {}, -1, 0.0f);
+        const bool armed = !tool(r.rec, object({ { "action", "arm" }, { "seconds", 1 } })).isError;
+        for (int k = 0; k < 8; ++k)
+            r.block(256, silence, {}, -1, k < 4 ? 0.0f : 1.0f);
+        const std::string stopText = textOf(tool(r.rec, object({ { "action", "stop" } })));
+        std::printf("wide: %s", stopText.c_str());
+        P.eq("wide.report", armed && has(stopText, "Dials moved: seed 0 to 2147483647") ? 1 : 0, 1);
     }
 
     // ---- TICKS: a take of a program whose Shared ticks never starts fresh ------------------------------------------------

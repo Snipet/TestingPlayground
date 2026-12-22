@@ -62,7 +62,8 @@
 //             and display shown, inside the area, none overlapping; each readout its field's value (the 32nd 32); a
 //             drag on d40's knob turns it, writing no host parameter (the host has 32)
 //   WIDE      an int of 0 to 2147483647 at its middle and its top reads its number in the plain rows and on a .gui
-//             file's knob (what a screen reader is told is what the panel draws)
+//             file's knob (what a screen reader is told is what the panel draws), and in the host's text, which sets
+//             the dial there when the host gives it back
 //   STATE     a picture's state (Panel::showState, view_panel's values and at): a value for a knob's live= field drawn
 //             as its mark before the audio thread plays the program (none without it); frames shown at the first until
 //             they play, then one a frame to the last (a number's readout, a field scope's points one a frame), a tap and
@@ -1898,6 +1899,11 @@ PROBE(gui, panel)
             std::printf("WIDE: %s: %s, then %s\n", withGui ? "a .gui file's knob" : "the plain rows", middle.c_str(), top.c_str());
             P.eq(withGui ? "wide.gui" : "wide.rows", panel.hasGui() == withGui && middle == "1073741824" && top == "2147483647" ? 1 : 0, 1);
         }
+        const juce::AudioProcessorParameter& seed = *processor.getParameters()[0];
+        const juce::String middle = seed.getText(0.5f, 100), top = seed.getText(1.0f, 100);
+        std::printf("WIDE: the host's text: %s, then %s\n", middle.toRawUTF8(), top.toRawUTF8());
+        P.eq("wide.host_text", middle == "1073741824" && top == "2147483647" ? 1 : 0, 1);
+        P.eq("wide.host_text_back", seed.getValueForText(top) == 1.0f ? 1 : 0, 1);
     }
 
     // ---- POINTER -------------------------------------------------------------------------------------------------------

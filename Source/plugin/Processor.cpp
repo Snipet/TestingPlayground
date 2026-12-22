@@ -248,7 +248,7 @@ namespace playground
             switch (c.type)
             {
                 case ControlType::toggle:  return p >= 0.5f ? "on" : "off";
-                case ControlType::integer: return juce::String(static_cast<int>(p));
+                case ControlType::integer: return juce::String(static_cast<juce::int64>(wholeOf(p)));
                 case ControlType::real:    break;
             }
             char buf[32];
