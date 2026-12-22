@@ -1226,7 +1226,7 @@ namespace playground::ui
     void CodeAssist::dropStaleCompletion()
     {
         const funkgui::TextEditor& E = ed();
-        if (completion_ && (completionIn_ != &E || completionRev_ != E.revision() || completionCaret_ != E.caret()))
+        if (completion_ && (completionIn_ != &E || completionRev_ != E.revision() || completionCaret_ != E.caret() || E.hasSelection()))
             completion_.reset();
     }
 
@@ -2154,7 +2154,9 @@ namespace playground::ui
         funkgui::TextEditor& E = ed();
         int first = 0, last = 0;
         selectedLines(first, last);
-        if ((down && last + 1 >= E.lineCount()) || (!down && first == 0))
+        // Whole lines selected to the file's end are its last already: the empty line after its last newline is none to
+        // move them over.
+        if ((down && (last + 1 >= E.lineCount() || E.selectionEnd() == E.endPos())) || (!down && first == 0))
             return false;
         const TextPos caret = E.caret(), anchor = E.anchor();
         std::string block;
@@ -2165,7 +2167,7 @@ namespace playground::ui
         const int from = down ? first : other, to = down ? other : last;
         if (!E.replaceRange({ from, 0 }, { to, static_cast<int>(E.line(to).size()) }, text))
             return false;
-        // An end past the last line (whole lines selected, moved to the end) is that line's end.
+        // An end past the last line (whole lines moved to the end of a file with no last newline) is that line's end.
         const auto moved = [&](TextPos p) {
             p.line += down ? 1 : -1;
             return p.line < E.lineCount() ? p : E.endPos();

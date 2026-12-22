@@ -443,7 +443,8 @@ namespace playground::ui
         lang::Pos pos(funkgui::TextPos p) const noexcept { return { p.line, p.col }; }
         void afterEdit(const funkgui::KeyEvent& e, uint32_t before, funkgui::TextPos caretBefore);
         void refreshCompletion();
-        void dropStaleCompletion();                      // closes the list when its tab, text or caret is another
+        void dropStaleCompletion();                      // closes the list when its tab, text or caret is another, or
+                                                         // something is selected
         void accept();
         void closeOverlays();
         void updateOccurrences();

@@ -117,9 +117,10 @@
 //     SIZE       at 18 px the list's rows are the completion rows' (22 at 12 px scaled) and the bar wider
 //     STRIP      sixteen files at the least window: a walk to a match in the last tab (scrolled out of the strip) shows
 //                it and brings it into view
-//   STALE     the completion list goes with what it was made for: its tab closed, Shift-Left, Cmd-], a draft that moves
-//             its lines or shows another file (merged at a tick, or by the Return that would have accepted): Return then
-//             breaks a line and changes nothing else; the go-to bar's number goes on across a merge
+//   STALE     the completion list goes with what it was made for: its tab closed, Shift-Left, Cmd-D (the word selected,
+//             the caret where it was), Cmd-], a draft that moves its lines or shows another file (merged at a tick, or
+//             by the Return that would have accepted): Return then breaks a line and changes nothing else; the go-to
+//             bar's number goes on across a merge
 //   MERGED    a draft that changes lines above and below the caret: the caret stays in its line, the text the draft's;
 //             Cmd-Z gives the text, the caret and a selection back, and the next key adds itself alone
 //   LIST      the completion list under the pointer: a notch of the wheel moves it three rows and stays so (a wheel
@@ -129,7 +130,8 @@
 //             to the find field; Return in the replace field steps past a match that is the replacement already, and
 //             over a draft merged by that key changes no other text; with the bar closed Cmd-G and Shift-Cmd-G walk the
 //             matches (in all files too), none marked
-//   BLOCK     whole lines moved to the end of the file, and held there, stay one block; Cmd-[ takes a leading tab
+//   BLOCK     whole lines moved to the end of the file, and held there, stay one block, a blank line at its end with
+//             them, the file's last newline where it was; Cmd-[ takes a leading tab
 //   CTRL      off the Mac, where a host gives Ctrl both cmd and ctrl: Ctrl-Space completes, Ctrl-Shift-Space is the
 //             signature, Ctrl-G opens and closes go to a line and is the next match while the find bar is open,
 //             Ctrl-Shift-G the one before; Ctrl-H in the find field opens the replace row
@@ -2131,6 +2133,13 @@ PROBE(gui, code)
             host.keys("shift+left");
             P.eq("stale.shift_left_closes", shiftOpen && !code.completionOpen() ? 1 : 0, 1);
             setFiles({ { "program.fm", osc } });
+            const bool wordOpen = typeOsc();
+            host.keys("cmd+d");
+            host.tick(2);
+            P.eq("stale.select_word_closes", wordOpen && !code.completionOpen() && panel.editor().selectedText() == "osc" ? 1 : 0, 1);
+            host.keys("return");
+            P.eq("stale.select_word_return_breaks", panel.editor().text() == withLine(osc, blank, blank + "        \n") ? 1 : 0, 1);
+            setFiles({ { "program.fm", osc } });
             const bool indentOpen = typeOsc();
             host.keys("cmd+],return");
             P.eq("stale.indent_closes", indentOpen && panel.editor().text() == withLine(osc, blank, "    {\n            osc\n            \n")
@@ -2349,11 +2358,17 @@ PROBE(gui, code)
                 funkgui::TextEditor& ed = panel.editor();
                 ed.select({ 1, 0 }, { 3, 0 });
                 host.keys("alt+down,alt+down,alt+down,alt+down");
-                const std::string last = newline ? "// A\n// D\n\n// B\n// C" : "// A\n// D\n// B\n// C";
-                P.eq(key + "held_at_the_end", ed.text() == last ? 1 : 0, 1);
-                host.keys(newline ? "alt+up,alt+up" : "alt+up");
+                P.eq(key + "held_at_the_end", ed.text() == "// A\n// D\n// B\n// C" + end ? 1 : 0, 1);
+                host.keys("alt+up");
                 P.eq(key + "back_up", ed.text() == "// A\n// B\n// C\n// D" + end ? 1 : 0, 1);
             }
+            const std::string withBlank = "// A\n// B\n// C\n\n// D\n// E\n";
+            setFiles({ { "program.fm", withBlank } });
+            panel.editor().select({ 1, 0 }, { 4, 0 });
+            host.keys("alt+down,alt+down,alt+down,alt+down");
+            P.eq("block.with_blank_held", panel.editor().text() == "// A\n// D\n// E\n// B\n// C\n\n" ? 1 : 0, 1);
+            host.keys("alt+up,alt+up");
+            P.eq("block.with_blank_back_up", panel.editor().text() == withBlank ? 1 : 0, 1);
             setFiles({ { "program.fm", "\tfloat a;\n      float b;\n  float c;\n" } });
             panel.editor().selectAll();
             host.keys("cmd+[");
