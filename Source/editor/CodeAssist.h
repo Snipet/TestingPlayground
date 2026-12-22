@@ -16,9 +16,10 @@
 //                    Cmd-F, Cmd-Alt-F    find, find and replace (the bar at the editor's top right: Return the next,
 //                                        Shift-Return the one before, Tab the other field, in the replace field Return
 //                                        replaces one and Alt-Return all, Escape closes); Cmd-G and Shift-Cmd-G the
-//                                        next and the one before from the text too; Ctrl-H off the Mac (Windows' and
-//                                        Linux's key) find and replace, Cmd-H staying the Mac's Hide; the status line's
-//                                        magnifier opens it with the replace row
+//                                        next and the one before from the text too, the bar open or closed (closed:
+//                                        nothing marked); Ctrl-H off the Mac (Windows' and Linux's key) find and
+//                                        replace, Cmd-H staying the Mac's Hide; the status line's magnifier opens it
+//                                        with the replace row
 //                    Shift-Cmd-F         find in all files: the bar's third toggle (All files) on. Every file's tab as
 //                                        text (the program's files, a .gui, a netlist), never the IR tab and never a
 //                                        netlist's *@ lines (its drawing); "12 of 37 in 5 files"; the next and the one
@@ -34,7 +35,8 @@
 //                    Cmd-B, Cmd-click    go to the definition (another tab's too); F12 does not reach a plugin
 //                                        (FunkGui delivers no function keys)
 //                    Ctrl-G              go to a line (and a column: 12:5), in a bar where the find bar sits; a click
-//                                        on the status line's place opens it too
+//                                        on the status line's place opens it too. Off the Mac, where a host's Ctrl-G
+//                                        is Cmd-G, while the find bar is closed; open, it is the next match
 //   pointer        the word under the pointer, still for half a second: a card of what it is (its declaration, its
 //                  documentation) and of the problems there
 //   problems       squiggles and marks from the compiler's messages: RUN's (the files it compiled, as long as a tab
@@ -406,6 +408,8 @@ namespace playground::ui
         funkgui::Rect completionBox() const { return popupGeometry(panelW_, panelH_).box; }
         funkgui::Rect hoverBox() const noexcept { return hover_ ? hoverDrawn_ : funkgui::Rect{}; }
         funkgui::Rect findBox() const { return findOpen_ ? findBarRect() : funkgui::Rect{}; }
+        funkgui::Rect findToggleRect() const { return findParts().toggle; }   // the bar's chevron: the replace row
+        funkgui::Rect findNextRect() const { return findParts().next; }
         float completionRowHeight() const { return rowH(); }
         funkgui::Rect sizeRect() const { return statusParts().size; }
         int findCurrent() const noexcept { return current_; }
@@ -439,10 +443,12 @@ namespace playground::ui
         lang::Pos pos(funkgui::TextPos p) const noexcept { return { p.line, p.col }; }
         void afterEdit(const funkgui::KeyEvent& e, uint32_t before, funkgui::TextPos caretBefore);
         void refreshCompletion();
+        void dropStaleCompletion();                      // closes the list when its tab, text or caret is another
         void accept();
         void closeOverlays();
         void updateOccurrences();
         void updateMatches();
+        void freshMatches();                             // updateMatches when the text, the tab or the needle moved
         void showMatch(int k);
         void showFileMatch(int k);                       // all files: match k shown in its tab, its row in the list
         bool currentRange(funkgui::TextRange& out) const;   // the current match, when it is in the tab shown
@@ -530,7 +536,13 @@ namespace playground::ui
         std::optional<lang::CompletionList> completion_;
         bool explicit_ = false;
         int choice_ = 0;
-        mutable int scrollRow_ = 0;                      // the list's first row shown (drawing keeps the choice in it)
+        mutable int scrollRow_ = 0;                      // the list's first row shown (drawing brings a new choice in)
+        mutable int revealed_ = -1;                      // the choice drawing last brought into it
+        float wheelRows_ = 0.0f;                         // the wheel's part of a row, toward the next
+        // where the list was made: the editor, its revision and its caret (dropStaleCompletion)
+        const funkgui::TextEditor* completionIn_ = nullptr;
+        uint32_t completionRev_ = 0;
+        funkgui::TextPos completionCaret_{};
         std::optional<lang::Signature> signature_;
         funkgui::TextPos signatureAt_{};
         std::optional<lang::Hover> hover_;
