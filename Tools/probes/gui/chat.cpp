@@ -66,9 +66,10 @@
 //            thumbnails in the box (drawn, none missing) and their remove buttons take one back; pictures dropped on
 //            the chat's card come too (the card says so while pictures are dragged over the editor, not audio files),
 //            not on the editor, and a text file is no drop the chat takes; a picture alone may be sent with the
-//            send button; six at the least size wrap to a second row, each drawn and removable; sent, the pictures
-//            go before the words and show above the message; FunkGui holds each thumbnail while the chat does,
-//            and a new chat lets them go; one alone with no key stored asks for the key and goes once it is saved
+//            send button; six at the least size wrap to a second row, each drawn and removable (a double-click on a
+//            cross removes that one alone); sent, the pictures go before the words and show above the message;
+//            FunkGui holds each thumbnail while the chat does, and a new chat lets them go; one alone with no key
+//            stored asks for the key and goes once it is saved
 //   CHECKS   Claude's checks (set_checks) as a card, a row each (its label, its value against the goal), and the
 //            picture of the sound it looked at (view_sound) under its row, drawn; one fails, the turn goes on, a dial
 //            set and a run fix it: the card brought up to date (every check passing); a check that cannot pass shows
@@ -1052,6 +1053,33 @@ PROBE(gui, chat)
         P.eq("pictures.back_to_two", box.pictureCount(), 2);
         host.resize(pg::ui::kDefaultWidth, pg::ui::kDefaultHeight);
         host.settle();
+        // Two more, on the two's row: a double-click on the third one's cross, with the frames between its presses that
+        // bring the fourth's to the pointer, removes the third alone.
+        host.dropFiles({ third, wide }, onChat.x - 120.0f, onChat.y - 160.0f);
+        settlePictures();
+        P.eq("pictures.four_on_a_row", box.pictureCount() == 4 && box.pictureRect(3).y == box.pictureRect(0).y ? 1 : 0, 1);
+        if (const auto x = box.centreOfRemove(2))
+        {
+            funkgui::PointerEvent e;
+            e.x = x->x;
+            e.y = x->y;
+            e.clicks = 1;
+            panel.pointerDown(e);
+            panel.pointerUp(e);
+            settlePictures();
+            const auto next = box.centreOfRemove(2);
+            P.eq("pictures.next_under_the_pointer", next && next->x == x->x && next->y == x->y ? 1 : 0, 1);
+            e.clicks = 2;
+            panel.pointerDown(e);
+            panel.pointerUp(e);
+            panel.doubleClick(e);
+            settlePictures();
+        }
+        P.eq("pictures.double_click_removes_one", box.pictureCount(), 3);
+        if (const auto x = box.centreOfRemove(2))
+            clickAt(host, *x);
+        settlePictures();
+        P.eq("pictures.two_again", box.pictureCount(), 2);
         // Sent: before the words, and above the message.
         script->add(fake::Response::ok(fake::Sse().start().text("I see a panel and a knob.").end()));
         const int at = script->postCount();

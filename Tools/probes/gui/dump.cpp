@@ -139,7 +139,8 @@
 //             files), and the problems list has the message at process's line; one that writes outside its array (its
 //             bounds checks) the same, the status naming that, the message at the access's line and column
 //   ALERTS    a program that writes NaN and 100: the output guard's words in the load's place, drawn clear of the CODE /
-//             PANEL switch with the snowflake's room beside them, the whole words with the load for the footer
+//             PANEL switch with the snowflake's room beside them, the whole words with the load for the footer, which
+//             says them after a press on them only while they show (the snowflake's line alike, in FROZEN)
 //   DRAW      unchanged frames (Panel.h), each frame as EditorHost runs one (a tick; a recording only when needsDraw();
 //             a submit only when it differs from the last one: canvas/FrameCompare.h), at a calm editor's 12 Hz: idle,
 //             nothing for most of a second, and over ten seconds at most one recording a second, none submitted; a
@@ -2081,6 +2082,17 @@ PROBE(gui, dump)
         host.keys("escape");                                      // the focus ring off again
     }
 
+    // The footer's line of an item pressed, the pointer gone from it and the focus nowhere (the item last touched's), as
+    // its text's primitives: 0 when it says nothing.
+    const auto footerOfLast = [&] { return countTag(host.draw(), funkgui::tags::hint); };
+    const auto pressAndLeave = [&](funkgui::Point p) {
+        const funkgui::Point away{ 10.0f, static_cast<float>(pg::ui::kDefaultHeight) - 4.0f };
+        host.click(editor.bounds().x + 200.0f, editor.bounds().y + 40.0f);
+        host.click(away.x, away.y);                               // beside everything: the caret goes
+        host.click(p.x, p.y);
+        host.move(away.x, away.y);
+    };
+
     // FROZEN: blocks with no dial moving until the frozen copy plays (the freezer's delay a quarter second here, as
     // plugin.process has it), then a frame: the snowflake left of the load, the word gone.
     {
@@ -2139,6 +2151,20 @@ PROBE(gui, dump)
             writePng(P, paperHost, "gui.dump.frozen.paper.png", "frozen.paper");
             funkgui::UiPreferences::get().setTheme(0);
         }
+        // The footer keeps the snowflake's line after a press on it, and drops it once the program's own code plays.
+        pressAndLeave(flake);
+        host.tick(1);
+        const int said = panel.frozenShown() ? footerOfLast() : 0;
+        processor.engine().setOwnCode(true);
+        {
+            juce::MidiBuffer none;
+            buffer.clear();
+            processor.processBlock(buffer, none);
+        }
+        host.tick(1);
+        std::printf("frozen: the footer's line %d glyphs, then %d\n", said, footerOfLast());
+        P.eq("frozen.footer_goes_with_it", said > 0 && !panel.frozenShown() && footerOfLast() == 0 ? 1 : 0, 1);
+        processor.engine().setOwnCode(false);
         processor.compiler().setFreezing(true);                  // back to its own delay
     }
 
@@ -2357,6 +2383,18 @@ PROBE(gui, dump)
                 && p.y0 < 60.0f && static_cast<double>(p.x0) > static_cast<double>(panel.centreOfView(false).x) - 42.0)
                 left = std::min(left, static_cast<double>(p.x0));
         P.in("alerts.drawn_from", left, static_cast<double>(panel.meterBox().x) - 2.0, static_cast<double>(panel.meterBox().x) + 4.0);
+        // Pressed, and the pointer gone: the footer goes on saying them, until the guard has rested and they are gone.
+        pressAndLeave({ panel.meterBox().centreX(), panel.meterBox().centreY() });
+        const int said = footerOfLast();
+        const auto restedBy = std::chrono::steady_clock::now() + probe::kWorkWait;
+        while (panel.meterShown() == "NAN, CLIPPED" && std::chrono::steady_clock::now() < restedBy)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            processor.settle();
+            host.tick(1, 0.3f);
+        }
+        std::printf("alerts: the footer's line %d glyphs, then %d beside \"%s\"\n", said, footerOfLast(), panel.meterShown().c_str());
+        P.eq("alerts.footer_goes_with_them", said > 0 && panel.meterShown().rfind("CPU ", 0) == 0 && footerOfLast() == 0 ? 1 : 0, 1);
     }
     return P.finish();
 }

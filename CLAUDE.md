@@ -376,9 +376,10 @@ place (its `products/<key>.cmake`, and its names in the docs).
   `skipped`, `checkedMs`, `latest` and `prices`; every write reads it again under the folder's `.lock` and sets only
   the fields this process changed, keeping the rest (What's new's `seen`). The editor (`editor/UpdateCards.h`): the
   offer, made once both answers are read and neither is given (`UpdateState::offer`), in an editor's Panel alone, not
-  modal (a press in its box is its own, the rest and every key the panel's), not drawn under a modal card; the top
-  bar's pill while `newer` (not skipped, the check on), which alone opens the update card; the status line's notice
-  once a process (`announceUpdate`). Nothing opens by itself. `plugin.updates` and `gui.updates` check it all.
+  modal (the pointer in its box, a press, a double-click or the wheel, is its own, the rest and every key the panel's),
+  not drawn under a modal card; the top bar's pill while `newer` (not skipped, the check on), which alone opens the
+  update card; the status line's notice once a process (`announceUpdate`). Nothing opens by itself. `plugin.updates`
+  and `gui.updates` check it all.
 - **What's new** (`plugin/Changelog.h`, `editor/UpdateCards.h`'s `WhatsNewCard`, `editor/Markdown.h`; docs/plan/
   08-updates-and-whats-new.md, section 2.5): CHANGELOG.md compiled in at configure (never `docs/changelog/`: a release
   folds the entries first), read by release (`## Version X.Y.Z (YYYY-MM-DD)` over its days; `## Unreleased` on top).

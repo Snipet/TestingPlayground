@@ -181,7 +181,8 @@ namespace playground::ui
     {
         if (const int i = removeAt({ e.x, e.y }); i >= 0)
         {
-            if (detach_)
+            // A double-click's second press removes nothing: the next tile came to the pointer.
+            if (detach_ && e.clicks < 2)
                 detach_(pictures_[static_cast<std::size_t>(i)]->id);
             return;
         }

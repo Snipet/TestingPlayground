@@ -3127,7 +3127,11 @@ namespace playground::ui
             void pointerDown(const funkgui::PointerEvent&, funkgui::GestureController&, funkgui::HostServices&) override {}
             void accessibility(std::vector<funkgui::A11yItem>&) const override {}
             bool a11yAction(uint32_t, funkgui::A11yAction, double, funkgui::GestureController&) override { return false; }
-            void specLine(char* out, std::size_t n) const override { std::snprintf(out, n, "OUTPUT GUARD   %s", words_.c_str()); }
+            void specLine(char* out, std::size_t n) const override
+            {
+                // Nothing once the words are gone: the footer keeps asking the item last touched.
+                std::snprintf(out, n, "%s%s", shown_ ? "OUTPUT GUARD   " : "", shown_ ? words_.c_str() : "");
+            }
             funkgui::Point centre() const override { return { bounds_.centreX(), bounds_.centreY() }; }
             bool shown() const override { return shown_; }
             bool focusable() const override { return false; }
@@ -3169,7 +3173,8 @@ namespace playground::ui
             bool a11yAction(uint32_t, funkgui::A11yAction, double, funkgui::GestureController&) override { return false; }
             void specLine(char* out, std::size_t n) const override
             {
-                std::snprintf(out, n, "FROZEN   THE DIALS ARE COMPILED INTO THE CODE WHILE THEY HOLD STILL");
+                // Nothing once it is away, as AlertsItem.
+                std::snprintf(out, n, "%s", shown_ ? "FROZEN   THE DIALS ARE COMPILED INTO THE CODE WHILE THEY HOLD STILL" : "");
             }
             funkgui::Point centre() const override { return { bounds_.centreX(), bounds_.centreY() }; }
             bool shown() const override { return shown_; }
@@ -9409,7 +9414,7 @@ namespace playground::ui
 
         const chat::Palette pal = chat::palette(th);
         // The top bar: the product's mark, its name and kind; the project, the view's switch, the theme (items); the
-        // load (the CPU's share), red while the output guard acts.
+        // load (the CPU's share), or the output guard's words in its place, in red, while it acts.
         {
             const funkgui::Canvas::Scope s(c, kHeaderTextTag, false);
             const funkgui::Rect bar{ kMargin, kTopBarY, contentW, kTopBarH };

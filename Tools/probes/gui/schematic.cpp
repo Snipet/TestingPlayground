@@ -99,10 +99,11 @@
 //             within 1 %, each trace triggered on a rising crossing of its mean (the same window two frames apart) and
 //             ranged in a power of two volts, the readouts accessibility items (their values the numbers); with the
 //             meters standing still the view settles; the synth's "no voice sounding" is spoken once, not after each
-//             note let go; the wire's menu pins and unpins, and the effect's chip chooses amp[1] (and back), a
-//             dropdown's trigger (its menu under it and as wide, the current element highlighted, drawn open until
-//             answered); a view_panel window picture sends no set and a second Panel opened and closed leaves the set
-//             as it was, and a Panel that owns none (a picture's) reads the slots it shares with the user's set live;
+//             note let go; the wire's menu pins and unpins, a double-click on a lane's unpin
+//             that lane's net alone, and the effect's chip chooses amp[1] (and back), a dropdown's trigger (its menu
+//             under it and as wide, the current element highlighted, drawn open until answered); a view_panel window
+//             picture sends no set and a second Panel opened and closed leaves the set as it was, and a Panel that
+//             owns none (a picture's) reads the slots it shares with the user's set live;
 //             the Netlist view clears the set and the Schematic view arms the pins again (the session keeps them), a
 //             RUN arms them on the new program; in host blocks of 2048 an effect's scope shows each block's newest
 //             1,024, triggered inside them (never two blocks joined), a synth's whole windows; and the Panel's going
@@ -2696,6 +2697,19 @@ PROBE(gui, schematic)
             choose(host, "Unpin probe");
             host.tick(1);
             P.eq("probes.menu_pins", offered && pinnedA && unpin && v.pinnedProbes() == std::vector<std::string>{ "c", "b" } ? 1 : 0, 1);
+        }
+        // a lane's unpin double-clicked: its net alone, not the lane above, which came down to the pointer; pinned again
+        {
+            const funkgui::Rect low = v.probeLane(1);
+            const float x = low.right() - 14.0f;                  // its unpin
+            host.doubleClick(x, low.centreY());
+            host.tick(1);
+            const bool under = v.probeLane(0).contains({ x, low.centreY() });
+            P.eq("probes.double_click_unpins_one", under && v.pinnedProbes() == std::vector<std::string>{ "c" } ? 1 : 0, 1);
+            host.tick(40);
+            host.click(b.x, b.y, alt);
+            play(4);
+            P.eq("probes.pinned_again", v.pinnedProbes() == std::vector<std::string>{ "c", "b" } && v.probeSet() == armed ? 1 : 0, 1);
         }
         // the chip (an effect's amp[2]): its menu chooses the element the probes watch
         if constexpr (!kInstrument)

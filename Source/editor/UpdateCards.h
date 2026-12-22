@@ -5,9 +5,9 @@
 // kept up to date; a note when a new version is out. Allow stores a yes for each ticked line and a no for each unticked
 // one; Not now stores "later" for the update check and leaves the factory projects unasked, and the offer is not made
 // again by itself (EditorPort::answerOffer). Both can be changed on the Settings card's Network page. It stops nothing:
-// it is not modal. The panel plays and edits behind it, takes its keys and its other clicks; only a press inside its box
-// is its own. While a modal card is open it is not drawn (never two cards at once). It closes itself when another editor
-// answered (the Panel's sync).
+// it is not modal. The panel plays and edits behind it, takes its keys and the pointer everywhere else; only the pointer
+// inside its box (a press, a double-click, the wheel) is its own. While a modal card is open it is not drawn (never two
+// cards at once). It closes itself when another editor answered (the Panel's sync).
 //
 // UpdateCard: opened only by a click on the top bar's pill ("0.2.0 is out"), never by itself. "<Name> 0.2.0 is out", the
 // version this is, the release's one-line summary, then Download (the site's fixed download page in the browser:
