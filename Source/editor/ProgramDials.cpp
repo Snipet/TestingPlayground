@@ -285,7 +285,7 @@ namespace playground::sandbox
             }
             else
             {
-                if (range != nullptr || v.hasProperty("range"))
+                if (!v["range"].isVoid())   // null is not given
                     notes += "dials: " + d.name + "'s range is two numbers, [lo, hi]: the default range instead\n";
                 d.min = 0.0f;
                 d.max = d.type == ControlType::integer ? std::max(1.0f, static_cast<float>(d.options.size()) - 1.0f) : 1.0f;
@@ -298,7 +298,7 @@ namespace playground::sandbox
                 d.def = plain;
             else
                 d.def = d.min;
-            d.unit = v["unit"].toString().trim().toStdString().substr(0, sizeof(Control{}.unit) - 1);
+            d.unit = cutText(v["unit"].toString().trim().toStdString(), sizeof(Control{}.unit) - 1);
             d.style = lower(v["style"].toString().trim().toStdString());
             if (!d.style.empty() && d.style != "knob" && d.style != "slider" && d.style != "switch" && d.style != "buttons"
                 && d.style != "menu")

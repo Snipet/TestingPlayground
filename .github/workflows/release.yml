@@ -1,13 +1,17 @@
 # Builds a release's installers when a tag v<version> is pushed (v0.1.0; a pre-release v0.1.0-rc.1) and attaches them
 # to a draft GitHub release for a person to read and publish:
 #
-#   TestingPlayground-<version>.pkg                         Mac: every product, for all users (Developer ID Installer)
-#   TestingPlayground-Installer-<version>.dmg               Mac: the GUI installer on a disk image (Developer ID
-#                                                           Application); both signed, notarized and stapled
-#   TestingPlayground-Installer-<version>-windows-x64.zip   Windows: the installer, its exe and payload\ (unsigned)
-#   TestingPlayground-<version>-linux-x86_64.tar.gz         Linux: both products and install.sh (scripts/package-linux.sh;
-#                                                           built on Arch Linux: the glibc and libstdc++ it needs are in
-#                                                           the job's summary)
+#   <Project>-<version>.pkg                         Mac: every product, for all users (Developer ID Installer)
+#   <Project>-Installer-<version>.dmg               Mac: the GUI installer on a disk image (Developer ID Application);
+#                                                   both signed, notarized and stapled
+#   <Project>-Installer-<version>-windows-x64.zip   Windows: the installer, its exe and payload\ (unsigned)
+#   <Project>-<version>-linux-x86_64.tar.gz         Linux: both products and install.sh (scripts/package-linux.sh;
+#                                                   built on Arch Linux: the glibc and libstdc++ it needs are in the
+#                                                   job's summary)
+#
+# <Project> is the products' names' common start (products/<key>.cmake), worked out once in the job `draft` as the
+# packaging scripts and cmake/Installer.cmake work it out, so renaming the products (scripts/plugin.py rename) changes
+# nothing here.
 #
 # The draft is made first; each platform's job then attaches its files, so one that fails can be run again alone. The
 # Mac's runs in the environment `release` (its approval, its secrets): the Release build (LTO) and scripts/package.sh
@@ -57,6 +61,7 @@ jobs:
       contents: write                                  # the draft release
     outputs:
       version: ${{ steps.version.outputs.version }}
+      project: ${{ steps.project.outputs.project }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -79,6 +84,20 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "$TAG: version $version"
 
+      # what every file is named after: the names' common start, four letters at least, else the first's
+      - name: The project's name
+        id: project
+        run: |
+          mapfile -t names < <(sed -nE 's/^set\(PRODUCT_NAME +"([^"]+)"\).*/\1/p' products/*.cmake)
+          [ "${#names[@]}" -gt 0 ] || { echo "::error::No PRODUCT_NAME in products/*.cmake."; exit 1; }
+          project="${names[0]}"
+          for name in "${names[@]}"; do
+            while [[ "$name" != "$project"* ]]; do project="${project%?}"; done
+          done
+          [ "${#project}" -ge 4 ] || project="${names[0]}"
+          echo "project=$project" >> "$GITHUB_OUTPUT"
+          echo "The files are $project's."
+
       # The plugins compile CHANGELOG.md in (their What's new): a release's version has its `## Version` heading, and no
       # entry waits in docs/changelog/ (scripts/changelog.py release folds them in and makes the heading). On a pushed
       # tag only: a run by hand attaches files to a release made before this rule.
@@ -90,6 +109,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
+          PROJECT: ${{ steps.project.outputs.project }}
         run: |
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             echo "The release $TAG is there: the files go to it."
@@ -100,21 +120,21 @@ jobs:
             exit 1
           fi
           {
-            echo "TestingPlayground $VERSION: the effect and the synth, a standalone app for each, and an extension for"
+            echo "$PROJECT $VERSION: the effect and the synth, a standalone app for each, and an extension for"
             echo "Claude Desktop."
             echo
-            echo "- **TestingPlayground-Installer-$VERSION.dmg** (Mac, Apple silicon, macOS 14 or later): open it, then open"
-            echo "  TestingPlayground Installer, and choose what to install, for you alone or for every user. Audio Unit and"
+            echo "- **$PROJECT-Installer-$VERSION.dmg** (Mac, Apple silicon, macOS 14 or later): open it, then open"
+            echo "  $PROJECT Installer, and choose what to install, for you alone or for every user. Audio Unit and"
             echo "  VST3. Signed with a Developer ID and notarized by Apple."
-            echo "- **TestingPlayground-$VERSION.pkg** (Mac): a standard package that installs everything for every user."
-            echo "- **TestingPlayground-Installer-$VERSION-windows-x64.zip** (Windows 10 1903 or later, 11; x64): unzip it,"
-            echo "  then run TestingPlayground Installer.exe. VST3. Not signed: Windows may warn before it runs it."
-            echo "- **TestingPlayground-$VERSION-linux-x86_64.tar.gz** (Linux, x86-64 with AVX2 and FMA, a Vulkan driver):"
+            echo "- **$PROJECT-$VERSION.pkg** (Mac): a standard package that installs everything for every user."
+            echo "- **$PROJECT-Installer-$VERSION-windows-x64.zip** (Windows 10 1903 or later, 11; x64): unzip it,"
+            echo "  then run $PROJECT Installer.exe. VST3. Not signed: Windows may warn before it runs it."
+            echo "- **$PROJECT-$VERSION-linux-x86_64.tar.gz** (Linux, x86-64 with AVX2 and FMA, a Vulkan driver):"
             echo "  unpack it and run ./install.sh. VST3. Built on Arch Linux: it needs a recent glibc and libstdc++."
             echo
             echo "What changed: [CHANGELOG.md](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/CHANGELOG.md)."
           } > "$RUNNER_TEMP/notes.md"
-          flags=(--draft --verify-tag --title "TestingPlayground $VERSION" --notes-file "$RUNNER_TEMP/notes.md")
+          flags=(--draft --verify-tag --title "$PROJECT $VERSION" --notes-file "$RUNNER_TEMP/notes.md")
           [[ "$TAG" == *-* ]] && flags+=(--prerelease)
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" "${flags[@]}"
           echo "A draft release $TAG: each platform's job attaches its files."
@@ -133,6 +153,7 @@ jobs:
         shell: bash
     env:
       VERSION: ${{ needs.draft.outputs.version }}
+      PROJECT: ${{ needs.draft.outputs.project }}
       KEYCHAIN: ${{ github.workspace }}/../release.keychain-db
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -216,8 +237,8 @@ jobs:
 
       - name: Check both files
         run: |
-          pkg="build-release/dist/TestingPlayground-$VERSION.pkg"
-          dmg="build-release/dist/TestingPlayground-Installer-$VERSION.dmg"
+          pkg="build-release/dist/$PROJECT-$VERSION.pkg"
+          dmg="build-release/dist/$PROJECT-Installer-$VERSION.dmg"
           for f in "$pkg" "$dmg"; do [ -f "$f" ] || { echo "::error::$f was not made."; exit 1; }; done
           pkgutil --check-signature "$pkg"
           spctl --assess --type install -vv "$pkg"
@@ -259,6 +280,7 @@ jobs:
         shell: bash
     env:
       VERSION: ${{ needs.draft.outputs.version }}
+      PROJECT: ${{ needs.draft.outputs.project }}
     steps:
       - name: Visual Studio's environment and its clang-cl
         shell: pwsh
@@ -305,13 +327,13 @@ jobs:
           exe=$(find "$from" -maxdepth 1 -name '*Installer.exe' | head -n 1)
           [ -n "$exe" ] && [ -d "$from/payload" ] || { echo "::error::$from holds no installer exe and payload."; ls -la "$from" || true; exit 1; }
           # One folder in the zip, as the README says to take it: the exe and payload\ beside it.
-          stage="$RUNNER_TEMP/zip/TestingPlayground-Installer-$VERSION"
+          stage="$RUNNER_TEMP/zip/$PROJECT-Installer-$VERSION"
           mkdir -p "$stage"
           cp "$exe" "$stage/"
           cp -R "$from/payload" "$stage/payload"
-          zip="$PWD/build-windows-release/TestingPlayground-Installer-$VERSION-windows-x64.zip"
+          zip="$PWD/build-windows-release/$PROJECT-Installer-$VERSION-windows-x64.zip"
           rm -f "$zip"
-          (cd "$RUNNER_TEMP/zip" && 7z a -tzip -mx=9 "$(cygpath -w "$zip")" "TestingPlayground-Installer-$VERSION" > /dev/null)
+          (cd "$RUNNER_TEMP/zip" && 7z a -tzip -mx=9 "$(cygpath -w "$zip")" "$PROJECT-Installer-$VERSION" > /dev/null)
           7z l "$(cygpath -w "$zip")" | tail -n 3
           sha256sum "$zip"
           echo "ZIP=$zip" >> "$GITHUB_ENV"
@@ -334,6 +356,7 @@ jobs:
         shell: bash
     env:
       VERSION: ${{ needs.draft.outputs.version }}
+      PROJECT: ${{ needs.draft.outputs.project }}
     steps:
       - name: Packages
         run: |
@@ -374,7 +397,7 @@ jobs:
       - name: The package
         run: |
           scripts/package-linux.sh --build-dir build-linux-release
-          tgz="build-linux-release/dist/TestingPlayground-$VERSION-linux-x86_64.tar.gz"
+          tgz="build-linux-release/dist/$PROJECT-$VERSION-linux-x86_64.tar.gz"
           [ -f "$tgz" ] || { echo "::error::$tgz was not made."; ls -la build-linux-release/dist || true; exit 1; }
           sha256sum "$tgz"
           echo "TGZ=$tgz" >> "$GITHUB_ENV"

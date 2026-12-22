@@ -6,20 +6,18 @@ plugin template. Subcommands:
   info          Print every product's identity (products/<key>.cmake).
   add           Add a product: a copy of one (its kind, its examples and its icon) under a new key and identity.
   rename        Give a product a new identity in place: its products/<key>.cmake, and its names in the docs.
-  codesign      Codesign the built AU / VST3 / Standalone with a Developer ID Application identity.
-  notarize      Submit codesigned bundles to Apple's notary service and staple the tickets.
 
 By example:
 
   scripts/plugin.py info
   scripts/plugin.py add --from synth --key bass --name FunkBass --code Fbas      a third product, an instrument
   scripts/plugin.py rename --product effect --name Playground --code Plgd        the effect renamed
-  scripts/plugin.py codesign --identity "Developer ID Application: ..." [--product synth]
 
 A product is its products/<key>.cmake (the PRODUCT_* values), its examples in Source/fminus/examples/<key>/ and its
 extension's icon, Source/mcp/icon-<key>.png (its kind's mark, which Tools/logo/logo.swift writes: never edited by
 hand); everything else is shared, and nothing else names a product (the C++ namespace is `playground` in all of them).
-CMakeLists.txt builds every products/<key>.cmake it finds.
+CMakeLists.txt builds every products/<key>.cmake it finds. Signing and notarizing what it builds is scripts/package.sh's
+(--sign, --notarize): every binary inside out, each app with its kind's entitlements.
 
 What a rename changes: products/<key>.cmake is rewritten with the new identity (name, codes, bundle id, FunkGui
 prefixes); the old name (as written, in upper case and in lower case), bundle id and environment prefix are replaced in
@@ -463,59 +461,6 @@ def cmd_rename(args: argparse.Namespace) -> int:
     return 0
 
 
-def find_bundles(build_dir: Path, name: str) -> list[Path]:
-    art = build_dir / f"{name}_artefacts"
-    if not art.is_dir():
-        sys.exit(f"no {art}: build first (cmake --workflow --preset release-build)")
-    found: list[Path] = []
-    for pattern in (f"*/AU/{name}.component", f"*/VST3/{name}.vst3", f"*/Standalone/{name}.app"):
-        found.extend(art.glob(pattern))
-    if not found:
-        sys.exit(f"no bundles under {art}")
-    return sorted(found)
-
-
-def selected_names(args: argparse.Namespace) -> list[str]:
-    products = all_products(PROJECT_ROOT)
-    if args.product is None:
-        return [cfg["NAME"] for cfg in products.values()]
-    if args.product not in products:
-        sys.exit(f"no product {args.product} (the products: {', '.join(products)})")
-    return [products[args.product]["NAME"]]
-
-
-def cmd_codesign(args: argparse.Namespace) -> int:
-    build = (PROJECT_ROOT / args.build_dir).resolve()
-    for name in selected_names(args):
-        for bundle in find_bundles(build, name):
-            subprocess.run(["xattr", "-cr", str(bundle)], check=True)
-            cmd = ["codesign", "--force", "--deep", "--options", "runtime", "--timestamp", "--sign", args.identity,
-                   str(bundle)]
-            print("$ " + " ".join(cmd))
-            if subprocess.run(cmd).returncode != 0:
-                sys.exit(f"codesign failed for {bundle}")
-    print("All bundles signed.")
-    return 0
-
-
-def cmd_notarize(args: argparse.Namespace) -> int:
-    build = (PROJECT_ROOT / args.build_dir).resolve()
-    bundles = [b for name in selected_names(args) for b in find_bundles(build, name)]
-    with tempfile.TemporaryDirectory() as tmp:
-        for bundle in bundles:
-            archive = Path(tmp) / f"{bundle.name}.zip"
-            subprocess.run(["ditto", "-c", "-k", "--keepParent", str(bundle), str(archive)], check=True)
-            submit = ["xcrun", "notarytool", "submit", str(archive), "--keychain-profile", args.keychain_profile,
-                      "--wait"]
-            print("$ " + " ".join(submit))
-            if subprocess.run(submit).returncode != 0:
-                sys.exit(f"notarytool failed for {bundle.name}")
-            if subprocess.run(["xcrun", "stapler", "staple", str(bundle)]).returncode != 0:
-                sys.exit(f"stapler failed for {bundle.name}")
-    print("All bundles notarized and stapled.")
-    return 0
-
-
 def add_identity_options(p: argparse.ArgumentParser) -> None:
     p.add_argument("--name", help="PascalCase name: the target, the bundles, the window title")
     p.add_argument("--code", help="4-character plugin code, unique among your plugins (default: from the name)")
@@ -546,18 +491,6 @@ def main() -> int:
     p.add_argument("--product", help="the product's key (products/<key>.cmake)")
     add_identity_options(p)
     p.set_defaults(func=cmd_rename)
-
-    p = subs.add_parser("codesign", help="codesign the built bundles")
-    p.add_argument("--identity", required=True, help='"Developer ID Application: Name (TEAMID)"')
-    p.add_argument("--build-dir", default="build-release", help="build directory (default: build-release)")
-    p.add_argument("--product", help="one product's key (default: every product)")
-    p.set_defaults(func=cmd_codesign)
-
-    p = subs.add_parser("notarize", help="notarize and staple the signed bundles")
-    p.add_argument("--keychain-profile", required=True, help="notarytool keychain profile")
-    p.add_argument("--build-dir", default="build-release", help="build directory (default: build-release)")
-    p.add_argument("--product", help="one product's key (default: every product)")
-    p.set_defaults(func=cmd_notarize)
 
     args = parser.parse_args()
     return args.func(args)

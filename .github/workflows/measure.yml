@@ -326,20 +326,28 @@ jobs:
             (cd .measure-base && "$py" ../.measure-tools/scripts/measure.py products) | tr -d '\r' > "$out/products-base.tsv"
           fi
 
+      # restored where build.yml saved it (a cache is found by its path as well as its key), then moved to the
+      # baseline's own folder, before the measured side's comes to the same place
+      - name: Restore the shader compiler for the baseline (build.yml's cache)
+        id: shaderc_base
+        if: env.BASELINE != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.FP_CI_DEPS }}/tools/shaderc-${{ steps.setup.outputs.base_bgfx_tag }}
+          key: shaderc-${{ matrix.platform }}-${{ steps.setup.outputs.base_bgfx_sha }}
+
+      - name: The baseline's shader compiler, in its own folder
+        if: env.BASELINE != '' && steps.shaderc_base.outputs.cache-hit == 'true'
+        env:
+          TAG: ${{ steps.setup.outputs.base_bgfx_tag }}
+        run: mv "$FP_CI_DEPS/tools/shaderc-$TAG" "$FP_CI_DEPS_BASE/tools/"
+
       - name: Restore the shader compiler (build.yml's cache)
         id: shaderc
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.FP_CI_DEPS }}/tools/shaderc-${{ steps.setup.outputs.bgfx_tag }}
           key: shaderc-${{ matrix.platform }}-${{ steps.setup.outputs.bgfx_sha }}
-
-      - name: Restore the shader compiler for the baseline (build.yml's cache)
-        id: shaderc_base
-        if: env.BASELINE != ''
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ env.FP_CI_DEPS_BASE }}/tools/shaderc-${{ steps.setup.outputs.base_bgfx_tag }}
-          key: shaderc-${{ matrix.platform }}-${{ steps.setup.outputs.base_bgfx_sha }}
 
       # the build's time and its bundles' sizes depend on whether shaderc is built (cmake/Deps.cmake): paired, both
       # sides get it the same way, the cached one only when the cache holds each side's pin, else both build it

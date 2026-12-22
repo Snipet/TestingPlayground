@@ -35,7 +35,12 @@
 //   RESTART  the helper killed between calls: the next call starts it again, says so, with the panel as it was (the
 //            same picture, at the last render's size)
 //   NONE     apply with no instance open gives the .gui's text back, saying how the user can use it, by number (the
-//            first sandbox's while another is open); close ends the helper; a sandbox kept comes back after it
+//            first sandbox's while another is open); close ends the helper; a sandbox kept comes back after it; one
+//            closed while an edit of it is at work stays closed, and so while a second edit, naming none, waits
+//   GIVEN    a property sent null is not given: open with from and text null the blank panel, an edit with text null its
+//            replacements alone, an edit of nulls refused, a dial's nulls no note (a range of three numbers keeps its
+//            own); a dial's unit too long cut where a character starts
+//   BYNAME   the server started by its name through PATH, from another folder, finds the helper beside itself
 //   MATCH    the prompt's example (ChatAgent::promptExample: its program, panel.gui and library files) playing in a
 //            processor: the sandbox opened from that instance (its files read through the link, its dials parsed)
 //            renders, in the user's theme, what view_panel's picture of it shows, pixel for pixel but the displays and
@@ -146,7 +151,8 @@ namespace
         std::unique_ptr<pg::mcp::LineReader> reader;
         int next = 1;
 
-        bool start(const std::string& path)
+        // `byName`: `path` is its file's name, found through PATH, as a client whose configuration names no folder does.
+        bool start(const std::string& path, bool byName = false)
         {
             int toChild[2], fromChild[2];
             if (pipe(toChild) != 0 || pipe(fromChild) != 0)
@@ -158,7 +164,8 @@ namespace
             posix_spawn_file_actions_addclose(&fa, toChild[1]);
             posix_spawn_file_actions_addclose(&fa, fromChild[0]);
             char* argv[] = { const_cast<char*>(path.c_str()), nullptr };
-            const int rc = posix_spawn(&pid, path.c_str(), &fa, nullptr, argv, environ);
+            const int rc = byName ? posix_spawnp(&pid, path.c_str(), &fa, nullptr, argv, environ)
+                                  : posix_spawn(&pid, path.c_str(), &fa, nullptr, argv, environ);
             posix_spawn_file_actions_destroy(&fa);
             close(toChild[0]);
             close(fromChild[1]);
@@ -201,7 +208,38 @@ namespace
 
         Result sandbox(const juce::var& args, pg::Processor* p = nullptr, int ms = 90000)
         {
-            const juce::var r = request("tools/call", object({ { "name", "gui_sandbox" }, { "arguments", args } }), p, ms);
+            return resultOf(request("tools/call", object({ { "name", "gui_sandbox" }, { "arguments", args } }), p, ms));
+        }
+
+        // Calls sent in one write, so that the server takes them all before it reads its helper: their answers, in order.
+        std::vector<Result> together(const std::vector<juce::var>& calls, int ms = 90000)
+        {
+            std::string msgs;
+            const int from = next;
+            for (const juce::var& args : calls)
+                msgs += line(object({ { "jsonrpc", "2.0" }, { "id", next++ }, { "method", "tools/call" },
+                                      { "params", object({ { "name", "gui_sandbox" }, { "arguments", args } }) } })) + "\n";
+            [[maybe_unused]] const ssize_t n = write(in, msgs.data(), msgs.size());
+            std::vector<Result> results(calls.size());
+            std::size_t answered = 0;
+            const auto t0 = std::chrono::steady_clock::now();
+            while (answered < results.size() && std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(ms))
+            {
+                std::string got;
+                if (const int r = reader->next(got, 10); r < 0)
+                    break;
+                const juce::var v = juce::JSON::parse(juce::String::fromUTF8(got.c_str()));
+                if (const int k = v.hasProperty("id") ? static_cast<int>(v["id"]) - from : -1; k >= 0 && k < static_cast<int>(results.size()))
+                {
+                    results[static_cast<std::size_t>(k)] = resultOf(v);
+                    ++answered;
+                }
+            }
+            return results;
+        }
+
+        static Result resultOf(const juce::var& r)
+        {
             Result got;
             got.answered = r.hasProperty("result");
             got.error = static_cast<bool>(r["result"]["isError"]);
@@ -735,6 +773,65 @@ PROBE(plugin, sandbox)
         P.eq("none.closed_empty", after.error && has(after.text, "open it first") ? 1 : 0, 1);
         const Result kept = s.sandbox(object({ { "action", "render" }, { "sandbox", first }, { "width", 320 }, { "height", 160 } }));
         P.eq("none.kept_after_close", !kept.error && !kept.png.empty() && has(kept.text, "Sandbox #" + std::to_string(first) + ".") ? 1 : 0, 1);
+
+        // Closed while its edit is at work, whose reply (its state in it) must not bring it back; nor may a second
+        // edit's, waiting, which names none.
+        const juce::var edited = object({ { "action", "edit" }, { "text", "label \"X\"\n" } });
+        const auto gone = [&](int n) {
+            const Result named = s.sandbox(object({ { "action", "render" }, { "sandbox", n } }));
+            const Result unnamed = s.sandbox(object({ { "action", "render" } }));
+            return named.error && has(named.text, "There is no sandbox #" + std::to_string(n) + " now") && unnamed.error
+                && has(unnamed.text, "open it first");
+        };
+        int n = numberIn(s.sandbox(object({ { "action", "open" }, { "text", "label \"Y\"\n" } })).text);
+        std::vector<Result> at = s.together({ object({ { "action", "edit" }, { "sandbox", n }, { "text", "label \"X\"\n" } }),
+                                              object({ { "action", "close" }, { "sandbox", n } }) });
+        std::printf("closed at work: %s", at[1].text.c_str());
+        P.eq("none.closed_at_work", !at[0].error && has(at[1].text, "#" + std::to_string(n) + " is closed") && gone(n) ? 1 : 0, 1);
+        n = numberIn(s.sandbox(object({ { "action", "open" }, { "text", "label \"Y\"\n" } })).text);
+        at = s.together({ edited, edited, object({ { "action", "close" }, { "sandbox", n } }) });
+        P.eq("none.closed_with_one_waiting", at[0].answered && at[1].answered && has(at[2].text, "#" + std::to_string(n) + " is closed")
+                                                 && gone(n) ? 1 : 0, 1);
+    }
+
+    // ---- GIVEN: a property null, a unit too long --------------------------------------------------------------------------
+    {
+        juce::Array<juce::var> list;
+        list.add(object({ { "name", "slope" }, { "range", juce::var() }, { "default", juce::var() }, { "type", juce::var() },
+                          { "options", juce::var() }, { "style", juce::var() }, { "unit", juce::String::fromUTF8("dB/oct\xc2\xb2") } }));
+        list.add(object({ { "name", "depth" }, { "range", juce::Array<juce::var>{ 0.0, 1.0, 2.0 } } }));
+        Result r = s.sandbox(object({ { "action", "open" }, { "from", juce::var() }, { "text", juce::var() }, { "dials", list } }));
+        const int n = numberIn(r.text);
+        P.eq("given.null_is_blank", !r.error && has(r.text, ", from a blank panel") ? 1 : 0, 1);
+        P.eq("given.dial_nulls_unsaid", !r.error && !has(r.text, "dials: slope") ? 1 : 0, 1);
+        P.eq("given.wrong_range_said", has(r.text, "dials: depth's range is two numbers") ? 1 : 0, 1);
+        const std::string blankText = s.sandbox(object({ { "action", "apply" }, { "sandbox", n } })).text;
+        P.eq("given.unit_cut", has(blankText, "knob slope unit=\"dB/oct\"")
+                                   && std::none_of(blankText.begin(), blankText.end(), [](char c) { return static_cast<unsigned char>(c) < 0x20 && c != '\n'; }) ? 1 : 0, 1);
+        r = s.sandbox(object({ { "action", "edit" }, { "sandbox", n }, { "text", juce::var() }, { "dials", juce::var() },
+                               { "edits", juce::Array<juce::var>{ object({ { "old_text", "knob slope" }, { "new_text", "slider slope" } }) } } }));
+        std::printf("text null, one replacement: %s", r.text.substr(0, r.text.find('\n') + 1).c_str());
+        P.eq("given.null_text", !r.error && has(r.text, "(+1 -1)") && has(r.text, "slider slope") ? 1 : 0, 1);
+        r = s.sandbox(object({ { "action", "edit" }, { "sandbox", n }, { "text", juce::var() }, { "edits", juce::var() }, { "dials", juce::var() } }));
+        P.eq("given.nulls_refused", r.error && has(r.text, "edit takes text") ? 1 : 0, 1);
+    }
+
+    // ---- BYNAME: the server found through PATH -----------------------------------------------------------------------------
+    {
+        const std::filesystem::path program(serverPath), cwd = std::filesystem::current_path();
+        const char* had = std::getenv("PATH");
+        const std::string path = had != nullptr ? had : "";
+        setenv("PATH", (program.parent_path().string() + ":" + path).c_str(), 1);
+        std::filesystem::current_path(dir);
+        Server named;
+        const bool started = named.start(program.filename().string(), true);
+        std::filesystem::current_path(cwd);
+        setenv("PATH", path.c_str(), 1);
+        named.request("initialize", object({ { "protocolVersion", "2025-11-25" }, { "capabilities", juce::var(new juce::DynamicObject()) } }));
+        const Result r = named.sandbox(object({ { "action", "open" }, { "from", "blank" } }));
+        std::printf("started by name: %s", r.text.substr(0, r.text.find('\n') + 1).c_str());
+        P.eq("byname.opens", started && !r.error && has(r.text, ", from a blank panel") ? 1 : 0, 1);
+        named.stop();
     }
 
     // ---- POINTER: a shader dial drawn hovered and pressed (render's values: pointer.hover, pointer.down) --------------

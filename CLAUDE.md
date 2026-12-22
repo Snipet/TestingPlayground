@@ -972,9 +972,11 @@ place (its `products/<key>.cmake`, and its names in the docs).
   `$XDG_DATA_HOME/Funk/<name>` and the chat's store `$XDG_DATA_HOME/Funk/Playground` (`~/.local/share` unset or
   relative), the shaders' cache `$XDG_CACHE_HOME/Funk/<name>/Shaders`, a shader build's temporary folder
   (`shaderTempBase`) `$TMPDIR`, else `$XDG_RUNTIME_DIR`, else `/tmp`; `$XDG_RUNTIME_DIR` is taken only when it is a real
-  folder of the user's with no group or other bits. The MCP sockets' folder is `$XDG_RUNTIME_DIR/Funk-<name>-mcp`,
-  else `$TMPDIR`'s (else `/tmp`'s) `funk-<uid>/`, made 0700 and refused (no MCP) when it is a link or others may write
-  into it. A new store or cache on Linux goes through `xdg::` too; a probe points the variables at its own folders.
+  folder of the user's with no group or other bits. The MCP sockets' folder is `$XDG_RUNTIME_DIR/Funk-<name>-mcp`
+  (`mcp::runtimeDir`: with the variable not set, `/run/user/<uid>`'s when that is such a folder, since MCP clients start
+  the server without it and both ends must name one folder), else `$TMPDIR`'s (else `/tmp`'s) `funk-<uid>/`, made 0700
+  and refused (no MCP) when it is a link or others may write into it. A new store or cache on Linux goes through
+  `xdg::` too; a probe points the variables at its own folders.
 - **The chat's keys go to the desktop's keyring** (`plugin/SecretStore.h`: the Secret Service through libsecret,
   loaded at run time, never linked) when a session bus and libsecret are there, else to their FPK1 files. A key's file
   exists only when its last save did not reach the keyring (none ran, or it refused: left locked), so it is newer than
@@ -1976,7 +1978,9 @@ place (its `products/<key>.cmake`, and its names in the docs).
   (`kCallMs`, 200 s, under Claude Desktop's 240 s; `<prefix>MCP_DEADLINE_MS` in the
   probes): past it the client is answered ("still running") and the instance asked to stop it; a client's
   `notifications/cancelled` becomes a `cancel` line too; a late reply is dropped (never two answers to one id), and a
-  slow instance is never dropped, only one whose socket closes. The link (`McpLink`) answers info, tools, guide,
+  slow instance is never dropped, only one whose socket closes or whose number another has taken (`replaced`: its
+  socket file's identity). Every descriptor `McpProtocol.h` opens is close-on-exec (`ownFd`, `newSocket`): a program the
+  host starts that held one would keep an instance gone looking open. The link (`McpLink`) answers info, tools, guide,
   cancel and the live calls on its poll thread, and runs every other call on its one worker, in order (the chat's
   `busy_` allows one at a time; a call is refused while a chat turn runs); replies are whole lines under one mutex.
   Neither end ever waits to write: the server's and the link's sockets are non-blocking, what a socket cannot take

@@ -208,6 +208,17 @@ namespace
     // Whether the other end of `fd` is still there (a peer gone reads as end of file).
     bool alive(int fd) { return pg::mcp::peerAlive(fd); }
 
+    // This program's own file, what sits beside it its siblings. JUCE's currentExecutableFile on Linux is argv[0] as
+    // typed, taken against the working folder: no such file when a client starts the server by its name through PATH.
+    juce::File ownFile()
+    {
+#if defined(__linux__)
+        if (const juce::File self("/proc/self/exe"); self.isSymbolicLink())
+            return self.getLinkedTarget();
+#endif
+        return juce::File::getSpecialLocation(juce::File::currentExecutableFile);
+    }
+
     // `line` and a line feed on stdout, all of it (the one writer).
     void writeOut(const std::string& line)
     {
@@ -338,6 +349,7 @@ namespace
     struct Instance
     {
         std::string id, path;
+        std::string identity;                            // its socket file's when it was connected to (pathIdentity)
         int fd = -1;                                     // non-blocking
         uint64_t serial = 0;                             // its connection's number: the same id reconnected is another
         std::unique_ptr<pg::mcp::LineReader> reader;
@@ -561,12 +573,13 @@ namespace
             batches_[n].waiting = 1;
             for (const juce::var& m : items)
             {
-                if (!m.isObject())
+                const juce::DynamicObject* o = m.getDynamicObject();
+                if (o == nullptr)                        // a number, a string; an array too, which isObject() takes
                 {
                     batches_[n].answers.add(invalidRequest());
                     continue;
                 }
-                if (const juce::DynamicObject* o = m.getDynamicObject(); o->hasProperty("id"))
+                if (o->hasProperty("id"))
                     if (const std::string k = key(m["id"]); open_.count(k) == 0 && batched_.count(k) == 0)
                     {
                         batched_[k] = n;
@@ -735,10 +748,12 @@ namespace
                 closedir(d);
             }
 #endif
-            // A connection whose instance went away goes (its number may already be another's). Dropping one runs what
+            // A connection whose instance went away goes (its number may already be another's, whose socket the file
+            // then is, even while a program the host started still holds the connection open). Dropping one runs what
             // waited for it, which may ask, and so drop, another first.
             for (const std::string& id : ids())
-                if (const auto it = instances_.find(id); it != instances_.end() && !alive(it->second.fd))
+                if (const auto it = instances_.find(id);
+                    it != instances_.end() && (!alive(it->second.fd) || replaced(it->second)))
                     drop(id);
             std::map<std::string, bool> present;
             for (const std::string& id : socks)
@@ -747,6 +762,8 @@ namespace
                 if (instances_.count(id) != 0)
                     continue;
                 const std::string path = dir + "/" + id + ".sock";
+                // Before the connection: a file replaced between the two is seen as replaced at the next look.
+                const std::string identity = pg::mcp::pathIdentity(path);
                 const int fd = pg::mcp::connectTo(path);
                 if (fd < 0)
                 {
@@ -764,6 +781,7 @@ namespace
                 Instance in;
                 in.id = id;
                 in.path = path;
+                in.identity = identity;
                 in.fd = fd;
                 in.serial = ++serials_;
                 in.reader = std::make_unique<pg::mcp::LineReader>(fd);
@@ -772,6 +790,13 @@ namespace
             for (const std::string& id : ids())
                 if (present.count(id) == 0)
                     drop(id);
+        }
+
+        // Whether `in`'s socket file is another instance's now, which took its number.
+        static bool replaced(const Instance& in)
+        {
+            const std::string now = pg::mcp::pathIdentity(in.path);
+            return !now.empty() && now != in.identity;
         }
 
         // The instances' ids, a copy (asking one may drop it).
@@ -1225,8 +1250,9 @@ namespace
         void call(const juce::var& id, const juce::var& params)
         {
             const std::string name = params["name"].toString().toStdString();
-            juce::var args = params["arguments"].isObject() ? juce::JSON::parse(juce::JSON::toString(params["arguments"]))
-                                                             : juce::var(new juce::DynamicObject());
+            // An object, else none given (an empty array too: some clients' languages write an empty map so).
+            juce::var args = params["arguments"].getDynamicObject() != nullptr ? juce::JSON::parse(juce::JSON::toString(params["arguments"]))
+                                                                               : juce::var(new juce::DynamicObject());
             discover();
             if (name == "list_instances")
             {
@@ -1369,7 +1395,7 @@ namespace
 #else
             const juce::String name = juce::String(pg::product::kName) + "Render";
 #endif
-            const juce::File r = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile(name);
+            const juce::File r = ownFile().getSiblingFile(name);
             if (!r.existsAsFile())
                 return {};
             return "\n\nTHE RENDERER\n" + name.toStdString() + ", beside this server (" + r.getFullPathName().toStdString()
@@ -1480,9 +1506,7 @@ namespace
             const std::string var = std::string(pg::product::kEnvPrefix) + "GUI_SANDBOX";
             if (const char* v = std::getenv(var.c_str()); v != nullptr && *v != '\0')
                 return v;
-            return juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile(str(pg::sandbox::helperName()))
-                .getFullPathName()
-                .toStdString();
+            return ownFile().getSiblingFile(str(pg::sandbox::helperName())).getFullPathName().toStdString();
         }
 
         // The helper started, on two pipes (its stdin and stdout; its stderr is ours), holding none of our other
@@ -1722,8 +1746,11 @@ namespace
                 sbBusy_.reset();
                 if (r["state"].isObject())
                 {
-                    sbState_ = r["state"];
-                    keepSandbox(sbState_);
+                    // One closed while the request was at work stays closed (the helper holds it, so none other).
+                    const bool closed = sbClosed_.count(numberOf(r["state"])) != 0;
+                    sbState_ = closed ? juce::var() : r["state"];
+                    if (!closed)
+                        keepSandbox(sbState_);
                 }
                 if (r["area"].isArray())
                     if (juce::DynamicObject* o = sbState_.getDynamicObject())
@@ -1868,9 +1895,10 @@ namespace
                              : named.isString() ? named.toString().retainCharacters("0123456789").getIntValue()
                                                 : 0;
             const auto answer = [this, id](bool ok, const juce::var& r, const std::string& why) { reply(id, sandboxResult(ok, r, why)); };
-            const auto copy = [&](juce::DynamicObject& o, std::initializer_list<const char*> keys) {
+            // What the call gives; a property null is not given (a client may fill in every optional one so).
+            const auto copy = [args](juce::DynamicObject& o, std::initializer_list<const char*> keys) {
                 for (const char* k : keys)
-                    if (args.hasProperty(k))
+                    if (!args[k].isVoid())
                         o.setProperty(k, args[k]);
             };
             if (action == "open")
@@ -1878,8 +1906,8 @@ namespace
                 const std::string from = args["from"].toString().toStdString();
                 if (from == "instance")
                 {
-                    withInstance(id, wanted, [this, id, args, answer](const std::string& instance) {
-                        instanceFiles(instance, key(id), [this, id, args, instance, answer](bool ok, std::vector<std::pair<std::string, std::string>> files,
+                    withInstance(id, wanted, [this, id, copy, answer](const std::string& instance) {
+                        instanceFiles(instance, key(id), [this, id, copy, instance, answer](bool ok, std::vector<std::pair<std::string, std::string>> files,
                                                                                            const std::string& why) {
                             if (!ok)
                             {
@@ -1891,9 +1919,7 @@ namespace
                                 list.add(object({ { "name", str(name) }, { "text", str(text) } }));
                             juce::var msg = object({ { "op", "open" }, { "from", "files" }, { "files", list }, { "number", ++sbOpens_ },
                                                      { "origin", str("the program of " + instanceName(instance) + " (read only)") } });
-                            for (const char* k : { "dials", "detail" })
-                                if (args.hasProperty(k))
-                                    msg.getDynamicObject()->setProperty(k, args[k]);
+                            copy(*msg.getDynamicObject(), { "dials", "detail" });
                             sandboxAsk(msg, key(id), answer);
                         });
                     });
@@ -1906,7 +1932,7 @@ namespace
                 }
                 juce::var msg = object({ { "op", "open" }, { "number", ++sbOpens_ } });
                 juce::DynamicObject& o = *msg.getDynamicObject();
-                o.setProperty("from", from == "file" ? "file" : (args.hasProperty("text") && from.empty() ? "text" : "blank"));
+                o.setProperty("from", from == "file" ? "file" : (!args["text"].isVoid() && from.empty() ? "text" : "blank"));
                 copy(o, { "path", "text", "dials", "detail" });
                 sandboxAsk(msg, key(id), answer);
                 return;
@@ -1974,6 +2000,8 @@ namespace
                 const bool here = n > 0 && numberOf(sbState_) == n;
                 const bool kept = n > 0 && keptSandbox(n) != nullptr;
                 forgetSandbox(n);
+                if (here || kept)
+                    sbClosed_.insert(n);                 // for a request for it at work or waiting now (onHelper)
                 if (!here)
                 {
                     reply(id, textContent(n <= 0 ? std::string("The sandbox is closed.")
@@ -2241,6 +2269,7 @@ namespace
         Clock::time_point sbDeadline_;
         juce::var sbState_;
         std::deque<juce::var> sbKept_;                   // newest first, sbState_ among them (the same object)
+        std::set<int> sbClosed_;                         // the numbers of those closed (never given again)
         Clock::time_point sbUsed_;
         std::vector<ChildId> sbReap_;
         std::string sbNote_;                             // said first in the next answer: the helper was started again

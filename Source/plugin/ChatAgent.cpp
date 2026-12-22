@@ -4620,7 +4620,8 @@ namespace playground
             return r;
         }
         // A copy: `detail` is MCP's own (the pictures' size), not the tool's.
-        juce::var input = arguments.isObject() ? juce::JSON::parse(juce::JSON::toString(arguments)) : juce::var(new juce::DynamicObject());
+        juce::var input = arguments.getDynamicObject() != nullptr ? juce::JSON::parse(juce::JSON::toString(arguments))
+                                                                  : juce::var(new juce::DynamicObject());
         const bool whole = input.getProperty("detail", juce::var()).toString() == "high";
         if (name == "view_panel" || name == "view_sound")
             input.getDynamicObject()->removeProperty("detail");

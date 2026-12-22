@@ -43,12 +43,13 @@
 # tests pass too, so that two runs' pictures (a dependency's pin before and after) can be compared.
 #
 # A pull request whose every file is under docs/ or one of the root's *.md files, CHANGELOG.md aside, builds nothing
-# (the job `changes` reads its files; on any doubt it builds): each platform's job still starts and succeeds in
-# seconds, every step skipped, so the checks named for the platforms report. CHANGELOG.md is code: it is compiled into
-# the plugins (What's new) and read by the probes and lint.changelog, so a pull request that changes it builds. The
-# entries, docs/changelog/*.md, are read by lint.changelog alone: a pull request that changes one and builds nothing
-# has them checked by `scripts/changelog.py check` in the job `changes`, and a failure there fails every platform's
-# job. Nothing else under docs/ and no other root *.md file is read by the build or the tests.
+# (the job `changes` reads its files, a renamed one by both its names; on any doubt it builds): each platform's job
+# still starts and succeeds in seconds, every step skipped, so the checks named for the platforms report. CHANGELOG.md
+# is code: it is compiled into the plugins (What's new) and read by the probes and lint.changelog, so a pull request
+# that changes it builds. The entries, docs/changelog/*.md, are read by lint.changelog alone: a pull request that
+# changes one and builds nothing has them checked by `scripts/changelog.py check` in the job `changes`, and a failure
+# there fails every platform's job. Nothing else under docs/ and no other root *.md file is read by the build or the
+# tests.
 #
 # Each action is pinned to its release's full commit SHA, with the tag in a comment: a tag can be moved, a SHA cannot.
 name: Build
@@ -71,9 +72,10 @@ on:
 # nothing by default; each job asks for what it needs
 permissions: {}
 
-# a newer push to a pull request replaces its run in flight; main's runs all finish
+# a newer push to a pull request replaces its run in flight; every other run has a group of its own (in a shared one a
+# third push would cancel the second's run while it waits), so main's runs all finish
 concurrency:
-  group: build-${{ github.ref }}
+  group: build-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -130,19 +132,24 @@ jobs:
         run: |
           code=true
           if [ "$EVENT" = pull_request ]; then
-            if files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename'); then
+            # one line a file: its name, a tab, and a renamed file's old name, which counts as a change too
+            if files=$(gh api --paginate "repos/$REPO/pulls/$PR/files" \
+                         --jq '.[] | "\(.filename)\t\(.previous_filename // "")"'); then
               n=0; other=0; entries=0
-              while IFS= read -r f; do
-                [ -n "$f" ] || continue
+              while IFS=$'\t' read -r now was; do
+                [ -n "$now" ] || continue
                 n=$((n + 1))
-                case "$f" in
-                  CHANGELOG.md) other=$((other + 1)); echo "builds: $f (compiled into the plugins)" ;;
-                  docs/changelog/*) entries=$((entries + 1)) ;;
-                  docs/*) ;;
-                  */*) other=$((other + 1)); echo "builds: $f" ;;
-                  *.md) ;;
-                  *) other=$((other + 1)); echo "builds: $f" ;;
-                esac
+                for f in "$now" "$was"; do
+                  case "$f" in
+                    "") ;;
+                    CHANGELOG.md) other=$((other + 1)); echo "builds: $f (compiled into the plugins)" ;;
+                    docs/changelog/*) entries=$((entries + 1)) ;;
+                    docs/*) ;;
+                    */*) other=$((other + 1)); echo "builds: $f" ;;
+                    *.md) ;;
+                    *) other=$((other + 1)); echo "builds: $f" ;;
+                  esac
+                done
               done <<< "$files"
               echo "$n files changed (the pull request says $CHANGED), $other that build, $entries in docs/changelog/"
               # the API lists 3,000 files at most: a list shorter than the pull request builds

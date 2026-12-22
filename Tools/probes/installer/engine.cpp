@@ -32,7 +32,9 @@
 //             script quotes its paths too. Run directly: a status folder already there (a link to a folder outside)
 //             stops the script before it changes anything; the uninstall's script refuses a parent folder swapped for a
 //             link after the engine looked (the copy where the link points stays), and a Trash that is a link (nothing
-//             moved into where it points)
+//             moved into where it points); with a home below the root and reached through a link (another disk's), it
+//             moves the system's copy and the home's to that home's Trash. The lines say the password is awaited until
+//             the first step starts
 //   NOTES     a running Standalone of a product whose app changes, and a running host, are named in the plan's notes;
 //             a product installed in both scopes is one note naming its parts; an uninstall's notes name the open app
 //             and the host
@@ -911,7 +913,22 @@ PROBE(installer, engine)
         // Run (as this user, by the stand-in: the root is the probe's).
         const int runs = sys.adminRuns;
         std::vector<pi::State> seen;
-        const pi::Report r = engine.install(plan, [&](int, pi::State s, const std::string&) { seen.push_back(s); });
+        std::vector<std::string> lines(plan.steps.size());
+        const auto asking = [&] {
+            return std::count_if(lines.begin(), lines.end(), [](const std::string& l) { return contains(l, "administrator's password"); });
+        };
+        int64_t askedAtFirst = 0, askedAfter = 0;        // the lines that ask as the first step starts, as one ends
+        const pi::Report r = engine.install(plan, [&](int i, pi::State s, const std::string& l) {
+            seen.push_back(s);
+            if (s == pi::State::working && askedAtFirst == 0)
+                askedAtFirst = asking();
+            if (i >= 0 && i < static_cast<int>(lines.size()))
+                lines[static_cast<std::size_t>(i)] = l;
+            if (s == pi::State::done)
+                askedAfter = std::max<int64_t>(askedAfter, asking());
+        });
+        P.eq("admin.asks_for_the_password", askedAtFirst, 8);
+        P.eq("admin.asks_no_more_once_given", askedAfter, 0);
         P.eq("admin.one_prompt", sys.adminRuns - runs, 1);
         P.eq("admin.prompt_names_the_installer", contains(sys.lastPrompt, "Tone Installer") ? 1 : 0, 1);
         P.eq("admin.script_as_text", sys.lastScript.rfind("#!/bin/sh\n", 0) == 0 ? 1 : 0, 1);
@@ -1014,6 +1031,29 @@ PROBE(installer, engine)
             std::printf("a Trash that is a link: %s", fixture::readText(places.scratch / "un2" / "status").c_str());
             fs::remove(places.trash, ec);
             fs::rename(root / "spare-trash", places.trash, ec);
+        }
+        // A home below the root, as every one is below /, and reached through a link: the script moves the system's copy
+        // and the home's to that home's Trash.
+        {
+            const fs::path base = root / "one-root", real = base / "disk" / "me";
+            fs::create_directories(real / ".Trash", ec);
+            fs::create_directories(base / "Users", ec);
+            fs::create_directories(base / "tmp", ec);
+            fs::create_directory_symlink(real, base / "Users" / "me", ec);
+            pi::Places linked;
+            linked.root = base;
+            linked.home = base / "Users" / "me";
+            linked.scratch = base / "tmp";
+            fixture::FakeSystem none;
+            const pi::Engine there(engine.payload(), linked, none);
+            fixture::writeBundle(base / "Library/Audio/Plug-Ins/VST3/Tone.vst3", "1.0.0", "the system's", false);
+            fixture::writeBundle(real / "Library/Audio/Plug-Ins/VST3/ToneSynth.vst3", "1.0.0", "the home's", false);
+            const std::vector<pi::Copy> all = there.installed();
+            const int status = sh(there.adminUninstallScript(all, linked.scratch / "un3"));
+            std::printf("a home through a link: exit %d, %s", status, fixture::readText(linked.scratch / "un3" / "status").c_str());
+            P.eq("admin.linked_home_found", static_cast<int64_t>(all.size()), 2);
+            P.eq("admin.linked_home_trash", status == 0 && pi::Engine::bundleVersion(real / ".Trash" / "Tone.vst3") == "1.0.0"
+                                                && pi::Engine::bundleVersion(real / ".Trash" / "ToneSynth.vst3") == "1.0.0" ? 1 : 0, 1);
         }
         std::printf("script (its first step):\n");
         const std::size_t from = script.find("# 0: ");

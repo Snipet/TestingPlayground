@@ -10,8 +10,9 @@
 //            folder in $TMPDIR when set, else $XDG_RUNTIME_DIR, else the system's; working them out writes nothing
 //   MCP      the instances' sockets' folder (mcp/McpProtocol.h, with no <prefix>MCP_DIR): $XDG_RUNTIME_DIR's
 //            Funk-<name>-mcp (made, 0700), else $TMPDIR's funk-<uid>/ (made 0700) holding it; a funk-<uid> that is a link
-//            or that others may write into refused (no folder); a socket there listens and takes a connection (AF_UNIX),
-//            its path within sun_path's 108 bytes
+//            or that others may write into refused (no folder); $XDG_RUNTIME_DIR not set, the session's own folder
+//            (/run/user/<uid>) when it is one; a socket there listens and takes a connection (AF_UNIX), its path within
+//            sun_path's 108 bytes
 //   STANDALONE  the probe as the installed Standalone (hard-linked, else copied, into an app folder beside a
 //            shaderc), started by name through a link in PATH from another folder, as `TestingPlayground` from a
 //            terminal: JUCE's currentExecutableFile is then argv[0] against the working folder (the case reproduced),
@@ -658,7 +659,23 @@ PROBE(plugin, linux)
         P.eq("mcp.socket.mode", modeOf(sock), 0600);
         pg::mcp::removePath(sock);
 
+        // Not set (a client that starts the server with a few variables of its own): the session's folder, which the
+        // plugin's host has the variable name, so that both ends meet; set to none that will do, no other in its place.
         env.set("XDG_RUNTIME_DIR", std::nullopt);
+        const std::string uid = std::to_string(::getuid());
+        const fs::path users = tmp / "users";
+        fs::create_directories(users / uid);
+        ::chmod((users / uid).c_str(), 0700);
+        same(P, "mcp.folder.unset_session", pg::mcp::runtimeDir(users.string()), (users / uid).string());
+        ::chmod((users / uid).c_str(), 0755);
+        same(P, "mcp.folder.unset_open_refused", pg::mcp::runtimeDir(users.string()), "");
+        ::chmod((users / uid).c_str(), 0700);
+        if (pg::xdg::ownPrivateFolder("/run/user/" + uid, true))
+            same(P, "mcp.folder.unset_logind", pg::mcp::runtimeDir(), "/run/user/" + uid);
+        else
+            probe::skip(P, "mcp.folder.unset_logind", "this session has no /run/user folder of its own");
+        env.set("XDG_RUNTIME_DIR", "relative/run");
+        same(P, "mcp.folder.set_refused", pg::mcp::runtimeDir(users.string()), "");
         const fs::path t = tmp / "mt";
         fs::create_directories(t);
         env.set("TMPDIR", t.string());
