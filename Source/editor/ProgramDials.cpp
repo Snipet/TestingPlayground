@@ -155,12 +155,18 @@ namespace playground::sandbox
         service.setOptions(o);
         service.setFiles(programs);
         const std::string module = instrument ? "Voice" : "Effect";
+        // The files the compile reads, the first and what it #includes; every one when none of those holds the main
+        // module (a folder with no program.fm, whose first file by name is any of them).
+        const auto read = [&service](const lang::Symbol& s) { return service.fileConditionals(s.file).read; };
+        const bool reached = std::any_of(service.symbols().begin(), service.symbols().end(), [&](const lang::Symbol& s) {
+            return s.kind == lang::Kind::module && s.name == module && read(s);
+        });
         std::vector<const lang::Symbol*> params;
         std::vector<PanelField> sharedFields;              // the module Shared's, which a display names through a pointer
         for (const lang::Symbol& s : service.symbols())
         {
             const bool mine = s.file >= 0 && static_cast<std::size_t>(s.file) < service.files().size() && service.files()[static_cast<std::size_t>(s.file)].program;
-            if (!mine)
+            if (!mine || (reached && !read(s)))
                 continue;
             if (s.kind == lang::Kind::module && s.name == module && out.module.empty())
             {

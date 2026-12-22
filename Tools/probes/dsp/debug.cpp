@@ -6,6 +6,8 @@
 //           frequency, so note 72's is above it; the effect's cutoff dial moved past it): a problem "not a number"
 //           after that moment (the voice of note 72), whose first culprit is one of the filter's states, written at
 //           the line that assigns it; find any also finds the runaway before it
+//   TABS    NAN's filter in a file of its own, with an older copy of it in a tab no #include reaches, before the file and
+//           after it: each culprit's writers are the lines NAN gives, in the included file and the program alone
 //   CLICK   a phase that starts again now and then (every 10007 samples: the bug): a click there, its culprit the phase,
 //           with the line that resets it among its writers
 //   LOCAL   a division by zero from sample 9000 into the output alone: not a number there, no field gone bad, and the
@@ -1293,6 +1295,33 @@ PROBE(dsp, debug)
         const ms::TraceProblem* bad = firstOf(r, ms::TraceFind::nan);
         P.eq("nan.any_finds_both", run != nullptr && bad != nullptr && run->at <= bad->at ? 1 : 0, 1);
         P.le("nan.any_lines", static_cast<double>(r.lines.size()), 20.0);
+    }
+
+    // ---- TABS: the filter in a file of its own, beside an older copy in a tab no #include reaches ----------------------
+    {
+        const std::size_t cut = nanProgram.find(kInstrument ? "module Voice" : "module Effect");
+        const std::string svf = nanProgram.substr(0, cut), rest = "#include \"svf.fm\"\n" + nanProgram.substr(cut);
+        const pg::SourceFile program{ pg::kProgramName, rest }, old{ "old.fm", "// an older copy\n" + svf }, included{ "svf.fm", svf };
+        // Each culprit of the first NaN, with the lines that write it.
+        const auto writersOf = [](const ms::TraceResult& r) {
+            std::string all;
+            if (const ms::TraceProblem* p = firstOf(r, ms::TraceFind::nan))
+                for (const ms::TraceCulprit& c : p->culprits)
+                {
+                    all += (all.empty() ? "" : "; ") + c.path + " at";
+                    for (const std::string& w : c.writes)
+                        all += " " + w;
+                }
+            return all;
+        };
+        const std::string alone = writersOf(ms::trace({ program, included }, nanReq));
+        const std::string before = writersOf(ms::trace({ program, old, included }, nanReq));
+        const std::string after = writersOf(ms::trace({ program, included, old }, nanReq));
+        std::printf("tabs: %s\ntabs: the older copy before: %s\ntabs: after: %s\n", alone.c_str(), before.c_str(), after.c_str());
+        P.eq("tabs.written_in_the_included_file", !field.empty() && alone.find(filter + field + " at svf.fm" + written.substr(written.find(':'))) == 0
+                                                      ? 1 : 0, 1);
+        P.eq("tabs.unread_tab_before", !alone.empty() && before == alone ? 1 : 0, 1);
+        P.eq("tabs.unread_tab_after", !alone.empty() && after == alone ? 1 : 0, 1);
     }
 
     // ---- CLICK ---------------------------------------------------------------------------------------------------------

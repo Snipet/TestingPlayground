@@ -5,6 +5,7 @@
 #include "editor/Picture.h"
 #include "editor/ProgramDials.h"
 #include "fminus/GuiSpec.h"
+#include "fminus/Lang.h"
 #include "fminus/Shaders.h"
 #include "sandbox/SandboxProtocol.h"
 
@@ -105,9 +106,11 @@ namespace playground::preview
             // the program's FMinus files as the compile reads them.
             const sandbox::Declared declared = sandbox::readProgram(out.files, r.instrument);
             out.controls = sandbox::controlsOf(declared.dials);
+            const std::vector<lang::FileConditionals> cond = lang::conditionals(out.files, lang::hostDefines());
             std::vector<const SourceFile*> fm;
-            for (const SourceFile& f : out.files)
-                if (f.name.size() > 3 && f.name.compare(f.name.size() - 3, 3, ".fm") == 0)
+            for (std::size_t k = 0; k < out.files.size(); ++k)
+                if (const SourceFile& f = out.files[k];
+                    cond[k].read && f.name.size() > 3 && f.name.compare(f.name.size() - 3, 3, ".fm") == 0)
                     fm.push_back(&f);
             out.spec = readPanelSpec(fm, out.controls, declared.fields, r.instrument, out.notes);
             out.rows = true;

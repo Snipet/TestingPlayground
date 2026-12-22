@@ -3384,11 +3384,12 @@ namespace playground::lang
                           {}, 0);
                 return finish();
             }
-            // #pragma mono's dial (Patch.h, "Mono"): the main module's bool and int params.
+            // #pragma mono's dial (Patch.h, "Mono"): the main module's bool and int params. This line's names and the
+            // panel lines' below are those of the files this one sees (visible()), as FMinus compiles those.
             if (m.options.instrument && afterHash.rfind("pragma mono", 0) == 0 && trimmed(afterHash.substr(11)).empty())
             {
-                for (const auto& g : m.files)
-                    for (const Symbol& s : g->decls)
+                for (const int fi : m.visible(file))
+                    for (const Symbol& s : m.files[static_cast<std::size_t>(fi)]->decls)
                         if (s.kind == Kind::param && s.container == "Voice" && (s.type == "bool" || s.type == "int"))
                             offer(s.name, Kind::param, s.signature, s.doc, {}, 1);
                 return finish();
@@ -3415,16 +3416,16 @@ namespace playground::lang
                         return t;
                     };
                     std::string via;                     // the main module's first Shared* field
-                    for (const auto& g : m.files)
-                        for (const Symbol& s : g->decls)
+                    for (const int fi : m.visible(file))
+                        for (const Symbol& s : m.files[static_cast<std::size_t>(fi)]->decls)
                             if (via.empty() && s.kind == Kind::field && (s.container == "Effect" || s.container == "Voice")
                                 && squeezed(s.type) == "Shared*")
                                 via = s.name;
                     const bool afterArrow = !via.empty() && trimmed(rest.substr(word.size())) == via + "->";
                     if (rest != word && !afterArrow)
                         return finish();                 // past the source: a range, as, a "label"
-                    for (const auto& g : m.files)
-                        for (const Symbol& s : g->decls)
+                    for (const int fi : m.visible(file))
+                        for (const Symbol& s : m.files[static_cast<std::size_t>(fi)]->decls)
                         {
                             if (s.kind != Kind::field || !scalar(s))
                                 continue;
@@ -3443,8 +3444,8 @@ namespace playground::lang
                 }
                 // The main module's params, for the lines that name dials.
                 if (!rest.empty())
-                    for (const auto& g : m.files)
-                        for (const Symbol& s : g->decls)
+                    for (const int fi : m.visible(file))
+                        for (const Symbol& s : m.files[static_cast<std::size_t>(fi)]->decls)
                             if (s.kind == Kind::param && (s.container == "Effect" || s.container == "Voice"))
                                 offer(s.name, Kind::param, s.signature, s.doc, {}, 1);
                 return finish();

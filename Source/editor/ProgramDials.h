@@ -32,8 +32,9 @@ namespace playground::sandbox
                                                   // shown 0 to 100 %, as the plugin's)
     };
 
-    // What a program's files declare (the .fm and .cir among `files`): its main module (Effect or Voice: "" when no
-    // file has it) and the file it is in, its params as dials (in order), then its circuits' pots and switches (each
+    // What a program's files declare (the .fm and .cir among `files`, those the first of them reads, as the compile
+    // does; all of them when none it reads has the main module): its main module (Effect or Voice: "" when no file has
+    // it) and the file it is in, its params as dials (in order), then its circuits' pots and switches (each
     // field's that the program leaves to the plugin: lang::circuitDials), past kMaxControls counted, as the plugin
     // leaves them at their defaults; its fields; why a circuit's pots have no dials (the program drives them).
     struct Declared

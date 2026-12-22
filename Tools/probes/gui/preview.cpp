@@ -20,6 +20,10 @@
 //   POINTER  MATCH's rows for the first example that is a folder (effect: 7-light-filter, synth: 6-light-saw): a .gui
 //            with pointer properties (a box's x= and y=, a shader's inputs pointer.hover and pointer.down) and a shader
 //            whose width= and height= are its size (96 x 96); its pointer items inert in a preview, as in a picture
+//   TABS     a tab no #include reaches that holds an older main module, a Shared and #pragma panel lines: the program's
+//            dials, fields and sections are the ones the compile makes (Patch), none of the tab's
+//            (sandbox::readProgram, the GUI sandbox's too); in a folder whose first file reaches no main module, the
+//            one another file holds
 //   VALUES   a version's saved values set its dials by name (case aside; an option's name for an int), the others at
 //            their defaults, a name the program lacks ignored; the level moved changes the picture in one cell, the
 //            wave moved too in another
@@ -37,6 +41,8 @@
 #include "editor/Panel.h"
 #include "editor/Picture.h"
 #include "editor/Preview.h"
+#include "editor/ProgramDials.h"
+#include "fminus/Patch.h"
 #include "plugin/ChatAgent.h"
 #include "plugin/EditorPort.h"
 #include "plugin/Processor.h"
@@ -461,6 +467,50 @@ PROBE(gui, preview)
         P.ge(key + ".pixels_compared", total, 1000);
         P.le(key + ".pixels_off", static_cast<double>(off), 0.01 * total);
         P.le(key + ".largest", largest, 40);
+    }
+
+    // ---- TABS: the files the program reads, beside a tab no #include reaches -----------------------------------------------
+    {
+        const std::string mainModule = kInstrument ? "Voice" : "Effect";
+        const std::string methods = kInstrument ? "    void start(float note, float v) {}\n"
+                                                  "    bool process(float* restrict left, float* restrict right, int n) { return false; }\n};\n"
+                                                : "    void process(float* restrict left, float* restrict right, int n) {}\n};\n";
+        const std::string text = "#include \"parts.fm\"\n#pragma panel section \"NOW\" gain\nmodule " + mainModule
+                               + "\n{\n    param float gain;\n    param float tone;\n    Shared* shared;\n    float env;\n" + methods;
+        const std::string parts = "module Shared\n{\n    float level;\n};\n";
+        const std::string old = "#pragma panel section \"OLD\" tone\nmodule Shared\n{\n    float before;\n};\nmodule " + mainModule
+                              + "\n{\n    param float drive;\n    Shared* shared;\n    float peak;\n" + methods;
+        pg::preview::Request request;
+        request.files = { { pg::kProgramName, text }, { "old.fm", old }, { "parts.fm", parts } };
+        request.instrument = kInstrument;
+        const auto dialsOf = [](const pg::Controls& cs) {
+            std::string out;
+            for (const pg::Control& c : cs)
+                out += c.used ? (out.empty() ? "" : " ") + std::string(c.name) : std::string();
+            return out;
+        };
+        const auto sectionsOf = [](const pg::PanelSpec& spec) {
+            std::string out;
+            for (const auto& s : spec.sections)
+                out += "'" + s.title + "'";
+            return out;
+        };
+        const pg::Patch::Result played = pg::Patch::compile(request.files, 48000.0f);
+        const pg::preview::Prepared prepared = pg::preview::prepare(request, tools(false));
+        const pg::sandbox::Declared declared = pg::sandbox::readProgram(request.files, kInstrument);
+        std::string fields;
+        for (const pg::PanelField& f : declared.fields)
+            fields += (fields.empty() ? "" : " ") + f.name;
+        const std::string dials = played.patch != nullptr ? dialsOf(played.patch->controls()) : std::string("?");
+        const std::string sections = played.patch != nullptr ? sectionsOf(played.patch->panel()) : std::string("?");
+        std::printf("tabs: the compile's dials %s, sections %s; the preview's %s, %s; its fields %s%s\n", dials.c_str(), sections.c_str(),
+                    dialsOf(prepared.controls).c_str(), sectionsOf(prepared.spec).c_str(), fields.c_str(), played.errors.c_str());
+        P.eq("tabs.dials", dials == "gain tone" && prepared.ok && dialsOf(prepared.controls) == dials ? 1 : 0, 1);
+        P.eq("tabs.sections", sections.rfind("'NOW'", 0) == 0 && sectionsOf(prepared.spec) == sections ? 1 : 0, 1);
+        P.eq("tabs.fields", declared.file == pg::kProgramName && fields == "shared env shared->level" ? 1 : 0, 1);
+        // A folder with no program.fm: its first file by name is a part, and the main module's file includes it.
+        const pg::sandbox::Declared folder = pg::sandbox::readProgram({ { "parts.fm", parts }, { "pluck.fm", text } }, kInstrument);
+        P.eq("tabs.folder_of_parts", folder.file == "pluck.fm" && folder.dials.size() == 2 && folder.dials[0].name == "gain" ? 1 : 0, 1);
     }
 
     // ---- VALUES ------------------------------------------------------------------------------------------------------------

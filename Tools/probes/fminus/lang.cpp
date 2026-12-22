@@ -138,7 +138,8 @@
 //             members, a vector's lanes as a 1-D one's, a row bank[1] its module's as a pointer; a circuit program's
 //             call of bank[0][1].set() leaves the netlist's pots their dials (lang::circuitDials)
 //   TABS      a tab no #include reaches, before the included one of the same module: hover, definition and completion
-//             take the included one's members and constants (the other's own in its own text); an instrument's Shared
+//             take the included one's members and constants (the other's own in its own text), and so does completion
+//             on the #pragma panel and mono lines (a main module's dials and fields, Shared's); an instrument's Shared
 //             hooks and Voice's legato (lang::sharedHooks, legatoHook) are the program's, declared as the plugin calls
 //             them or otherwise, and Patch's compile calls them so (sharedTicks); a stop's message names the program's
 //             method (Patch::stopMessage)
@@ -2495,6 +2496,28 @@ PROBE(fminus, lang)
         const std::optional<lg::Hover> own = t.hover(1, posOf(old, "lp + SIZE", 0)), size = t.hover(1, posOf(old, "lp + SIZE", 5));
         const std::optional<lg::Hover> read = t.hover(2, posOf(now, "lp + SIZE", 5));
         P.eq("tabs.own_text", own && own->code == "int lp" && size && size->code == "SIZE = 1" && read && read->code == "SIZE = 2" ? 1 : 0, 1);
+
+        // The #pragma lines' names: the program's main module's and Shared's, in the files it reads.
+        const std::string mainModule = kInstrument ? "Voice" : "Effect";
+        const std::string stale = "module Shared\n{\n    float oldLevel;\n};\nmodule " + mainModule
+                                + "\n{\n    param bool oldSolo;\n    Shared* old;\n    float oldEnv;\n};\n";
+        const std::string lines = "#pragma mono \n#pragma panel label \n#pragma panel meter \n#include \"main.fm\"\n";
+        const std::string held = "module Shared\n{\n    float level;\n};\nmodule " + mainModule
+                               + "\n{\n    param bool solo;\n    Shared* shared;\n    float env;\n};\n";
+        lg::Options kind;
+        kind.instrument = kInstrument;
+        lg::Service l;
+        l.setOptions(kind);
+        l.setFiles({ { "program.fm", lines }, { "old.fm", stale }, { "main.fm", held } });
+        const lg::CompletionList mono = l.complete(0, { 0, 13 }), dials = l.complete(0, { 1, 20 }), sources = l.complete(0, { 2, 20 });
+        const auto noneOld = [](const lg::CompletionList& list) {
+            return std::none_of(list.items.begin(), list.items.end(), [](const lg::Completion& x) { return x.label.rfind("old", 0) == 0; });
+        };
+        std::printf("tabs: #pragma mono %s; panel label %s; panel meter %s\n", labels(mono, 20).c_str(), labels(dials, 20).c_str(),
+                    labels(sources, 20).c_str());
+        P.eq("tabs.pragma_mono", (item(mono, "solo") != nullptr) == kInstrument && noneOld(mono) ? 1 : 0, 1);
+        P.eq("tabs.pragma_dials", item(dials, "solo") != nullptr && noneOld(dials) ? 1 : 0, 1);
+        P.eq("tabs.pragma_sources", item(sources, "env") != nullptr && item(sources, "shared->level") != nullptr && noneOld(sources) ? 1 : 0, 1);
 
         // The methods the Engine calls: the program's, never the other tab's.
         const std::string plain = programOf("#include \"shared.fm\"\n", "    Shared* shared;\n", "");

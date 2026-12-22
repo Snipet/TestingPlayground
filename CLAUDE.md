@@ -1772,8 +1772,9 @@ place (its `products/<key>.cmake`, and its names in the docs).
   impulse render marks none: the impulse and its echoes are the response); pass 2 renders again in
   1-sample calls through a window of at most 4096 samples before each problem, and its output must equal pass 1's: when
   it does not, the program keeps state per call, and the result says so. The lines that write a field come from
-  `fminus/Lang.h`'s resolution of each assignment (a heuristic). Deterministic but for its time limit (90 s) and a
-  cancel (`cancel_`); find's result at most twenty lines; `dsp.debug` checks it on planted bugs. It never claims what it
+  `fminus/Lang.h`'s resolution of each assignment in the files the program reads (a heuristic; a tab no `#include`
+  reaches may hold a module of the same name). Deterministic but for its time limit (90 s) and a cancel
+  (`cancel_`); find's result at most twenty lines; `dsp.debug` checks it on planted bugs. It never claims what it
   did not check: a problem a stop kept from pass 2 is "not traced", "the same bits" needs compared samples, a field
   non-finite before the first call is a note, not the problem, and with no field gone bad the verdict names the state the map
   leaves out (`Patch::unmapped`) before it blames a local. Its source "capture" is the user's recording replayed through
@@ -2017,10 +2018,10 @@ place (its `products/<key>.cmake`, and its names in the docs).
     marks (demo values: a steady tone, fields moving).
   - **No plugin code.** The helper links the files `FP_SANDBOX_SHARED` names and FunkGui; `Source/sandbox` includes
     nothing of the plugin, the audio side or the compiler (`lint.layers`), so no FMinus and no LLVM (about 4 MB). The
-    dials are read, never compiled (`Lang`'s symbols: the main module's params and their `[[fminus::range]]` and
-    `[[fminus::default]]`, as `Patch`'s `controlOf` makes controls of them), or Claude's list (its `unit` only what a
-    blank panel writes as unit=: as in the plugin, a dial shows a unit from the .gui alone); with no program, the
-    fields the displays name are mocked as floats; shaders built with the installed plugin's shaderc (or
+    dials are read, never compiled (`Lang`'s symbols of the files the program reads: the main module's params and
+    their `[[fminus::range]]` and `[[fminus::default]]`, as `Patch`'s `controlOf` makes controls of them), or Claude's
+    list (its `unit` only what a blank panel writes as unit=: as in the plugin, a dial shows a unit from the .gui
+    alone); with no program, the fields the displays name are mocked as floats; shaders built with the installed plugin's shaderc (or
     `<prefix>SHADERC`), through the plugin's cache (its disk folder too), else a placeholder and a note (and render
     says so). render's theme is the user's (the
     product's preferences, read again each time) unless asked. render's `values` name dials and, as view_panel's do,

@@ -530,6 +530,7 @@ namespace playground::measure
         };
 
         // ---- the lines that write a field (fminus/Lang.h) ----------------------------------------------------------
+        // In the files the program reads alone: a tab no #include reaches may hold a module of the same name.
         class Writers
         {
         public:
@@ -537,12 +538,13 @@ namespace playground::measure
             {
                 service_.setOptions({ kInstrument });
                 service_.setFiles(files);
-                for (const lang::Service::File& f : service_.files())
+                for (std::size_t fi = 0; fi < service_.files().size(); ++fi)
                 {
-                    std::vector<lang::Token> code;
-                    for (const lang::Token& t : lang::lex(f.text))
-                        if (t.kind != lang::Tok::comment && t.kind != lang::Tok::directive)
-                            code.push_back(t);
+                    std::vector<lang::Token> code;             // none for a file the program does not read
+                    if (service_.fileConditionals(static_cast<int>(fi)).read)
+                        for (const lang::Token& t : lang::lex(service_.files()[fi].text))
+                            if (t.kind != lang::Tok::comment && t.kind != lang::Tok::directive)
+                                code.push_back(t);
                     tokens_.push_back(std::move(code));
                 }
             }
@@ -553,7 +555,8 @@ namespace playground::measure
                 std::vector<std::string> out;
                 const lang::Symbol* decl = nullptr;
                 for (const lang::Symbol& s : service_.symbols())
-                    if (s.kind == lang::Kind::field && s.container == module && s.name == name)
+                    if (s.kind == lang::Kind::field && s.container == module && s.name == name
+                        && service_.fileConditionals(s.file).read)
                     {
                         decl = &s;
                         break;
