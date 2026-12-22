@@ -42,6 +42,11 @@
 //   ENDED    a job that has ended before the card first looks (the processor joins it inside startGit, probes only):
 //            a Check with a git that cannot run says so and is failed, a Check that works says its outcome, at once;
 //            neither keeps the doing line or Cancel
+//   REOPEN   (graphite, POSIX) a Check held in a git that waits, then fails: the card closed and opened again keeps the
+//            job (Cancel) and says git's words when it ends; ended while the card is closed, or shows another project
+//            (which has no Cancel for it and no line of it), the status line says so and the card says the words when it
+//            opens on the job's project, once
+//   COMMITS  eight commits, eight rows (and in the least window as many as its box holds), each inside the box
 #include "Probe.h"
 
 #include "editor/DiffCard.h"
@@ -71,6 +76,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -204,6 +210,12 @@ PROBE(gui, git)
     const fs::path slowGit = root / "slow-git";
     writeFile(slowGit, "#!/bin/sh\nsleep 3\nexec '" + found.path + "' \"$@\"\n");
     fs::permissions(slowGit, fs::perms::owner_all, ec);
+    // A git that waits for the probe's word, then fails as one whose sign-in is refused (REOPEN).
+    const fs::path heldGit = root / "held-git", gate = root / "gate";
+    writeFile(heldGit, "#!/bin/sh\ncase \"$*\" in *--version*) exec '" + found.path + "' --version ;; esac\n"
+                       "while [ ! -e '" + gate.string() + "' ]; do sleep 0.05; done\n"
+                       "echo 'fatal: Authentication failed for the probe' >&2\nexit 128\n");
+    fs::permissions(heldGit, fs::perms::owner_all, ec);
 #endif
     const fs::path notGit = root / "not-git.txt";
     writeFile(notGit, "just text\n");
@@ -395,6 +407,60 @@ PROBE(gui, git)
         host.keys("escape");
         host.settle();
         P.eq(row + "ask.escape_withdraws", card.isOpen() && !card.asking() && card.link().linked ? 1 : 0, 1);
+
+        // ---- REOPEN: the card closed while its job runs --------------------------------------------------------------------
+        if (theme == 0)
+        {
+#if !defined(_WIN32)
+            port.setGitChosen(heldGit.string(), why);
+            const auto startHeld = [&] {                 // a Check that waits, the card closed over it
+                fs::remove(gate, ec);
+                press(GC::Button::check);
+                const bool runs = card.running() && card.label(GC::Button::close) == "Cancel";
+                host.keys("escape");
+                host.settle();
+                return runs && !card.isOpen();
+            };
+            const auto letItFail = [&] {
+                writeFile(gate, "go\n");
+                return settled();
+            };
+            const auto saysWhy = [&] { return has(card.line(), "Authentication failed") && card.failed() && card.label(GC::Button::close) == "Close"; };
+            const auto noticed = [&] { return has(panel.statusText(), "GIT: FAILED (ITS CARD SAYS WHY)"); };
+            const bool held = startHeld();
+            panel.openGit("Glass Bloom");
+            host.settle();
+            P.eq("reopen.cancel_kept", held && card.running() && card.label(GC::Button::close) == "Cancel" ? 1 : 0, 1);
+            letItFail();
+            std::printf("reopen: \"%s\", status %s\n", card.line().c_str(), panel.statusText().c_str());
+            P.eq("reopen.said", saysWhy() && noticed() ? 1 : 0, 1);
+            const bool again = startHeld();
+            letItFail();
+            const bool whileClosed = !card.isOpen() && noticed();
+            panel.openGit("Glass Bloom");
+            host.settle();
+            P.eq("reopen.ended_while_closed", again && whileClosed && saysWhy() ? 1 : 0, 1);
+            host.keys("escape");
+            host.settle();
+            panel.openGit("Glass Bloom");
+            host.settle();
+            P.eq("reopen.said_once", card.line().empty() && !card.failed() ? 1 : 0, 1);
+            const bool third = startHeld();
+            panel.openGit("Another Pad");                // not a project linked: the card's other project
+            host.settle();
+            const bool apart = card.running() && card.label(GC::Button::close) == "Close";
+            letItFail();
+            P.eq("reopen.another_project", third && apart && noticed() && card.project() == "Another Pad" && card.line().empty() && !card.failed() ? 1 : 0, 1);
+            host.keys("escape");
+            host.settle();
+            panel.openGit("Glass Bloom");
+            host.settle();
+            P.eq("reopen.back_on_its_project", saysWhy() ? 1 : 0, 1);
+            port.setGitChosen({}, why);
+#else
+            probe::skip(P, "reopen", "the git that waits is a shell script (POSIX)");
+#endif
+        }
 
         // ---- NOGIT -------------------------------------------------------------------------------------------------------
         port.setGitChosen(notGit.string(), why);
@@ -612,6 +678,43 @@ PROBE(gui, git)
             P.eq("small.fits", least && at.box.x >= 0.0f && at.box.bottom() <= H && at.primary.right() <= at.box.right()
                                    && at.disconnect.right() < at.show.x ? 1 : 0, 1);
             writePng(P, host, "gui.git.small.png");
+            // ---- COMMITS: eight, as a repository of many has (the links file's, made up) ----
+            {
+                std::string id;
+                for (const pg::ProjectEntry& e : port.projectsPolled())
+                    if (e.name == card.project())
+                        id = pg::projectstore::idOf(e.name);
+                std::optional<pg::projectstore::Link> link = pg::projectstore::linkOf(id);
+                if (link)
+                {
+                    link->recent.clear();
+                    for (int i = 0; i < 8; ++i)
+                        link->recent.push_back({ "abcdef" + std::to_string(i), "Commit " + std::to_string(8 - i), 1700000000000 });
+                    P.eq("commits.setup", pg::projectstore::setLink(*link, &why) ? 1 : 0, 1);
+                }
+                host.tick(2);
+                host.settle();
+                // Its rows, and whether each is inside the box.
+                const auto rowsIn = [&](float w, float h) {
+                    std::vector<funkgui::A11yItem> out;
+                    card.accessibility(out, w, h);
+                    const funkgui::Rect box = card.places(w, h).commits;
+                    int rows = 0;
+                    bool inside = true;
+                    for (const funkgui::A11yItem& it : out)
+                        if (it.title.rfind("Commit ", 0) == 0)
+                        {
+                            ++rows;
+                            inside = inside && it.bounds.y >= box.y && it.bounds.bottom() <= box.bottom();
+                        }
+                    return inside ? rows : -1;
+                };
+                const int full = rowsIn(static_cast<float>(pg::ui::kDefaultWidth), static_cast<float>(pg::ui::kDefaultHeight));
+                const int small = rowsIn(W, H);
+                std::printf("commits: %zu, %d rows, %d in the least window\n", card.link().recent.size(), full, small);
+                P.eq("commits.all_eight", card.link().recent.size() == 8 ? full : 0, 8);
+                P.ge("commits.least_inside", small, 1.0);
+            }
             press(GC::Button::other);
             host.keys("escape");
             host.settle();

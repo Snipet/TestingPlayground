@@ -73,8 +73,9 @@ namespace playground::ui
         askDisconnect_ = false;
         line_.clear();
         failed_ = false;
-        watching_ = false;
         read();
+        takeEnded();                                     // read() took gitPolled's move: poll() will not look again
+        takeKept();
         ++revision_;
     }
 
@@ -92,6 +93,8 @@ namespace playground::ui
         line_.clear();
         failed_ = false;
         read();
+        takeEnded();
+        takeKept();
         ++revision_;
     }
 
@@ -135,10 +138,15 @@ namespace playground::ui
     {
         if (!watching_ || state_.busy || state_.ended < mine_)
             return;
-        // The job this card started has ended: its outcome, once.
+        // The job this card started has ended: its outcome, once. The card may be closed by now, or show another project.
+        const bool shown = open_ && watchingHere();
         watching_ = false;
-        line_ = state_.words;
-        failed_ = !state_.ok && !state_.cancelled;
+        const bool failed = !state_.ok && !state_.cancelled;
+        if (shown)
+        {
+            line_ = state_.words;
+            failed_ = failed;
+        }
         // The status line's words: what was done to which project, never git's (a path, an address).
         const std::string what = state_.op == GitOp::connect ? "LINKED"
                                : state_.op == GitOp::push    ? (state_.behind ? "NOT PUSHED (PULL FIRST)" : "PUSHED")
@@ -149,20 +157,32 @@ namespace playground::ui
                                : state_.op == GitOp::takeTheirs ? "TOOK THEIRS"
                                : state_.op == GitOp::theirs  ? "READ THEIR SIDE"
                                                              : "LOOKED FOR GIT";
-        const std::string who = upper(asciiText(ownName(state_.op == GitOp::add ? state_.added : project_)));
+        const std::string who = upper(asciiText(ownName(state_.op == GitOp::add ? state_.added : jobProject_)));
         notice_ = state_.cancelled ? "GIT: CANCELLED"
                 : state_.ok        ? "GIT: " + what + (who.empty() ? std::string() : ": " + who)
                 : state_.behind || state_.diverged ? "GIT: " + what + ": " + who
                                                    : "GIT: FAILED (ITS CARD SAYS WHY)";
-        if (state_.op == GitOp::theirs && state_.ok)
-            compare_ = project_;                         // part 3: COMPARE, mine against theirs (the Panel opens it)
-        if (state_.op == GitOp::add && state_.ok && !state_.added.empty())
+        const bool added = state_.op == GitOp::add && state_.ok && !state_.added.empty();
+        if (state_.op == GitOp::theirs && state_.ok && (shown || !open_))
+            compare_ = jobProject_;                      // part 3: COMPARE, mine against theirs (the Panel opens it)
+        else if (!shown)
+            kept_ = { true, failed, added ? state_.added : jobProject_, state_.words };
+        if (added && shown)
         {
             // The project it made, shown as linked.
             mode_ = Mode::project;
             project_ = state_.added;
             link_ = port_.gitLink(project_);
         }
+    }
+
+    void GitCard::takeKept()
+    {
+        if (!kept_.any || kept_.project != face())
+            return;
+        line_ = kept_.line;
+        failed_ = kept_.failed;
+        kept_ = {};
     }
 
     std::string GitCard::takeCompare()
@@ -201,6 +221,8 @@ namespace playground::ui
             return;
         }
         watching_ = true;
+        jobProject_ = job.project;                       // "" for an Add
+        kept_ = {};
         line_ = doing;
         failed_ = false;
         read();
@@ -239,7 +261,7 @@ namespace playground::ui
             case Button::check: return diverged ? "Compare..." : linked ? "Check" : "";
             case Button::show: return linked && !diverged ? "Show folder" : "";   // diverged: the three ways' room
             case Button::disconnect: return linked ? (askDisconnect_ ? "Disconnect it" : "Disconnect...") : "";
-            case Button::close: return state_.busy && watching_ ? "Cancel" : "Close";
+            case Button::close: return state_.busy && watchingHere() ? "Cancel" : "Close";
             case Button::other: return mode_ == Mode::add ? (project_.empty() ? "" : "Back") : linked ? "" : "Add from Git...";
             case Button::none: break;
         }
@@ -296,9 +318,15 @@ namespace playground::ui
         else
         {
             const float commitsTop = top + 3.0f * kRowH + 30.0f;
-            at.commits = { x0, commitsTop, inner, std::max(kRowH, std::min(8.0f * kRowH, at.line.y - 10.0f - commitsTop)) };
+            at.commits = { x0, commitsTop, inner, std::max(kRowH, std::min(8.0f * kRowH + 8.0f, at.line.y - 6.0f - commitsTop)) };
         }
         return at;
+    }
+
+    int GitCard::commitsShown(const Places& at) const
+    {
+        const int fit = std::max(1, static_cast<int>(std::floor((at.commits.h - 8.0f) / kRowH)));
+        return std::min(fit, static_cast<int>(link_.recent.size()));
     }
 
     funkgui::Rect GitCard::rectOf(const Places& at, Button b) const
@@ -332,7 +360,7 @@ namespace playground::ui
         switch (b)
         {
             case Button::close:
-                if (state_.busy && watching_)
+                if (state_.busy && watchingHere())
                 {
                     port_.cancelGit();
                     line_ = "Cancelling...";
@@ -572,10 +600,9 @@ namespace playground::ui
             const funkgui::Rect& r = at.commits;
             caption(r.x, r.y - 10.0f, "RECENT COMMITS (THE HISTORY IS THE REPOSITORY'S)");
             c.rrect(r.x, r.y, r.w, r.h, 10.0f, p.composer, 1.0f, p.composerEdge);
-            const int rows = std::max(1, static_cast<int>(std::floor((r.h - 8.0f) / kRowH)));
             if (link_.recent.empty())
                 c.text("None yet.", r.x + 14.0f, c.capCentreTop(r.y + 4.0f + kRowH * 0.5f, chat::kBody), chat::kBody, p.faint);
-            for (int i = 0; i < rows && i < static_cast<int>(link_.recent.size()); ++i)
+            for (int i = 0; i < commitsShown(at); ++i)
             {
                 const GitCommitEntry& k = link_.recent[static_cast<std::size_t>(i)];
                 const float cy = r.y + 4.0f + static_cast<float>(i) * kRowH + kRowH * 0.5f;
@@ -593,7 +620,7 @@ namespace playground::ui
         if (state_.busy)
         {
             said = state_.doing.empty() ? std::string("Git is running...") : state_.doing;
-            if (!watching_)
+            if (!watchingHere())
                 said = "Git is busy with something else: " + said;
             bad = false;
         }
@@ -679,9 +706,10 @@ namespace playground::ui
             list.role = funkgui::a11yrole::list;
             list.bounds = at.commits;
             list.title = "Recent commits";
-            list.value = std::to_string(link_.recent.size());
+            const auto shown = static_cast<std::size_t>(commitsShown(at));
+            list.value = std::to_string(shown);
             out.push_back(list);
-            for (std::size_t i = 0; i < link_.recent.size(); ++i)
+            for (std::size_t i = 0; i < shown; ++i)
             {
                 funkgui::A11yItem it;
                 it.id = kCommitsId + 1 + static_cast<uint32_t>(i);

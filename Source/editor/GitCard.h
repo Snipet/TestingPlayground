@@ -13,7 +13,9 @@
 //               the fetched commit into memory: no Open, no A/B for it, nothing written until one of the two is chosen)
 //   add         REMOTE and BRANCH (blank: the remote's default): Add (a clone made a new project here, linked); whose
 //               repository it pulls from is said, as its program plays when opened
-//   Close       or Escape, or a press outside the card: a job under way goes on, its outcome in the status line
+//   Close       or Escape, or a press outside the card: a job under way goes on, its outcome in the status line, and git's
+//               words on the card the next time it opens on that project (Add from Git's own, on that face); opened again
+//               before it ends, the card has the job as it left it
 // While a job runs (EditorPort::gitState) the card says what it is doing, its buttons wait and Close is Cancel (git
 // killed; what a Connect or an Add made is removed again). After: its outcome, or git's own words when it failed (with
 // what may help: a sandboxed host, an SSH key, a credential helper). Git runs only when a button here is pressed (and
@@ -101,10 +103,14 @@ namespace playground::ui
         void focusOn(Field f);
         void read();                                     // the link and the job, from the port
         void takeEnded();                                // the job this card started, once it has ended: its outcome, once
+        std::string face() const { return mode_ == Mode::add ? std::string() : project_; }   // the project shown ("": add)
+        bool watchingHere() const { return watching_ && face() == jobProject_; }   // the job is the shown project's
+        void takeKept();                                 // kept_, on the line when it is the project's shown
         void press(Button b);
         void start(const GitJob& job, const std::string& doing);
         std::string stateText() const;                   // "3 versions to push", "Up to date, checked 14:02"
         funkgui::Rect rectOf(const Places& at, Button b) const;
+        int commitsShown(const Places& at) const;        // the rows of its box: the newest of the link's
 
         EditorPort& port_;
         bool open_ = false;
@@ -116,6 +122,12 @@ namespace playground::ui
         uint64_t mine_ = 0;                              // the GitState::ended a job this card started will end at (from
                                                          // startGit, under the lock that started it)
         bool watching_ = false;                          // a job this card started runs
+        std::string jobProject_;                         // ... its project ("" an Add's)
+        struct Kept                                      // an outcome that came while the card did not show its project:
+        {                                                // said when it next does, until the next job
+            bool any = false, failed = false;
+            std::string project, line;                   // "": Add from Git's
+        } kept_;
         funkgui::text::LineEdit remote_, branch_;
         Field focus_ = Field::remote;
         bool askDisconnect_ = false;
