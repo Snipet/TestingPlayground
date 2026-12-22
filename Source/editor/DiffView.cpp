@@ -299,6 +299,13 @@ namespace playground::ui
         ++revision_;
     }
 
+    void DiffView::showIn(int i, const funkgui::Rect& area)
+    {
+        firstTab_ = places(area).first;                  // the row as it shows now
+        showFile(i);
+        firstTab_ = places(area).first;
+    }
+
     // ---- places --------------------------------------------------------------------------------------------------------
     DiffView::Places DiffView::places(const funkgui::Rect& area) const
     {
@@ -306,14 +313,21 @@ namespace playground::ui
         const float top = area.y;
         const float buttons = changeKeys_ ? 2.0f * kChangeW + 12.0f : 0.0f;
         const float tabsW = area.w - buttons;
-        float x = area.x;
-        for (int i = std::max(0, firstTab_); i < static_cast<int>(diffs_.size()); ++i)
+        // From firstTab_, or as many pills on as bring the one shown into the row.
+        for (at.first = std::max(0, firstTab_);; ++at.first)
         {
-            const float tw = tabW(tabLabel(diffs_[static_cast<std::size_t>(i)]));
-            if (x + tw > area.x + tabsW + 0.5f && !at.tabs.empty())
+            at.tabs.clear();
+            float x = area.x;
+            for (int i = at.first; i < static_cast<int>(diffs_.size()); ++i)
+            {
+                const float tw = tabW(tabLabel(diffs_[static_cast<std::size_t>(i)]));
+                if (x + tw > area.x + tabsW + 0.5f && !at.tabs.empty())
+                    break;
+                at.tabs.push_back({ x, top, std::min(tw, tabsW), kTabH });
+                x += tw + 6.0f;
+            }
+            if (file_ < at.first + static_cast<int>(at.tabs.size()) || at.first >= file_)
                 break;
-            at.tabs.push_back({ x, top, std::min(tw, tabsW), kTabH });
-            x += tw + 6.0f;
         }
         if (changeKeys_)
         {
@@ -346,7 +360,7 @@ namespace playground::ui
     funkgui::Point DiffView::centreOfTab(int i, const funkgui::Rect& area) const
     {
         const Places at = places(area);
-        const int k = i - firstTab_;
+        const int k = i - at.first;
         if (k < 0 || k >= static_cast<int>(at.tabs.size()))
             return { -1.0e4f, -1.0e4f };
         const funkgui::Rect& r = at.tabs[static_cast<std::size_t>(k)];
@@ -413,9 +427,7 @@ namespace playground::ui
             const std::vector<int> there = runStarts(f);
             if (there.empty())
                 continue;
-            showFile(f);
-            while (firstTab_ < file_ && file_ >= firstTab_ + static_cast<int>(places(area).tabs.size()))
-                ++firstTab_;
+            showIn(f, area);
             const int r = dir > 0 ? 0 : static_cast<int>(there.size()) - 1;
             reveal(there[static_cast<std::size_t>(r)], area);
             stepFile_ = file_;
@@ -439,7 +451,7 @@ namespace playground::ui
         for (std::size_t k = 0; k < at.tabs.size(); ++k)
             if (at.tabs[k].contains(p))
             {
-                showFile(firstTab_ + static_cast<int>(k));
+                showIn(at.first + static_cast<int>(k), area);
                 return true;
             }
         if (changeKeys_ && at.previous.contains(p))
@@ -496,9 +508,7 @@ namespace playground::ui
         if (e.key == Key::tab && !diffs_.empty())
         {
             const int n = static_cast<int>(diffs_.size());
-            showFile((file_ + (e.mods.shift ? n - 1 : 1)) % n);
-            while (firstTab_ < file_ && file_ >= firstTab_ + static_cast<int>(places(area).tabs.size()))
-                ++firstTab_;                             // the pill shown in the row
+            showIn((file_ + (e.mods.shift ? n - 1 : 1)) % n, area);
             return true;
         }
         if (e.key == Key::pageUp || e.key == Key::pageDown)
@@ -543,7 +553,7 @@ namespace playground::ui
         const funkgui::Rect& d = at.diff;
         for (std::size_t k = 0; k < at.tabs.size(); ++k)
         {
-            const int i = firstTab_ + static_cast<int>(k);
+            const int i = at.first + static_cast<int>(k);
             const FileDiff& f = diffs_[static_cast<std::size_t>(i)];
             const funkgui::Rect& t = at.tabs[k];
             const bool chosen = i == file_;
@@ -555,7 +565,7 @@ namespace playground::ui
                    chat::kSmall, ink, funkgui::Align::centre);
         }
         const float tabsRight = changeKeys_ ? at.previous.x - 8.0f : d.right();
-        if (firstTab_ + static_cast<int>(at.tabs.size()) < static_cast<int>(diffs_.size()))
+        if (at.first + static_cast<int>(at.tabs.size()) < static_cast<int>(diffs_.size()))
             c.text("...", tabsRight - 4.0f, c.capCentreTop(area.y + 0.5f * kTabH, chat::kSmall), chat::kSmall, p.faint,
                    funkgui::Align::right);
         if (changeKeys_)
@@ -634,7 +644,7 @@ namespace playground::ui
         const Places at = places(area);
         for (std::size_t k = 0; k < at.tabs.size(); ++k)
         {
-            const int i = firstTab_ + static_cast<int>(k);
+            const int i = at.first + static_cast<int>(k);
             funkgui::A11yItem t;
             t.id = tabBase + static_cast<uint32_t>(i);
             t.parent = parent;
@@ -688,7 +698,7 @@ namespace playground::ui
         {
             if (static_cast<int>(id - tabBase) >= static_cast<int>(diffs_.size()))
                 return false;
-            showFile(static_cast<int>(id - tabBase));
+            showIn(static_cast<int>(id - tabBase), area);
             return true;
         }
         if (changeKeys_ && buttonBase != 0 && (id == buttonBase || id == buttonBase + 1u))

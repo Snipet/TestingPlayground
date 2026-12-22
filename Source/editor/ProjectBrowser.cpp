@@ -205,7 +205,6 @@ namespace playground::ui
             why_.clear();
             ask_ = Ask::none;
         }
-        anchor_ = std::min(anchor_, static_cast<int>(rows_.size()) - 1);
         // The list keeps its place, as far as its rows reach (a group folded, a filter: fewer).
         if (width_ > 0.0f)
             scroll_[idx(L::projects)] = scrollOf(places(width_, height_), L::projects);
@@ -433,7 +432,7 @@ namespace playground::ui
         const Places spots = places(width_, height_);
         funkgui::MenuRequest request;
         std::vector<std::string> names, choices;
-        int current = 0;
+        int current = 0, version = 0;
         switch (m)
         {
             case Menu::row:
@@ -493,6 +492,7 @@ namespace playground::ui
                     for (const ProjectEntry& e : projects_)
                         if (!e.factory && same(e.category, g.category))
                             names.push_back(e.name);
+                    choices = { g.title };
                     request.items.push_back(dropdown::separator());
                     request.items.push_back({ kRename, "Rename " + g.title + "..." });
                 }
@@ -524,7 +524,9 @@ namespace playground::ui
                 const int c = row >= 0 && row < static_cast<int>(versions_.size()) ? row : -1;
                 if (c < 0)
                     return;
-                request.items.push_back(dropdown::header(v(versions_[static_cast<std::size_t>(c)].number)));
+                version = versions_[static_cast<std::size_t>(c)].number;
+                names = { chosenName_ };
+                request.items.push_back(dropdown::header(v(version)));
                 request.items.push_back({ kCompareBefore, "Compare with the version before", c + 1 < static_cast<int>(versions_.size()) });
                 request.items.push_back({ kCompareEditor, "Compare with the editor" });
                 request.anchor = { at.x, at.y, 1.0f, 1.0f };
@@ -550,16 +552,18 @@ namespace playground::ui
             }
         }
         request.theme = productTheme(funkgui::Theme::byIndex(host_->themeIndex()));
-        host_->showMenu(request, [this, m, row, names, choices](int id) {
+        // The lists may be read again while the menu is open (reread()), so its answer acts on what it named, never on a
+        // row's place.
+        host_->showMenu(request, [this, m, version, names, choices](int id) {
             if (!open_ || id <= 0)
                 return;
-            menuChosen(m, row, id, names, choices);
+            menuChosen(m, version, id, names, choices);
             if (answered_)
                 answered_();
         });
     }
 
-    void ProjectBrowser::menuChosen(Menu m, int row, int id, const std::vector<std::string>& names,
+    void ProjectBrowser::menuChosen(Menu m, int version, int id, const std::vector<std::string>& names,
                                     const std::vector<std::string>& choices)
     {
         const auto choice = [&](int k) -> const std::string* {
@@ -569,12 +573,27 @@ namespace playground::ui
         {
             case Menu::version:
                 if (id == kCompareBefore || id == kCompareEditor)
-                    compareChosen(id == kCompareBefore ? 1 : 2, row);
+                {
+                    // The version its header names, wherever the list has it by now.
+                    int row = -1;
+                    for (std::size_t i = 0; i < versions_.size(); ++i)
+                        if (versions_[i].number == version && same(names.front(), chosenName_))
+                            row = static_cast<int>(i);
+                    if (row >= 0)
+                        compareChosen(id == kCompareBefore ? 1 : 2, row);
+                    else
+                    {
+                        ask_ = Ask::none;
+                        why_ = v(version) + " of \"" + ownName(names.front()) + "\" is not in the list any more.";
+                        ++revision_;
+                    }
+                }
                 return;
             case Menu::row:
                 if (id == kOpenItem)
                 {
                     focus_ = L::projects;                // its newest version
+                    ask_ = Ask::none;                    // a question asked before is not this command's
                     openChosen();
                 }
                 else if (id == kStarItem)
@@ -590,6 +609,7 @@ namespace playground::ui
                 else if (id == kDeleteItem)
                 {
                     focus_ = L::projects;
+                    ask_ = Ask::none;                    // one asked for a version or a preset is not the project's
                     remove();                            // asks first: Delete it does
                 }
                 else if (id == kNewCategory)
@@ -611,8 +631,8 @@ namespace playground::ui
                         keepView();
                     arrange();
                 }
-                else if (id == kRename && row >= 0 && row < static_cast<int>(rows_.size()))
-                    startCategory(names, groups_[static_cast<std::size_t>(rows_[static_cast<std::size_t>(row)].group)].title);
+                else if (id == kRename && !choices.empty())
+                    startCategory(names, choices.front());   // the title its header gave
                 break;
             case Menu::tag:
             {
@@ -656,6 +676,29 @@ namespace playground::ui
         return -1;
     }
 
+    int ProjectBrowser::rowIn(const std::string& project, const std::string& group) const noexcept
+    {
+        if (project.empty())
+            return -1;
+        int any = -1;
+        for (int i = 0; i < static_cast<int>(rows_.size()); ++i)
+            if (const ProjectEntry* e = rowProject(i); e != nullptr && same(e->name, project))
+            {
+                if (groups_[static_cast<std::size_t>(rows_[static_cast<std::size_t>(i)].group)].key == group)
+                    return i;
+                if (any < 0)
+                    any = i;
+            }
+        return any;
+    }
+
+    void ProjectBrowser::anchorAt(int row)
+    {
+        const ProjectEntry* e = rowProject(row);
+        anchorName_ = e != nullptr ? e->name : std::string();
+        anchorGroup_ = e != nullptr ? groups_[static_cast<std::size_t>(rows_[static_cast<std::size_t>(row)].group)].key : std::string();
+    }
+
     int ProjectBrowser::noteRowOf(bool action) const
     {
         for (int i = 0; i < static_cast<int>(rows_.size()); ++i)
@@ -686,18 +729,7 @@ namespace playground::ui
             return chosen_[idx(l)];
         if (noteFocused_)
             return noteRowOf(true);                      // the keys step on from there; no project is chosen
-        if (chosenName_.empty())
-            return -1;
-        int any = -1;
-        for (int i = 0; i < static_cast<int>(rows_.size()); ++i)
-            if (const ProjectEntry* e = rowProject(i); e != nullptr && same(e->name, chosenName_))
-            {
-                if (groups_[static_cast<std::size_t>(rows_[static_cast<std::size_t>(i)].group)].key == chosenGroup_)
-                    return i;
-                if (any < 0)
-                    any = i;
-            }
-        return any;
+        return rowIn(chosenName_, chosenGroup_);
     }
 
     bool ProjectBrowser::factoryChosen() const { return isFactoryName(chosenName_); }
@@ -753,14 +785,15 @@ namespace playground::ui
         chosenName_.clear();
         chosenGroup_.clear();
         selected_.clear();
+        noteFocused_ = false;                            // the keys start at the project chosen, as Return does
         readProjects();
         for (const ProjectEntry& e : projects_)
             if (!state_.name.empty() && same(e.name, state_.name))
                 chosenName_ = e.name;
         if (!chosenName_.empty())
             selected_ = { chosenName_ };
-        anchor_ = chosen(L::projects);
-        scrollToRow(L::projects, anchor_ - 2);
+        anchorAt(chosen(L::projects));
+        scrollToRow(L::projects, chosen(L::projects) - 2);
         readChosen();
         focus_ = L::projects;
         name_.set(isFactoryName(name) ? copyName(name) : name, kMaxNameLength);   // a factory project's: its copy's
@@ -800,8 +833,6 @@ namespace playground::ui
                 chosen_[idx(L::presets)] = static_cast<int>(i);
         scrollToRow(L::versions, chosen_[idx(L::versions)] - 2);
         scrollToRow(L::presets, chosen_[idx(L::presets)] - 2);
-        if (const int row = chosen(L::projects); row >= 0)
-            anchor_ = row;
         // A confirmation asked for (Delete, Open anyway, Replace, Add version) is never given over lists that changed
         // under it: the next click asks again. A press on a project's row holds its place: let go (a drag holds its
         // projects by name, and goes on).
@@ -1272,7 +1303,7 @@ namespace playground::ui
         chosenName_ = e->name;
         chosenGroup_ = groups_[static_cast<std::size_t>(rows_[static_cast<std::size_t>(row)].group)].key;
         selected_ = { e->name };
-        anchor_ = row;
+        anchorAt(row);
         reveal(L::projects, row, rowsShown);
         focus_ = L::projects;
         ask_ = Ask::none;
@@ -1712,22 +1743,23 @@ namespace playground::ui
                             selected_ = before;
                             selected_.push_back(name);
                         }
-                        anchor_ = row;
+                        anchorAt(row);
+                        ask_ = Ask::none;                // a question asked before is no longer said, nor of this choice
                         why_ = selected_.size() > 1 ? std::to_string(selected_.size())
                                                           + " projects chosen: right-click, or drag them onto a group, for their category."
                                                     : std::string();
                         ++revision_;
                         return;
                     }
-                    if (e.mods.shift && anchor_ >= 0 && anchor_ < static_cast<int>(rows_.size()))
+                    if (const int anchor = e.mods.shift ? rowIn(anchorName_, anchorGroup_) : -1; anchor >= 0)
                     {
-                        const int from = std::min(anchor_, row), to = std::max(anchor_, row), keep = anchor_;
+                        const int from = std::min(anchor, row), to = std::max(anchor, row);
                         chooseProject(row, at.rows[idx(l)]);
                         selected_.clear();
                         for (int k = from; k <= to; ++k)
                             if (const ProjectEntry* pe = rowProject(k); pe != nullptr && !has(selected_, pe->name))
                                 selected_.push_back(pe->name);
-                        anchor_ = keep;
+                        anchorAt(anchor);                // the next Shift-click chooses from the same row
                         why_ = selected_.size() > 1 ? std::to_string(selected_.size())
                                                           + " projects chosen: right-click, or drag them onto a group, for their category."
                                                     : std::string();
@@ -1735,7 +1767,14 @@ namespace playground::ui
                         return;
                     }
                     if (has(selected_, name) && selected_.size() > 1)
+                    {
                         chooseOnUp_ = true;              // a drag takes them all; a click, the row alone
+                        if (ask_ != Ask::none)
+                        {
+                            ask_ = Ask::none;            // the list chosen from changes: withdrawn with its words
+                            why_.clear();
+                        }
+                    }
                     else
                         chooseProject(row, at.rows[idx(l)]);
                     pressRow_ = row;

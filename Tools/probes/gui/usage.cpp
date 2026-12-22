@@ -728,6 +728,23 @@ PROBE(gui, usage)
         host.move(5.0f, 5.0f);
         host.draw();
         writePng(host, "gui.usage.cost.png");
+        // The axis' words, each its own value: a largest bar of one to two cents steps by half a cent.
+        const auto axis = [](int64_t microUsd) {
+            up::Chart one;
+            one.bars.emplace_back();
+            one.bars.back().total.microUsd = microUsd;
+            const up::Geometry a = up::geometryOf({ 0.0f, 0.0f, 640.0f, 240.0f }, one, up::Measure::cost);
+            std::string said;
+            for (int k = 0; static_cast<double>(k) * a.step <= a.top + 0.5; ++k)
+                said += (k > 0 ? " " : "") + up::axisText(static_cast<double>(k) * a.step, up::Measure::cost);
+            return said;
+        };
+        std::printf("cost axis: %s | %s | %s\n", axis(20000).c_str(), axis(120000).c_str(), axis(2400000).c_str());
+        P.eq("cost.axis_half_cents", axis(20000) == "$0 $0.005 $0.01 $0.015 $0.02" && axis(15000) == "$0 $0.005 $0.01 $0.015" ? 1 : 0, 1);
+        P.eq("cost.axis_cents", axis(120000) == "$0 $0.05 $0.10 $0.15" && axis(2400000) == "$0 $1 $2 $3" ? 1 : 0, 1);
+        P.eq("words.tokens_units", up::tokensText(999) == "999" && up::tokensText(12345) == "12.3K" && up::tokensText(999499) == "999K"
+                                       && up::tokensText(999500) == "1M" && up::tokensText(999499999) == "999M"
+                                       && up::tokensText(999999999) == "1B" ? 1 : 0, 1);
         choose(up::kMeasure, "Tokens");
     }
 

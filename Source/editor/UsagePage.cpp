@@ -318,9 +318,9 @@ namespace playground::ui::usagepage
         if (t < 1000)
             return std::to_string(std::max<int64_t>(0, t));
         const double v = static_cast<double>(t);
-        if (t < 1000000)
+        if (t < 999500)                          // from there sig3 gives 1000: the next unit's 1
             return sig3(v / 1e3) + "K";
-        if (t < 1000000000)
+        if (t < 999500000)
             return sig3(v / 1e6) + "M";
         return sig3(v / 1e9) + "B";
     }
@@ -347,8 +347,8 @@ namespace playground::ui::usagepage
         char b[32];
         if (dollars >= 1.0 && std::abs(dollars - std::round(dollars)) < 1e-9)
             std::snprintf(b, sizeof b, "$%.0f", dollars);
-        else if (dollars >= 0.01)
-            numbers::format(b, sizeof b, "$%.2f", dollars);
+        else if (std::llround(v) % 10000 == 0)
+            numbers::format(b, sizeof b, "$%.2f", dollars);   // whole cents
         else
         {
             numbers::format(b, sizeof b, "$%.6f", dollars);   // the digits a small step needs, no more

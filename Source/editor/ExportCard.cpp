@@ -199,6 +199,7 @@ namespace playground::ui
         want_ = Want::none;
         why_.clear();
         failed_ = false;
+        unkept_.reset();
         read();
         ++revision_;
     }
@@ -224,6 +225,7 @@ namespace playground::ui
             f->allSelected = false;
         category_ = saved_.category;
         genres_ = saved_.genres;
+        shown_ = info();
         versions_ = latest_ = presets_ = 0;
         const std::vector<ProjectEntry> all = readOnly_ ? port_.factoryProjects() : port_.projectsPolled();
         for (const ProjectEntry& e : all)
@@ -239,7 +241,7 @@ namespace playground::ui
     {
         if (!open_ || bulk() || port_.projectsRead() == readSeen_)
             return false;
-        if (!reading_ && !(info() == saved_))
+        if (!reading_ && !(info() == shown_))
         {
             readSeen_ = port_.projectsRead();            // the fields being edited stay as typed
             return false;
@@ -249,13 +251,18 @@ namespace playground::ui
         return true;
     }
 
-    void ExportCard::close()
+    void ExportCard::close(bool again)
     {
-        const bool changed = !(info() == saved_);
-        if (!keepInfo())
-            return;                                      // why_ says why; the card stays
+        const ProjectInfo now = info();
+        const bool changed = !(now == shown_);
+        const bool kept = keepInfo("Not kept (close again to leave the edits): ");   // what to do first: a long reason is cut
+        if (!kept && (unkept_ != now || !again))
+        {
+            unkept_ = now;                               // the card stays, once, with the edits still in it
+            return;
+        }
         if (changed)
-            notice_ = "INFO KEPT: " + upper(project_);
+            notice_ = (kept ? "INFO KEPT: " : "INFO NOT KEPT: ") + upper(project_);
         open_ = false;
         ++revision_;
     }
@@ -265,20 +272,23 @@ namespace playground::ui
         return { description_.buffer, author_.buffer, category_, split(tags_.buffer), genres_ };
     }
 
-    bool ExportCard::keepInfo()
+    bool ExportCard::keepInfo(const char* lead)
     {
-        const ProjectInfo now = info();
-        if (locked() || now == saved_)                   // a factory project's info stays as it is (and one not read yet
+        ProjectInfo now = info();
+        if (locked() || now == shown_)                   // a factory project's info stays as it is (and one not read yet
             return true;                                 // has none to keep)
+        if (now.tags == shown_.tags)
+            now.tags = saved_.tags;                      // not edited: as the project has them
         std::string why;
         if (!port_.setProjectInfo(project_, now, why))
         {
-            why_ = "Not kept: " + why + ".";
+            why_ = lead + why + ".";
             failed_ = true;
             ++revision_;
             return false;
         }
         saved_ = port_.projectPolled(project_).info;    // the store keeps what it wrote: no file read
+        shown_ = info();
         return true;
     }
 
@@ -423,12 +433,12 @@ namespace playground::ui
         return at;
     }
 
-    void ExportCard::pointerDown(funkgui::Point p, float width, float height)
+    void ExportCard::pointerDown(funkgui::Point p, float width, float height, int clicks)
     {
         const Places at = places(width, height);
         if (!at.box.contains(p))
         {
-            close();                                     // as Done: the Panel drops the press
+            close(clicks <= 1);                          // as Done: the Panel drops the press
             return;
         }
         if (!locked() && at.description.contains(p))
@@ -444,7 +454,7 @@ namespace playground::ui
             if (running_)
                 cancel_ = true;                          // Cancel: the Panel cancels the job, the card stays
             else
-                close();
+                close(clicks <= 1);
         }
         else if (at.source.contains(p))
             ask(Want::source);
@@ -475,7 +485,15 @@ namespace playground::ui
         const int most = focus_ == Field::description ? kDescriptionLength : focus_ == Field::author ? kAuthorLength : kTagsLength;
         funkgui::text::LineEdit& f = field(focus_);
         if (e.key == Key::escape)
-            close();
+        {
+            // A key's event does not say it is a repeat: held, they come closer together than this (about half a second
+            // before the first).
+            constexpr double kHeld = 0.75;
+            const double now = host != nullptr ? host->nowSeconds() : 0.0;
+            const bool held = host != nullptr && now - escapeAt_ < kHeld;
+            escapeAt_ = now;
+            close(!held);
+        }
         else if (locked())
             return;                                      // no field takes a key
         else if (e.key == Key::tab || e.key == Key::enter)

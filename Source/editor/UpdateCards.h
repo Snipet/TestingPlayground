@@ -173,7 +173,7 @@ namespace playground::ui
 
     private:
         const markdown::Layout& laidOut(float bodyW) const;
-        int linkAt(funkgui::Point p, const Places& at) const;   // -1 none
+        int linkAt(funkgui::Point p, const Places& at, float offset) const;   // -1 none; offset: scroller()'s, as drawn
         void openLink(const std::string& url);
         void scrollBy(float dy, float width, float height);
 

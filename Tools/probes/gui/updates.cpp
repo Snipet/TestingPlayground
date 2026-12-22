@@ -15,6 +15,8 @@
 //            process (not again in a second editor); nothing opens by itself
 //   CARD     the pill opens the update card (modal); Escape and a click outside close it (Later); Download hands the
 //            site's /download to the processor's hook and closes; Skip this version takes the pill away
+//   WHEN     the Network page's words for a check's time in a zone whose clocks went forward the day before: today,
+//            yesterday, and the day before that by its date
 //   NETWORK  the Network page: unanswered, on with a newer version, failed (the reason in words), off; Check now asks the
 //            site again; its words say what is sent
 // What's new (<ENV_PREFIX>WHATSNEW turned on for these rows alone: plugin/Changelog.h, the card in UpdateCards.h):
@@ -32,6 +34,8 @@
 //   WHATSNEW_SETTINGS  (Paper) Settings, General's What's new closes the Settings card and opens it (seen already)
 //   WHATSNEW_SEVERAL   (Paper) several versions skipped (made-up versions through openFor): each under its own heading,
 //            the newest first; the title the newest's
+//   WHATSNEW_GROWN     (Paper) scrolled to its end in the least window and the window made larger: a link is hit where it
+//            is drawn
 //   WHATSNEW_PICTURE   a picture's Panel never shows it
 // PNGs (probe-out/<key>/): gui.updates.offer.png, .offer.unticked.png, .offer.least.png, .offer.paper.png, .pill.png,
 // .pill.paper.png, .card.png, .card.paper.png, .card.least.png, .network.unanswered.png, .network.on.png,
@@ -64,6 +68,8 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <ctime>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -273,6 +279,38 @@ PROBE(gui, updates)
     base.deleteRecursively();
     funkgui::UiPreferences::get().setTheme(0);
     const std::string newer = kNewer;
+
+    // ---- WHEN: "Checked yesterday" across the change of the clocks ---------------------------------------------------------
+#if !defined(_WIN32)
+    {
+        const char* had = std::getenv("TZ");
+        const std::string before = had != nullptr ? had : "";
+        setenv("TZ", "PST8PDT,M3.2.0,M11.1.0", 1);       // the clocks go forward on 2026-03-08 at 02:00
+        ::tzset();
+        const auto at = [](int day, int hour, int minute) {
+            std::tm t{};
+            t.tm_year = 126;
+            t.tm_mon = 2;
+            t.tm_mday = day;
+            t.tm_hour = hour;
+            t.tm_min = minute;
+            t.tm_isdst = -1;
+            return std::mktime(&t);
+        };
+        const auto words = [&](std::time_t then, std::time_t now) { return st::whenWords(static_cast<int64_t>(then) * 1000, now); };
+        std::printf("when: at 00:30 on 2026-03-09, a check of the 8th reads \"%s\"\n", words(at(8, 14, 2), at(9, 0, 30)).c_str());
+        P.eq("when.yesterday", words(at(8, 14, 2), at(9, 0, 30)) == "yesterday at 14:02" ? 1 : 0, 1);
+        P.eq("when.two_days_ago", words(at(7, 14, 2), at(9, 0, 30)) == "on 2026-03-07 at 14:02" ? 1 : 0, 1);
+        P.eq("when.today", words(at(9, 0, 10), at(9, 0, 30)) == "today at 00:10" ? 1 : 0, 1);
+        if (had != nullptr)
+            setenv("TZ", before.c_str(), 1);
+        else
+            unsetenv("TZ");
+        ::tzset();
+    }
+#else
+    probe::skip(P, "when", "a time zone of the probe's own (TZ) is POSIX's");
+#endif
 
     // ---- GRAPHITE: OFFER (Allow), PILL, CARD, NETWORK ------------------------------------------------------------------
     {
@@ -797,7 +835,11 @@ PROBE(gui, updates)
         Home home(base.getChildFile("whatsnew-paper"));
         (void)home.dir.getChildFile("app.json").replaceWithText("{\"updates\":\"later\",\"seen\":\"" + version + "\"}\n");
         pg::Processor processor;
-        processor.setPageLauncher([](const std::string&, std::string&) { return true; });
+        std::vector<std::string> opened;
+        processor.setPageLauncher([&](const std::string& url, std::string&) {
+            opened.push_back(url);
+            return true;
+        });
         pg::ui::Panel panel(processor.ports(), processor.editorPort());
         funkgui::HeadlessHost host(panel, 1, 2.0f);
         const auto W = [&] { return static_cast<float>(panel.width()); };
@@ -848,6 +890,43 @@ PROBE(gui, updates)
         host.keys("end");
         settle();
         writePng(P, host, "gui.updates.whatsnew.several.scrolled.paper.png");
+
+        // Scrolled to its end in the least window, which then grows: the page is drawn at its new end, as a card scrolled
+        // there in the larger window is, and its links are hit there.
+        std::string body;
+        for (int i = 0; i < 60; ++i)
+            body += "- **Item** some words about the change, long enough to wrap in a narrow card, and then some more words ([#"
+                  + std::to_string(i) + "](" + pg::changelog::repository() + "/pull/" + std::to_string(i) + ")).\n";
+        const std::vector<pg::changelog::Version> many = pg::changelog::since(
+            pg::changelog::parse("## Version 0.4.0 (2026-12-20)\n\n## 2026-12-19\n\n### Many\n\n**Added**\n" + body), "0.1.0", "0.4.0");
+        host.resize(pg::ui::kMinWidth, pg::ui::kMinHeight);
+        settle();
+        card.openFor(many);
+        host.keys("end");
+        settle();
+        host.resize(pg::ui::kDefaultWidth, pg::ui::kDefaultHeight);
+        settle();
+        {
+            pg::ui::WhatsNewCard there(processor.editorPort());
+            there.openFor(many);
+            funkgui::KeyEvent end;
+            end.key = funkgui::Key::end;
+            there.key(end, W(), H());
+            const int last = there.linkCount(W(), H()) - 1;
+            const std::optional<funkgui::Point> drawn = there.centreOfLink(last, W(), H());
+            P.near("whatsnew.grown.drawn_at_the_end", card.scroller(W(), H()).offset, there.scroller(W(), H()).offset, 0.01);
+            opened.clear();
+            if (drawn)
+            {
+                host.move(drawn->x, drawn->y);
+                P.eq("whatsnew.grown.hand", panel.cursor() == funkgui::Cursor::pointingHand ? 1 : 0, 1);
+                host.click(drawn->x, drawn->y);
+                host.tick(2);
+            }
+            P.eq("whatsnew.grown.link_hit", drawn && opened.size() == 1 && opened.back() == there.linkUrl(last, W(), H()) ? 1 : 0, 1);
+            const std::optional<funkgui::Point> said = card.centreOfLink(last, W(), H());
+            P.near("whatsnew.grown.link_centre", said ? said->y : -1.0f, drawn ? drawn->y : -2.0f, 0.01);
+        }
         host.keys("escape");
         settle();
         funkgui::UiPreferences::get().setTheme(0);
