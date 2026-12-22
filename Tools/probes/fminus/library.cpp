@@ -16,7 +16,9 @@
 //             own after an impulse, a sine at the cutoff (within 1 %), bounded (below 0.5); at 0.9 it dies away
 //   ONEPOLE   low- and high-pass -3 dB at the cutoff; the DC blocker takes a DC offset out and passes 100 Hz
 //   BIQUAD    low-pass -3 dB at fc (q 0.707) and below -38 dB a decade above; a bell of +6 and -12 dB at fc; shelves of
-//             +6 dB below and -6 dB above, half of it at fc, 0 dB far on the other side; a notch below -60 dB
+//             +6 dB below and -6 dB above, half of it at fc, 0 dB far on the other side; a notch below -60 dB; at 192 kHz
+//             a low-pass at 20 Hz passes DC, a low shelf at 40 Hz lifts it by its 6 dB, and a high-pass at 5.05 Hz dies
+//             away after an impulse
 //   DELAY     an impulse comes out exactly d samples later through read, readCubic and tap (d = 1, 37, 500); a delay of
 //             half a sample splits it; the four-point read loses less at 10 kHz than the linear one; every call is
 //             safe before allocate
@@ -298,23 +300,23 @@ void gRun(float* x, float* y, float* z, int n, int which)
     }
 }
 
-void biquadRun(float* x, float* y, int n, float fc, float q, float db, int mode)
+void biquadRun(float* x, float* y, int n, float fc, float q, float db, int mode, float rate)
 {
     Biquad f;
     if (mode == 0)
-        f.setLowpass(fc, q, 48000);
+        f.setLowpass(fc, q, rate);
     if (mode == 1)
-        f.setHighpass(fc, q, 48000);
+        f.setHighpass(fc, q, rate);
     if (mode == 2)
-        f.setBandpass(fc, q, 48000);
+        f.setBandpass(fc, q, rate);
     if (mode == 3)
-        f.setNotch(fc, q, 48000);
+        f.setNotch(fc, q, rate);
     if (mode == 4)
-        f.setPeak(fc, q, db, 48000);
+        f.setPeak(fc, q, db, rate);
     if (mode == 5)
-        f.setLowShelf(fc, db, 48000);
+        f.setLowShelf(fc, db, rate);
     if (mode == 6)
-        f.setHighShelf(fc, db, 48000);
+        f.setHighShelf(fc, db, rate);
     for (int i = 0; i < n; ++i)
         y[i] = f.tick(x[i]);
 }
@@ -860,7 +862,7 @@ PROBE(fminus, library)
         auto* svf = function<void(float*, float*, int, float, float, int)>(p.get(), "svfRun");
         auto* ladder = function<void(float*, float*, int, float, float)>(p.get(), "ladderRun");
         auto* onepole = function<void(float*, float*, int, float, int)>(p.get(), "onepoleRun");
-        auto* biquad = function<void(float*, float*, int, float, float, float, int)>(p.get(), "biquadRun");
+        auto* biquad = function<void(float*, float*, int, float, float, float, int, float)>(p.get(), "biquadRun");
         auto* gOf = function<float(float, int)>(p.get(), "gOf");
         auto* gRun = function<void(float*, float*, float*, int, int)>(p.get(), "gRun");
         std::vector<float> y(n);
@@ -944,7 +946,7 @@ PROBE(fminus, library)
         {
             const auto g = [&](double hz, float fc, float q, float db, int mode) {
                 std::vector<float> x = tone(hz);
-                biquad(x.data(), y.data(), N, fc, q, db, mode);
+                biquad(x.data(), y.data(), N, fc, q, db, mode, 48000.0f);
                 return gainDb(x, y);
             };
             P.near("biquad.lowpass_at_fc", g(1000, 1000, 0.707f, 0, 0), -3.0, 0.1);
@@ -959,6 +961,20 @@ PROBE(fminus, library)
             P.near("biquad.low_shelf_above", g(8000, 200, 0, 6, 5), 0.0, 0.05);
             P.near("biquad.high_shelf_above", g(20000, 5000, 0, -6, 6), -6.0, 0.1);
             P.near("biquad.high_shelf_below", g(100, 5000, 0, -6, 6), 0.0, 0.05);
+            // A corner of a few Hz at 192 kHz: a second of DC, its last sample (the corners settle in a tenth), and a
+            // high-pass's impulse, gone after a second.
+            constexpr int kLong = 192000;
+            std::vector<float> dc(static_cast<std::size_t>(kLong), 0.25f), low(dc.size());
+            const auto atDc = [&](float fc, float q, float db, int mode) {
+                biquad(dc.data(), low.data(), kLong, fc, q, db, mode, 192000.0f);
+                return 20.0 * std::log10(std::fabs(static_cast<double>(low.back())) / 0.25);
+            };
+            P.near("biquad.lowpass_20_192k_dc", atDc(20, 0.707f, 0, 0), 0.0, 0.1);
+            P.near("biquad.low_shelf_40_192k_dc", atDc(40, 0, 6, 5), 6.0, 0.1);
+            std::fill(dc.begin(), dc.end(), 0.0f);
+            dc[0] = 0.5f;
+            biquad(dc.data(), low.data(), kLong, 5.05f, 0.707f, 0, 1, 192000.0f);
+            P.le("biquad.highpass_5_192k_dies_away", static_cast<double>(probe::peak(std::vector<float>(low.end() - 1000, low.end()))), 1.0e-6);
         }
     }
 
