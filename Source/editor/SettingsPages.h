@@ -16,6 +16,7 @@
 #include <funkgui/text/TextStyle.h>
 
 #include <cstdint>
+#include <ctime>
 #include <span>
 #include <string>
 #include <vector>
@@ -106,6 +107,10 @@ namespace playground::ui::settings
     extern const Page kDebugPage;                // SettingsDebug.cpp
     extern const Page kUsagePage;                // UsagePage.cpp
     extern const Page kNetworkPage;              // SettingsNetwork.cpp
+
+    // A time (ms since 1970) as the Network page says it at `now`: "today at 14:02", "yesterday at 09:10", "on 2026-11-10
+    // at 14:02", local time (SettingsNetwork.cpp).
+    std::string whenWords(int64_t ms, std::time_t now);
 
     // The Debug page's own codes (Act::item): Copy all; a folder's row's Show button (kShowPath + its row's number).
     constexpr int kCopyAll = 0, kShowPath = 100;

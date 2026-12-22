@@ -592,6 +592,39 @@ PROBE(gui, diff)
         host.settle();
     }
 
+    // ---- PILLS: the pill of the file shown is in the row, however far along it is -----------------------------------------
+    {
+        pg::Sources a, b;
+        for (int i = 0; i < 10; ++i)
+        {
+            const std::string name = "library" + std::to_string(i) + ".fm";
+            a.push_back({ name, "x\n" });
+            b.push_back({ name, i == 8 ? "y\n" : "x\n" });
+        }
+        const funkgui::Rect area{ 0.0f, 0.0f, 602.0f, 400.0f };
+        const auto inRow = [&](const DV& shows) {
+            const funkgui::Point c = shows.centreOfTab(shows.file(), area);
+            return c.x > area.x && c.x < area.right() && c.y > area.y && c.y < area.y + DV::kTabH;
+        };
+        DV ab;                                       // the A/B card's way: the first file that changed
+        ab.set(DV::diffOf(a, b), false);
+        P.eq("pills.first_changed", ab.file() == 8 && inRow(ab) && ab.centreOfTab(0, area).x < 0.0f ? 1 : 0, 1);
+        std::vector<funkgui::A11yItem> items;
+        ab.accessibility(items, area, 1, 0x100, 2);
+        bool checked = false;
+        for (const funkgui::A11yItem& it : items)
+            checked = checked || (it.id == 0x108 && it.checked);
+        P.eq("pills.a11y", checked ? 1 : 0, 1);
+        // A click on another pill in the row chooses it and moves none.
+        const funkgui::Point seventh = ab.centreOfTab(6, area);
+        const bool took = ab.pointerDown(seventh, area);
+        P.eq("pills.click_moves_none", took && ab.file() == 6 && ab.centreOfTab(6, area).x == seventh.x ? 1 : 0, 1);
+        DV compare;                                  // COMPARE's: the pill kept, then a file shown
+        compare.set(DV::diffOf(a, b), true);
+        compare.showFile(8);
+        P.eq("pills.shown", compare.file() == 8 && inRow(compare) ? 1 : 0, 1);
+    }
+
     // ---- SPEED: a long diff made on this thread ------------------------------------------------------------------------
     {
         std::string a, b;

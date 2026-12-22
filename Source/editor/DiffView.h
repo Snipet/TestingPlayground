@@ -76,7 +76,8 @@ namespace playground::ui
 
         struct Places
         {
-            std::vector<funkgui::Rect> tabs;             // the pills shown (from the first shown)
+            int first = 0;                               // the first pill shown: the one shown is always in the row
+            std::vector<funkgui::Rect> tabs;             // the pills shown, from it
             funkgui::Rect diff, previous, next;          // the rows; the change buttons (empty without changeKeys)
             float lineH = 16.0f;
             int lines = 1;                               // the rows that fit
@@ -113,6 +114,7 @@ namespace playground::ui
     private:
         std::vector<int> runStarts(int file) const;      // where its runs of changed rows start
         void reveal(int row, const funkgui::Rect& area); // that row near the top
+        void showIn(int i, const funkgui::Rect& area);   // showFile, the pills moved no more than showing it needs
 
         std::vector<FileDiff> diffs_;
         int file_ = 0, firstTab_ = 0;

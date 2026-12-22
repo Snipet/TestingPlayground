@@ -462,12 +462,12 @@ namespace playground::ui
         return s;
     }
 
-    int WhatsNewCard::linkAt(funkgui::Point p, const Places& at) const
+    int WhatsNewCard::linkAt(funkgui::Point p, const Places& at, float offset) const
     {
         if (!at.body.contains(p))
             return -1;
         const markdown::Layout& l = laidOut(at.body.w);
-        const float x0 = at.body.x + kPageInset, top = at.body.y - scroll_.offset;
+        const float x0 = at.body.x + kPageInset, top = at.body.y - offset;
         for (int i = 0; i < static_cast<int>(l.links.size()); ++i)
         {
             const funkgui::Rect& r = l.links[static_cast<std::size_t>(i)].r;
@@ -502,7 +502,7 @@ namespace playground::ui
             close();                                     // Close, or a press outside the card
         else if (s.shown() && s.press(p, at.body))
             scroll_ = s;                                 // the bar's thumb, dragged from here
-        else if (const int i = linkAt(p, at); i >= 0)
+        else if (const int i = linkAt(p, at, s.offset); i >= 0)
             openLink(laidOut(at.body.w).links[static_cast<std::size_t>(i)].url);
         ++revision_;
     }
@@ -558,7 +558,7 @@ namespace playground::ui
     funkgui::Cursor WhatsNewCard::cursor(funkgui::Point p, float width, float height) const
     {
         const Places at = places(width, height);
-        if (at.close.contains(p) || linkAt(p, at) >= 0)
+        if (at.close.contains(p) || linkAt(p, at, scroller(width, height).offset) >= 0)
             return funkgui::Cursor::pointingHand;
         return funkgui::Cursor::normal;
     }
@@ -575,7 +575,7 @@ namespace playground::ui
         heading(c, p, box.x + kPad, box.y + kPad, chat::Icon::list, title_, box.w - 2.0f * kPad);
         const markdown::Layout& l = laidOut(at.body.w);
         const Scroll s = scroller(width, height);
-        const int hover = hasPointer ? linkAt(pointer, at) : -1;
+        const int hover = hasPointer ? linkAt(pointer, at, s.offset) : -1;
         c.pushClip(at.body);
         markdown::draw(c, th, l, metrics_, at.body.x + kPageInset, at.body.y - s.offset, at.body, hover);
         c.popClip();
@@ -605,7 +605,7 @@ namespace playground::ui
             return std::nullopt;
         const funkgui::Rect& r = l.links[static_cast<std::size_t>(i)].r;
         const funkgui::Point c{ at.body.x + kPageInset + r.x + std::min(r.w, 12.0f) * 0.5f,
-                                at.body.y - scroll_.offset + r.y + r.h * 0.5f };
+                                at.body.y - scroller(width, height).offset + r.y + r.h * 0.5f };
         if (!at.body.contains(c))
             return std::nullopt;
         return c;
@@ -636,11 +636,12 @@ namespace playground::ui
         out.push_back(std::move(page));
         a11yButton(out, kA11yBase + 2, kA11yBase, at.close, "Close");
         const markdown::Layout& l = laidOut(at.body.w);
+        const float offset = scroller(width, height).offset;
         uint32_t id = kA11yBase + 16;
         for (std::size_t i = 0; i < l.links.size() && i < 4000; ++i)
         {
             const funkgui::Rect& r = l.links[i].r;
-            const funkgui::Rect on{ at.body.x + kPageInset + r.x, at.body.y - scroll_.offset + r.y, r.w, r.h };
+            const funkgui::Rect on{ at.body.x + kPageInset + r.x, at.body.y - offset + r.y, r.w, r.h };
             if (on.bottom() < at.body.y || on.y > at.body.bottom())
                 continue;                                // links out of view: the page's text has them
             a11yButton(out, id + static_cast<uint32_t>(i), kA11yBase + 1, on, "Link: " + l.links[i].url);

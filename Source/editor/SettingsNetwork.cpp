@@ -15,37 +15,37 @@
 
 namespace playground::ui::settings
 {
+    std::string whenWords(int64_t ms, std::time_t now)
+    {
+        const std::time_t t = static_cast<std::time_t>(ms / 1000);
+        std::tm at{}, today{};
+#if defined(_WIN32)
+        localtime_s(&at, &t);
+        localtime_s(&today, &now);
+#else
+        localtime_r(&t, &at);
+        localtime_r(&now, &today);
+#endif
+        char clock[16];
+        std::snprintf(clock, sizeof clock, "%02d:%02d", at.tm_hour, at.tm_min);
+        std::tm yesterday = today;
+        yesterday.tm_mday -= 1;
+        yesterday.tm_hour = 12;                      // noon is that day's whatever the clocks did in between
+        yesterday.tm_isdst = -1;
+        (void)std::mktime(&yesterday);
+        const auto sameDay = [](const std::tm& a, const std::tm& b) { return a.tm_year == b.tm_year && a.tm_yday == b.tm_yday; };
+        if (sameDay(at, today))
+            return std::string("today at ") + clock;
+        if (sameDay(at, yesterday))
+            return std::string("yesterday at ") + clock;
+        char day[16];
+        std::snprintf(day, sizeof day, "%04d-%02d-%02d", at.tm_year + 1900, at.tm_mon + 1, at.tm_mday);
+        return std::string("on ") + day + " at " + clock;
+    }
+
     namespace
     {
         constexpr const char* kSite = "testingplayground.seanfunk.xyz";
-
-        // "today at 14:02", "yesterday at 09:10", "on 2026-11-10 at 14:02": local time.
-        std::string whenWords(int64_t ms)
-        {
-            const std::time_t t = static_cast<std::time_t>(ms / 1000);
-            const std::time_t now = std::time(nullptr);
-            std::tm at{}, today{};
-#if defined(_WIN32)
-            localtime_s(&at, &t);
-            localtime_s(&today, &now);
-#else
-            localtime_r(&t, &at);
-            localtime_r(&now, &today);
-#endif
-            char clock[16];
-            std::snprintf(clock, sizeof clock, "%02d:%02d", at.tm_hour, at.tm_min);
-            std::tm yesterday = today;
-            yesterday.tm_mday -= 1;
-            (void)std::mktime(&yesterday);
-            const auto sameDay = [](const std::tm& a, const std::tm& b) { return a.tm_year == b.tm_year && a.tm_yday == b.tm_yday; };
-            if (sameDay(at, today))
-                return std::string("today at ") + clock;
-            if (sameDay(at, yesterday))
-                return std::string("yesterday at ") + clock;
-            char day[16];
-            std::snprintf(day, sizeof day, "%04d-%02d-%02d", at.tm_year + 1900, at.tm_mon + 1, at.tm_mday);
-            return std::string("on ") + day + " at " + clock;
-        }
 
         using Check = UpdateState::Check;
 
@@ -65,7 +65,7 @@ namespace playground::ui::settings
             }
             if (u.checkedMs <= 0)
                 return "Not checked yet: at the next editor that opens, or Check now";
-            const std::string when = "Checked " + whenWords(u.checkedMs);
+            const std::string when = "Checked " + whenWords(u.checkedMs, std::time(nullptr));
             if (u.newer)
                 return when + ": " + u.latest + " is out (you have " + u.current + ")";
             if (!u.latest.empty() && u.latest == u.skipped && u.latest != u.current)
