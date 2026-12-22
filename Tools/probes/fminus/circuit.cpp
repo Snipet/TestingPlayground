@@ -61,8 +61,9 @@
 //                default take one call each (an effect's first block one), eight on instances that missed a pot's move
 //                one each, eight after it moved while they were free a ramp's worth each, all at 1; an instrument gone
 //                back to from a program that stopped with the switch at 1 (Engine.h), the switch then put back to its
-//                default while no note sounds: the next note's is there; a NaN planted in a
-//                carried field is cleared by the circuit's guard and the switch stays at 1
+//                default while no note sounds: the next note's is there; gone back to with the switch on its way (its
+//                ramp begun before the swap, or in it), the instance still sounding goes on a step a tick; a NaN planted
+//                in a carried field is cleared by the circuit's guard and the switch stays at 1
 // and the plugin's self-test (dsp/SelfTester.h, Compiler.h's "The self-test"), a Compiler offering to an Engine played
 // in blocks of 256, on AutoClipper.h's netlists (no assertion is on time; every wait has a deadline, and a wait for a
 // self-test's work a limit in its work, untilWorked: the CPU the other threads spend, and the probe's deadline):
@@ -1092,6 +1093,61 @@ namespace
                 std::printf("after going back, the switch at its default again: the next note's at %g\n", at);
                 P.near("switch.gone_back_then_default", at, 0.0, 0.0);
             }
+            // Gone back to from a program that stops (Engine.h) with the switch on its way, in an instance that still
+            // sounds: it goes on a step a grid tick, as after any flip. The switch flipped before the swap (5 ticks of its
+            // ramp made) or in it, the program stopping 160 samples after it, or as the held key starts on it.
+            const auto goneBack = [&](const std::string& name, bool inStart, int flipAt) {
+                constexpr int kSwapAt = 10, kUntil = 60;     // in blocks of 16: the old voice's fade takes 60
+                const std::string spin = "while (1)\n            spins = spins + 1;\n";
+                const std::string body = inStart ? "" : "        count = count + n;\n        if (count > 160)\n        " + spin;
+                pg::Patch::Result stops = pg::Patch::compile(
+                    kInstrument ? "module Voice\n{\n    int spins, count;\n    void start(float note, float velocity)\n    {\n"
+                                      + std::string(inStart ? "        " + spin : "") + "    }\n"
+                                        "    bool process(float* restrict left, float* restrict right, int n)\n    {\n" + body
+                                      + "        return true;\n    }\n};\n"
+                                : "module Effect\n{\n    int spins, count;\n"
+                                  "    void process(float* restrict left, float* restrict right, int n)\n    {\n" + body + "    }\n};\n",
+                    static_cast<float>(kFs));
+                probe::Rig r(kFs, 256);
+                r.load(sw);
+                r.run(input(second / 4), 256, note);
+                std::vector<pg::Engine::VoiceInfo> vs;
+                r.engine().voices(vs);
+                const int instance = vs.empty() ? 0 : vs.front().instance;
+                double at = fieldOf(r.engine(), "clip.sw_S1", instance), step = std::fabs(at);
+                for (int b = 0; b < kUntil; ++b)
+                {
+                    if (b == flipAt)
+                        r.norm()[1] = 1.0f;
+                    if (b == kSwapAt && stops.patch)
+                    {
+                        stops.patch->setProgram(100);
+                        r.engine().offer(std::move(stops.patch), true);
+                    }
+                    r.run(input(16), 16);
+                    if (const double x = fieldOf(r.engine(), "clip.sw_S1", instance); std::isfinite(x))   // else the other plays
+                    {
+                        step = std::max(step, std::fabs(x - at));
+                        at = x;
+                    }
+                }
+                pg::Engine::Stopped st;
+                const bool back = r.engine().lastStop(st) && st.reverted && st.program == 100;
+                r.run(input(second / 4), 256);
+                vs.clear();
+                r.engine().voices(vs);
+                const double last = fieldOf(r.engine(), "clip.sw_S1", vs.empty() ? 0 : vs.front().instance);
+                std::printf("gone back to, the switch %s: steps of %g at most, to %g by the fade's end, then %g%s\n", name.c_str(), step, at,
+                            last, stops.errors.c_str());
+                P.eq("switch." + name + ".gone_back", back && vs.size() == (kInstrument ? 1u : 0u) ? 1 : 0, 1);
+                P.le("switch." + name + ".step", step, 1.0 / (want - 1) + 1e-5);
+                P.ge("switch." + name + ".goes_on", at, 0.6);
+                P.near("switch." + name + ".lands", last, 1.0, 0.0);
+            };
+            goneBack("ramp_across_the_swap", false, 5);
+            goneBack("flipped_in_the_swap", false, 15);
+            if constexpr (kInstrument)
+                goneBack("ramp_across_a_start", true, 5);
             // a NaN planted in a carried field: the circuit's guard clears it, and the switch stays
             const bool planted = plantNaN(rig.engine(), "clip.x_C1", 0);
             const uint64_t before = rig.engine().circuitCalls();

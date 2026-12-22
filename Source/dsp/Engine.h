@@ -90,7 +90,9 @@
 // grid ticks, and then only (a named exception to block-size invariance: while a circuit dial moves, the effect's calls
 // end on the grid, so a program that keeps state per call may differ there, as it may where any dial moves); an
 // instrument's voices already run in parts cut on the grid, and each voice of the program that plays gets its own
-// calls. The old program of a swap gets none (its dials hold still). circuitCalls() counts the calls (the probes').
+// calls. The old program of a swap gets none (its dials hold still); should the Engine go back to it (a stop's revert,
+// below), a switch's window of calls opens for its instances that still sound, so a switch on its way goes on ramping.
+// circuitCalls() counts the calls (the probes').
 //
 // The output guard. Whatever a program computes, what leaves the Engine is finite and within +-4 (+12 dBFS): a NaN or
 // an infinity becomes 0, and a sample beyond is clipped. Either raises an alert (takeAlerts) the editor shows. A NaN in
@@ -484,11 +486,12 @@ namespace playground
         void exitVoice(Voice& v, int from, int len, bool onGrid) noexcept;
         // current_ has stopped: back to old_ when allowed (an instrument's held keys start again on it, their calls
         // from the block's sample `resume`; -1: at the block's start, before its glides), else the stop published; at
-        // the block's sample `at`. revert() is the going back alone; resumeHeld() the glides, after the block's, put
+        // the block's sample `at`. revert() is the going back alone (the program's calls from the block's sample `from`
+        // on: its sounding instances' circuit switches ramp from there); resumeHeld() the glides, after the block's, put
         // where the program gone back to holds its dials since the swap (heldDials_), to go on from there at the next;
         // resumeGlides() that and an instrument's glides over the rest of the block.
         void stopCheck(int at, int resume) noexcept;
-        bool revert(int at) noexcept;
+        bool revert(int at, int from) noexcept;
         void resumeHeld() noexcept;
         void resumeGlides(int from) noexcept;
         void noteStop(int at, bool reverted) noexcept;

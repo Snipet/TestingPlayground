@@ -786,7 +786,7 @@ namespace playground
         blockFlags_ |= BlockStat::alert;
     }
 
-    bool Engine::revert(int at) noexcept
+    bool Engine::revert(int at, int from) noexcept
     {
         if (old_ == nullptr || old_->stopped() != Patch::Method::none || current_ == nullptr)
             return false;
@@ -801,6 +801,21 @@ namespace playground
         instanceSwitch_.fill(kSwitchesUnknown);
         circuitUntil_ = switchUntil_ = 0;
         effectCalledAt_ = kNever;
+        if (current_->circuitRamps() && heldFor_ == current_)
+        {
+            // But those still sounding: a ramp's worth of first calls would step a switch on its way (or flipped since)
+            // under the sound, so they get a window of calls, a step of it a tick, as after a switch's change.
+            circuitUntil_ = switchUntil_ = gridCeil(clock_ + static_cast<uint64_t>(from))
+                                           + static_cast<uint64_t>(kGrid) * static_cast<uint64_t>(circuitTicks_);
+            if constexpr (kInstrument)
+            {
+                for (const Voice& v : voices_)
+                    if (v.patch == current_)
+                        instanceGen_[static_cast<std::size_t>(v.instance)] = circuitGen_;
+            }
+            else
+                instanceGen_[0] = circuitGen_;
+        }
         for (int c = 0; c < kMaxControls; ++c)       // the stopped one holds still (it is called no more)
             old_->setStream(c, nullptr);
         return true;
@@ -810,7 +825,7 @@ namespace playground
     {
         if (current_ == nullptr || stopNoted_ || current_->stopped() == Patch::Method::none)
             return;
-        if (!revert(at))
+        if (!revert(at, std::max(resume, 0)))
         {
             noteStop(at, false);
             return;
@@ -1480,7 +1495,7 @@ namespace playground
             takeProbes();                            // current_'s calls only
             if (current_->stopped() != Patch::Method::none && !stopNoted_)
             {
-                if (revert(0))
+                if (revert(0, n))
                 {
                     resumeHeld();                    // its dials glide on from where it held them, from the next block
                     // The program it replaced plays on: its output (the old side's) the new side's now, the stopped
