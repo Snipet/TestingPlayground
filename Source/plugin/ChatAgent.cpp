@@ -109,6 +109,10 @@ namespace playground
             "now: you have them in front of you, so do not read them again. Carry on from where the summary says the "
             "work stood.)";
 
+        // The line after a paused reply whose web tools were turned away (runTurn): its search goes with the tools.
+        constexpr const char* kWebGoneNote =
+            "(From the plugin: web search is off now, so your last search did not run. Go on without it.)";
+
         const std::vector<std::string> kAllEfforts{ "low", "medium", "high", "xhigh", "max" };
 
         // Before /v1/models answers (or without a key): the current models, which all take adaptive thinking and
@@ -127,22 +131,21 @@ namespace playground
         // The models that take "fallbacks": "default" (a classifier's refusal retried on another model).
         bool takesDefaultFallbacks(const std::string& id)
         {
-            return id == "claude-fable-5-2" || id == "claude-mythos-5-2" || id == "claude-fable-5-1" || id == "claude-opus-5-5"
-                || id == "claude-opus-5" || id == "claude-sonnet-5-5";
+            return id == "claude-fable-5-2" || id == "claude-mythos-5-2" || id == "claude-fable-5-1" || id == "claude-opus-5-6"
+                || id == "claude-opus-5-5" || id == "claude-opus-5" || id == "claude-sonnet-5-6" || id == "claude-sonnet-5-5";
         }
 
         // Fast mode (the fast-mode docs; /v1/models does not list it): Claude Opus 5.5, Claude Fable 5.2 and Claude
-        // Mythos 5.2, and in research preview Claude Opus 5 and Opus 4.8, whose fast requests need the beta header
-        // (without it they get a 400).
+        // Mythos 5.2, and in research preview Claude Opus 5, whose fast requests need the beta header (without it they
+        // get a 400). Claude Opus 4.8 takes none since 2026-11-30.
         constexpr const char* kFastBeta = "fast-mode-2026-02-01";
 
         bool takesFast(const std::string& id)
         {
-            return id == "claude-opus-5-5" || id == "claude-fable-5-2" || id == "claude-mythos-5-2" || id == "claude-opus-5"
-                || id == "claude-opus-4-8";
+            return id == "claude-opus-5-5" || id == "claude-fable-5-2" || id == "claude-mythos-5-2" || id == "claude-opus-5";
         }
 
-        bool fastNeedsBeta(const std::string& id) { return id == "claude-opus-5" || id == "claude-opus-4-8"; }
+        bool fastNeedsBeta(const std::string& id) { return id == "claude-opus-5"; }
 
         // Whether a refused request's error is about fast mode itself (not open to this key, not on this model).
         bool aboutSpeed(const std::string& error)
@@ -253,10 +256,11 @@ namespace playground
             return r;
         }
 
-        juce::var text(const std::string& t)
-        {
-            return claude::object({ { "type", "text" }, { "text", juce::String::fromUTF8(t.c_str()) } });
-        }
+        // A text as JUCE's string by its length, its bytes copied: the form without one sizes its buffer by the
+        // characters it reads, too small for a text cut inside one.
+        juce::String utf8(const std::string& t) { return juce::String::fromUTF8(t.data(), static_cast<int>(t.size())); }
+
+        juce::var text(const std::string& t) { return claude::object({ { "type", "text" }, { "text", utf8(t) } }); }
 
         // A compaction block counts only when its summary arrived: its content a string with something in it. One
         // without (a Stop or a broken stream before the summary's one delta; a compaction that made no summary, whose
@@ -279,21 +283,128 @@ namespace playground
 
         // A reply as it goes into the history once it ended: a compaction block without its summary goes, and so does
         // blank text (the API refuses an empty message, and blank text, anywhere but at the end of a history); every
-        // other block stays as it came. A reply left with nothing the user or the API can use (no block, or thinking
-        // alone) gets "(no answer)" after what it has, except one cut off at max_tokens that thinks: it goes back as it
-        // came, and the turn goes on from it. True: the line was added.
+        // other block stays as it came. A reply left with nothing the user or the API can use (no block, or thinking and
+        // a fallback's mark alone) gets "(no answer)" after what it has, except one cut off at max_tokens that thinks: it
+        // goes back as it came, and the turn goes on from it. True: the line was added.
         bool mendReply(juce::Array<juce::var>& blocks, bool cutOff)
         {
             blocks.removeIf(unsummarized);
             blocks.removeIf(blankText);
             const bool usable = std::any_of(blocks.begin(), blocks.end(), [](const juce::var& b) {
                 const std::string type = str(b, "type");
-                return type != "thinking" && type != "redacted_thinking";
+                return type != "thinking" && type != "redacted_thinking" && type != "fallback";
             });
             if (usable || (cutOff && !blocks.isEmpty()))
                 return false;
             blocks.add(text("(no answer)"));
             return true;
+        }
+
+        // A result of one of the API's own tools (web_search_tool_result, code_execution_tool_result, ...).
+        bool serverResult(const juce::var& b)
+        {
+            const std::string type = str(b, "type");
+            return type != "tool_result" && type.size() > 12 && type.compare(type.size() - 12, 12, "_tool_result") == 0;
+        }
+
+        // The server tools' calls in `blocks` whose results are not there (by id): what a reply that paused, was cut off
+        // or called the plugin's tools too may leave for the API to run with the next request.
+        std::set<std::string> unanswered(const juce::Array<juce::var>& blocks)
+        {
+            std::set<std::string> calls;
+            for (const juce::var& b : blocks)
+                if (str(b, "type") == "server_tool_use")
+                    calls.insert(str(b, "id"));
+            for (const juce::var& b : blocks)
+                if (serverResult(b))
+                    calls.erase(str(b, "tool_use_id"));
+            return calls;
+        }
+
+        // The server calls `gone` names taken out of a reply's blocks, with the calls code made inside one of them (its
+        // `caller`: dynamic filtering's searches), whose ids join `gone`, and all their results. The thinking after the
+        // first one taken out goes too (`cut` from there on, the replies after this one included): it is bound to what
+        // came before it.
+        void takeOut(juce::Array<juce::var>& blocks, std::set<std::string>& gone, bool& cut)
+        {
+            juce::Array<juce::var> kept;
+            for (const juce::var& b : blocks)
+            {
+                const std::string type = str(b, "type");
+                const bool call = type == "server_tool_use";
+                const std::string id = str(b, call ? "id" : "tool_use_id"), inside = str(b.getProperty("caller", juce::var()), "tool_id");
+                if ((call || serverResult(b)) && (gone.count(id) > 0 || (!inside.empty() && gone.count(inside) > 0)))
+                {
+                    gone.insert(id);
+                    cut = true;
+                    continue;
+                }
+                if (!cut || (type != "thinking" && type != "redacted_thinking"))
+                    kept.add(b);
+            }
+            blocks = kept;
+        }
+
+        // Whether a reply in the history was carried on by another model after a refusal (a fallback block marks where).
+        bool holdsFallback(const juce::Array<juce::var>& messages)
+        {
+            for (const juce::var& m : messages)
+                if (const juce::var content = m.getProperty("content", juce::var()); content.isArray())
+                    for (const juce::var& b : *content.getArray())
+                        if (str(b, "type") == "fallback")
+                            return true;
+            return false;
+        }
+
+        // The history as a request may send it (async-tools, "With server tools in the request"): while a server tool's
+        // call has no result, only the reply that paused or messages of tool results alone may follow it, and the API
+        // then runs it; its result may open a later reply. Anything else after it (a stop's line, the user's next
+        // message, the plugin's state) is refused, in this request and in each one after it, so such a call goes: Claude
+        // can make it again. When the request has no web tools (`web` false: turned off, or a model without them), every
+        // call without its result goes: the request names no tool to run it with.
+        void settleServerCalls(juce::Array<juce::var>& messages, bool web)
+        {
+            std::set<std::string> answered, gone;
+            for (const juce::var& m : messages)
+                if (const juce::var content = m.getProperty("content", juce::var()); str(m, "role") == "assistant")
+                    if (const auto* blocks = content.getArray())
+                        for (const juce::var& b : *blocks)
+                            if (serverResult(b))
+                                answered.insert(str(b, "tool_use_id"));
+            bool words = !web;                     // no call can wait here: no web tools, or words in a later user message
+            for (int i = messages.size(); --i >= 0;)
+            {
+                const bool user = str(messages[i], "role") == "user";
+                const juce::var content = messages[i].getProperty("content", juce::var());
+                const auto* blocks = content.getArray();
+                if (blocks == nullptr)
+                {
+                    words = words || user;
+                    continue;
+                }
+                for (const juce::var& b : *blocks)
+                    if (user)
+                        words = words || str(b, "type") != "tool_result";
+                    else if (words && str(b, "type") == "server_tool_use" && answered.count(str(b, "id")) == 0)
+                        gone.insert(str(b, "id"));
+            }
+            if (gone.empty())
+                return;
+            bool cut = false;
+            for (const juce::var& m : messages)
+            {
+                const juce::var content = m.getProperty("content", juce::var());
+                const auto* blocks = content.getArray();
+                if (str(m, "role") != "assistant" || blocks == nullptr)
+                    continue;
+                juce::Array<juce::var> kept = *blocks;
+                takeOut(kept, gone, cut);
+                if (kept.size() == blocks->size())
+                    continue;
+                mendReply(kept, false);
+                if (auto* o = m.getDynamicObject())
+                    o->setProperty("content", kept);
+            }
         }
 
         int lineCount(const std::string& t)
@@ -1038,9 +1149,7 @@ namespace playground
                 for (const juce::var& b : *blocks)
                 {
                     const std::string type = str(b, "type");
-                    const bool serverResult = type != "tool_result" && type.size() > 12
-                                           && type.compare(type.size() - 12, 12, "_tool_result") == 0;
-                    if (type == "thinking" || type == "redacted_thinking" || type == "server_tool_use" || serverResult
+                    if (type == "thinking" || type == "redacted_thinking" || type == "server_tool_use" || serverResult(b)
                         || type == "fallback")
                         continue;
                     if (type == "compaction")
@@ -1655,7 +1764,8 @@ namespace playground
                 return false;
         }
         joinWorker();                              // a finished turn's thread
-        const std::string context = contextBlock();
+        Sent before;
+        const std::string context = contextBlock(&before);
         if (sendHook_)
             sendHook_();
         {
@@ -1663,7 +1773,10 @@ namespace playground
             // Looked at again under the lock the message goes under: a call of Claude Desktop's (mcpCall) may have
             // taken the chat while the last turn's thread was joined, and a turn never runs beside it.
             if (busy_ || nothing())
+            {
+                unsend(before);                    // the state goes with the message sent again
                 return false;
+            }
             // An open question is answered in the user's own words: its result says so, and they follow.
             for (auto it = entries_.rbegin(); it != entries_.rend(); ++it)
                 if (it->kind == ChatEntry::Kind::question && it->open)
@@ -1679,7 +1792,7 @@ namespace playground
             {
                 // Pictures still being read: the message shows now and goes with them once they are in (the turn's
                 // worker waits, takePending), so none is left behind for the next message.
-                pending_ = Pending{ trimmed, context, attachIssued_, entries_.size() };
+                pending_ = Pending{ trimmed, context, attachIssued_, entries_.size(), std::move(before) };
                 entries_.push_back(std::move(entry));
                 busy_ = true;
                 activity_ = "Reading the pictures";
@@ -1705,6 +1818,7 @@ namespace playground
     {
         juce::Array<juce::var> content =
             missingResults("The user did not choose from the options: their own words follow in this message.");
+        turnContainer_.clear();                    // a new request of the user's: a container of its own
         std::vector<Attached> later;
         for (Attached& a : attached_)
         {
@@ -1764,6 +1878,7 @@ namespace playground
         {
             if (shown)
                 entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(p.entry));
+            unsend(p.before);                      // its state goes with the next message
             end();
             return false;
         }
@@ -1798,11 +1913,15 @@ namespace playground
                 return;
         }
         joinWorker();
-        const std::string context = contextBlock();
+        Sent before;
+        const std::string context = contextBlock(&before);
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             if (busy_ || asking_.empty())
+            {
+                unsend(before);
                 return;
+            }
             std::vector<ChatQuestion> qs;
             std::vector<std::string> given;
             for (auto it = entries_.rbegin(); it != entries_.rend(); ++it)
@@ -1958,6 +2077,7 @@ namespace playground
         seen_.clear();
         lastSignature_ = 0;                        // the next message sends the files again
         usage_.clear();
+        turnContainer_.clear();
         activity_.clear();
         busy_ = mcpWorking_.load();                // a call of Claude Desktop's keeps it busy until it ends (mcpCall)
         asking_.clear();
@@ -2148,6 +2268,8 @@ namespace playground
         busy_ = mcpWorking_.load();                // a call of Claude Desktop's keeps it busy until it ends (mcpCall)
         asking_.clear();
         activity_.clear();
+        usage_.clear();                            // the footer is the last reply's of the chat it was
+        turnContainer_.clear();
         historyWeb_ = static_cast<bool>(v.getProperty("web", false));
         compactRaised_ = static_cast<int>(std::clamp<juce::int64>(static_cast<juce::int64>(v.getProperty("compact", 0)), 0,
                                                                   std::numeric_limits<int>::max()));
@@ -2384,8 +2506,7 @@ namespace playground
                     kept.add(b);
             if (kept.size() == blocks->size())
                 continue;
-            if (kept.isEmpty())
-                kept.add(text("(no answer)"));
+            mendReply(kept, false);
             if (auto* o = message.getDynamicObject())
                 o->setProperty("content", kept);
         }
@@ -2593,7 +2714,7 @@ namespace playground
     // Sent with a user message when anything in it changed since Claude last got one. A file whose text Claude has
     // already seen (in an earlier block, through read_file, or as it wrote it) goes as one line instead of its text, so
     // a long program is not sent again with every message.
-    std::string ChatAgent::contextBlock()
+    std::string ChatAgent::contextBlock(Sent* before)
     {
         const Draft d = host_.chatDraft();
         const Sources running = host_.chatRunning();
@@ -2623,6 +2744,8 @@ namespace playground
             signature = (signature ^ hashText(f.name + '\x1f' + seenText(f.name, f.text))) * 1099511628211ull;
 
         const std::lock_guard<std::mutex> lock(mutex_);
+        if (before != nullptr)
+            *before = { conversation_, seen_, lastSignature_ };
         if (signature == lastSignature_)
             return {};
         lastSignature_ = signature;
@@ -2649,6 +2772,14 @@ namespace playground
             c += "(A file marked unchanged is as you last saw it in this conversation; read_file shows it again.)\n";
         c += tail + "\n</plugin_state>";
         return c;
+    }
+
+    void ChatAgent::unsend(const Sent& before)
+    {
+        if (before.conversation != conversation_)
+            return;                                // another chat shows since: it has marks of its own
+        seen_ = before.seen;
+        lastSignature_ = before.signature;
     }
 
     // ---- the request -------------------------------------------------------------------------------------------------
@@ -3063,6 +3194,12 @@ namespace playground
             o->setProperty("fallbacks", "default");
             beta = kFallbackBeta;
         }
+        // A fallback's mark in the history is that beta's block too, whatever this request asks for.
+        if (beta.find(kFallbackBeta) == std::string::npos && holdsFallback(messages_))
+            beta += std::string(beta.empty() ? "" : ",") + kFallbackBeta;
+        // The container the web tools' code ran in: a paused reply goes on in it, with the files it wrote.
+        if (turnWeb_ && !turnContainer_.empty())
+            o->setProperty("container", juce::String(turnContainer_));
         if (model != models_.end() && model->compaction)
         {
             // Paused after the summary: the plugin then sends the files and the user's message before Claude goes on
@@ -3202,9 +3339,12 @@ namespace playground
                     cm.name = cm.id;
                 found.push_back(std::move(cm));
             }
-        if (found.empty())
-            return;
         const std::lock_guard<std::mutex> lock(mutex_);
+        if (found.empty())
+        {
+            modelsFetched_ = false;                // an answer cut short, or with no model for this chat: asked again too
+            return;
+        }
         models_ = std::move(found);
         if (std::none_of(models_.begin(), models_.end(), [&](const ChatModel& m) { return m.id == model_; }))
         {
@@ -3348,6 +3488,11 @@ namespace playground
                 const std::lock_guard<std::mutex> lock(mutex_);
                 addEntry(ChatEntry::Kind::note, "Stopped.");
                 break;
+            }
+            if (!other)
+            {
+                const std::lock_guard<std::mutex> lock(mutex_);
+                settleServerCalls(messages_, turnWeb_);
             }
             std::string beta;
             std::string body = requestBody(beta);  // Anthropic's as it was; another provider's translated
@@ -3493,6 +3638,9 @@ namespace playground
                             chatstore::saveChoice({ model_, effort_, fast_, web_, planner_ });
                             dropThinking();
                             historyWeb_ = false;
+                            settleServerCalls(messages_, false);
+                            if (str(messages_.getLast(), "role") == "assistant")   // a paused reply, with nothing left to run
+                                messages_.add(claude::object({ { "role", "user" }, { "content", juce::Array<juce::var>{ text(kWebGoneNote) } } }));
                             addEntry(ChatEntry::Kind::note, "Web search is not open to this request (" + error
                                                                 + "): it is off now, and this turn goes on without it.");
                         }
@@ -3552,8 +3700,11 @@ namespace playground
                 break;                             // the user's message stays last: the next one joins it
             }
 
-            // The answer's blocks, as they go back. After a fallback block the blocks before it keep only their text
-            // (the API's rule for echoing a fallback turn); the block itself is an audit marker and is dropped.
+            // The answer's blocks, as they go back. When another model carried the answer on, what came before the last
+            // fallback block keeps its text, its summary, the server tools' calls that have their results and every
+            // fallback block, each where it appeared (the API's rule for echoing a fallback turn: it checks the thinking
+            // around the switch by the block's place); its thinking, its tool calls and a server call without its result
+            // go.
             juce::Array<juce::var> blocks;
             const juce::var content = builder != nullptr ? builder->content() : juce::var();
             if (const auto* arr = content.getArray())   // the var holds the array: never getArray() on a temporary
@@ -3565,10 +3716,15 @@ namespace playground
             if (lastFallback >= 0)
             {
                 juce::Array<juce::var> kept;
-                for (int i = 0; i < blocks.size(); ++i)
-                    if (i > lastFallback
-                        || (i < lastFallback && (str(blocks[i], "type") == "text" || str(blocks[i], "type") == "compaction")))
+                for (int i = 0; i < lastFallback; ++i)
+                    if (const std::string type = str(blocks[i], "type"); type == "text" || type == "compaction" || type == "fallback"
+                                                                         || type == "server_tool_use" || serverResult(blocks[i]))
                         kept.add(blocks[i]);
+                std::set<std::string> gone = unanswered(kept);
+                bool cut = false;
+                takeOut(kept, gone, cut);
+                for (int i = lastFallback; i < blocks.size(); ++i)
+                    kept.add(blocks[i]);
                 blocks = kept;
             }
             // Another provider's reasoning was shown as it came; it goes back as nothing (a thinking block without
@@ -3582,6 +3738,8 @@ namespace playground
             {
                 const claude::Usage& u = builder->usage();
                 const std::lock_guard<std::mutex> lock(mutex_);
+                if (!builder->container().empty())
+                    turnContainer_ = builder->container();   // a later reply without one keeps the last
                 usage_ = "Last reply: " + thousands(u.input + u.cacheRead + u.cacheWrite) + " tokens in ("
                        + thousands(u.cacheRead) + " cached), " + thousands(u.output) + " out"
                        + (u.speed == "fast" ? ", fast" : "")
@@ -3772,6 +3930,12 @@ namespace playground
                 }
                 else
                 {
+                    if (stopReason == "max_tokens")
+                    {
+                        std::set<std::string> gone = unanswered(blocks);   // cut off in a server tool's call: never run
+                        bool cut = false;
+                        takeOut(blocks, gone, cut);
+                    }
                     // A reply cut off goes on with the plugin's line: no "(no answer)" shown before it.
                     if (mendReply(blocks, stopReason == "max_tokens") && stopReason != "max_tokens")
                     {
@@ -3904,12 +4068,12 @@ namespace playground
                                                         "call was complete, so it did not run. Do the work in smaller "
                                                         "steps (edit_file, or several files)."
                                             : invalid ? claude::toJson(claude::object({ { "INVALID_JSON",
-                                                                                          juce::String::fromUTF8(raw.c_str()) } }))
+                                                                                          utf8(raw) } }))
                                                       : "Stopped by the user before this ran.";
                     results.add(claude::object({ { "type", "tool_result" },
                                                  { "tool_use_id", juce::String(id) },
                                                  { "is_error", true },
-                                                 { "content", juce::String::fromUTF8(why.c_str()) } }));
+                                                 { "content", utf8(why) } }));
                     continue;
                 }
                 if (str(use, "name") == "ask_user")
@@ -3929,7 +4093,7 @@ namespace playground
                     results.add(claude::object({ { "type", "tool_result" },
                                                  { "tool_use_id", juce::String(id) },
                                                  { "is_error", true },
-                                                 { "content", juce::String::fromUTF8(why.c_str()) } }));
+                                                 { "content", utf8(why) } }));
                     continue;
                 }
                 const juce::var result = runTool(use);
@@ -3949,8 +4113,10 @@ namespace playground
             if (toolUses.empty())
                 results.add(text(cutOffNote(maxTokens)));
             // A summary in this request left the files out of what Claude has: the state goes with the results, after
-            // them, so that the turn goes on with the code in front of it.
+            // them, so that the turn goes on with the code in front of it. While a server tool's call of the reply waits
+            // for its result, the results go alone (the API takes no text beside them) and the state with the next ones.
             bool resend = false;
+            if (unanswered(blocks).empty())
             {
                 const std::lock_guard<std::mutex> lock(mutex_);
                 resend = std::exchange(resendState_, false);
@@ -4195,10 +4361,13 @@ namespace playground
                 juce::Array<juce::var> content;
                 if (const auto* arr = o->getProperty("content").getArray())
                     content = *arr;
-                content.add(text("<plan from=\"" + from + "\">\n" + plan + "\n</plan>\n(From the plugin: the user chose " + from
+                const juce::var block = text("<plan from=\"" + from + "\">\n" + plan + "\n</plan>\n(From the plugin: the user chose " + from
                                  + " to plan and you to build. Build this plan; where the code or a measurement shows it "
-                                   "is wrong, change it and say why. ask_planner asks the planner again.)"));
+                                   "is wrong, change it and say why. ask_planner asks the planner again.)");
+                content.add(block);
                 o->setProperty("content", content);
+                if (ownLast_)
+                    ownMessage_.add(block);        // and it again after a summary that pauses before the answer
             }
         touch();
     }
@@ -4217,9 +4386,11 @@ namespace playground
     std::string ChatAgent::evaluateChecks()
     {
         std::vector<measure::Check> checks;
+        uint64_t conversation = 0;
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             checks = checks_;
+            conversation = conversation_;
         }
         if (checks.empty())
             return {};
@@ -4279,8 +4450,14 @@ namespace playground
                 failing += line;
         }
         const std::string head = "Checks: " + std::to_string(pass) + " of " + std::to_string(results.size()) + " pass.";
+        if (checksHook_)
+            checksHook_();
         {
             const std::lock_guard<std::mutex> lock(mutex_);
+            // Cleared as they were measured (the card's Clear), or another chat shows since (a new one, while a call of
+            // Claude Desktop's measured): they are checks no longer, so no card, nothing failing, nothing for Claude.
+            if (conversation != conversation_ || checks_.empty())
+                return {};
             checksFailing_ = pass < static_cast<int>(results.size());
             // Their entry: the one in this turn (since the user's last message) brought up to date, else a new one.
             std::size_t at = entries_.size();
@@ -4605,7 +4782,7 @@ namespace playground
         failure::at("mcp");
         const auto words = [](const std::string& t) {
             juce::Array<juce::var> a;
-            a.add(claude::object({ { "type", "text" }, { "text", juce::String::fromUTF8(t.c_str()) } }));
+            a.add(text(t));
             return juce::var(a);
         };
         bool known = false;
@@ -4866,7 +5043,7 @@ namespace playground
         return claude::object({ { "type", "tool_result" },
                                 { "tool_use_id", use.getProperty("id", juce::var()) },
                                 { "is_error", true },
-                                { "content", juce::String::fromUTF8(why.c_str()) } });
+                                { "content", utf8(why) } });
     }
 
     juce::var ChatAgent::toolResult(const juce::var& use)
@@ -4990,7 +5167,7 @@ namespace playground
             juce::var block = claude::object({ { "type", "tool_result" }, { "tool_use_id", use.getProperty("id", "") } });
             if (!why.empty())
             {
-                block.getDynamicObject()->setProperty("content", juce::String::fromUTF8(why.c_str()));
+                block.getDynamicObject()->setProperty("content", utf8(why));
                 block.getDynamicObject()->setProperty("is_error", true);
                 return block;
             }
@@ -5001,7 +5178,7 @@ namespace playground
             if (v.compiled && session.cancelled())
             {
                 const std::string said = scenario::trialLine(trials) + session.cancelWords() + " So nothing was drawn.";
-                block.getDynamicObject()->setProperty("content", juce::String::fromUTF8(said.c_str()));
+                block.getDynamicObject()->setProperty("content", utf8(said));
                 block.getDynamicObject()->setProperty("is_error", true);
                 const std::lock_guard<std::mutex> lock(mutex_);
                 addEntry(ChatEntry::Kind::tool, "looked at the sound: stopped");
@@ -5042,7 +5219,7 @@ namespace playground
         const std::string result = toolText(name, input, isError);
         juce::var block = claude::object({ { "type", "tool_result" },
                                            { "tool_use_id", use.getProperty("id", "") },
-                                           { "content", juce::String::fromUTF8(result.c_str()) } });
+                                           { "content", utf8(result) } });
         if (isError)
             block.getDynamicObject()->setProperty("is_error", true);
         return block;
@@ -5430,13 +5607,12 @@ namespace playground
             bool cut = false;
             const std::string report = measure::run(files, req, renderCancel("Measuring the sound"), &cut);
             const bool broken = report.rfind("It did not compile", 0) == 0;
-            note(broken ? "measured the sound: it did not compile"
-                 : cut  ? "measuring the sound was cut short"
-                        : "measured the sound");
-            if (broken)
             {
                 const std::lock_guard<std::mutex> lock(mutex_);
-                entries_.back().failed = true;            // its result is the report, no error: nothing was measured
+                addEntry(ChatEntry::Kind::tool, broken ? "measured the sound: it did not compile"
+                                                : cut  ? "measuring the sound was cut short"
+                                                       : "measured the sound");
+                entries_.back().failed = broken;          // its result is the report, no error: nothing was measured
             }
             return scenario::trialLine(trials) + scenario::dialsLine(defaults && !req.fromCapture) + report;
         }

@@ -483,6 +483,13 @@ namespace playground::chatimages
     {
         if (picture.thumbData.empty())
             return false;
+        // From a saved state, which may be anyone's: its header's size first, as for a file (none is near kThumbMost).
+        if (const HeaderSize s = headerSize(picture.thumbData);
+            s.kind != HeaderSize::Kind::sized || s.width > kThumbMost || s.height > kThumbMost)
+        {
+            picture.thumbData.clear();                       // never kept again
+            return false;
+        }
         const juce::Image img = decode(picture.thumbData.data(), picture.thumbData.size());
         if (!img.isValid())
             return false;

@@ -1057,20 +1057,27 @@ namespace playground::providers
 
     bool aboutEffort(const ChatProvider& p, int status, const std::string& error)
     {
-        if ((status != 400 && status != 422) || aboutModel(status, error))
+        if (status != 400 && status != 422)
             return false;
         const std::string e = lower(error);
         const auto any = [&e](std::initializer_list<const char*> words) {
             return std::any_of(words.begin(), words.end(), [&e](const char* w) { return contains(e, w); });
         };
-        switch (reasoningOf(p))
+        const Reasoning reasoning = reasoningOf(p);
+        // The parameter by its own name, whatever else the refusal says: OpenAI's of a level beside the tools names the
+        // Responses API too, as the refusal of a model that runs there alone does (aboutModel).
+        if ((reasoning == Reasoning::openAi || reasoning == Reasoning::openRouter) && any({ "reasoning_effort", "reasoning.effort" }))
+            return true;
+        if (aboutModel(status, error))
+            return false;
+        switch (reasoning)
         {
             case Reasoning::openAi:
             case Reasoning::openRouter:
-                // Its own name; Anthropic's words, through OpenRouter, for thinking turned on with a history that keeps
-                // none of it (the reasoning is never kept: a tool call's next request); or OpenAI's words for a parameter
-                // the model does not take (never a picture's refusal).
-                return any({ "reasoning_effort", "reasoning.effort", "'reasoning'", "\"reasoning\"", "reasoning is not",
+                // Its object's name; Anthropic's words, through OpenRouter, for thinking turned on with a history that
+                // keeps none of it (the reasoning is never kept: a tool call's next request); or OpenAI's words for a
+                // parameter the model does not take (never a picture's refusal).
+                return any({ "'reasoning'", "\"reasoning\"", "reasoning is not",
                              "thinking block", "redacted_thinking", "when `thinking` is enabled" })
                     || (any({ "unsupported parameter", "not supported with this model" }) && !any({ "image", "vision" }));
             case Reasoning::gemini:
@@ -1369,16 +1376,45 @@ namespace playground::providers
                     writeTo(out_, cur_, Current::Kind::text, c.toString().toStdString());
                 for (const juce::var& tc : arrayOf(d.getProperty("tool_calls", juce::var())))
                 {
-                    // By its index; a server that sends each call whole without one: a new call each.
+                    // By its index; a server that sends each call whole without one: a new call each. And a new one when
+                    // a chunk brings a name to an index whose call has begun and cannot be a piece of that call: some
+                    // servers stream every parallel call under index 0. It has another id (another id alone is no new
+                    // call: some send one with each piece) or, without an id, another name or that call's arguments
+                    // already whole (some repeat the name on each piece).
                     const juce::var index = tc.getProperty("index", juce::var());
-                    const int at = index.isVoid() || index.isUndefined() ? static_cast<int>(calls_.size()) : static_cast<int>(index);
-                    Call& call = calls_[at];
                     const juce::var fn = tc.getProperty("function", juce::var());
-                    if (const std::string name = str(fn, "name"); !name.empty() && call.name.empty())
+                    const std::string id = str(tc, "id"), name = str(fn, "name");
+                    const bool indexed = !index.isVoid() && !index.isUndefined();
+                    std::size_t at = calls_.size();
+                    bool repeated = false;
+                    if (const auto newest = indexed ? newest_.find(static_cast<int>(index)) : newest_.end(); newest != newest_.end())
+                    {
+                        const Call& had = calls_[newest->second];
+                        repeated = id.empty() && name == had.name;
+                        if (!had.started || name.empty() || (id.empty() ? repeated && !claude::oneObject(had.args) : id == had.id))
+                            at = newest->second;
+                    }
+                    if (at == calls_.size())
+                    {
+                        calls_.emplace_back();
+                        calls_[at].name = name;
+                        calls_[at].repeated = repeated;
+                        if (indexed)
+                            newest_[static_cast<int>(index)] = at;
+                    }
+                    Call& call = calls_[at];
+                    if (call.id.empty())
+                        call.id = id;
+                    if (!call.started && !name.empty() && name != call.name)
+                    {
                         call.name = name;
-                    const juce::var args = fn.getProperty("arguments", juce::var());
-                    call.pending += args.isString() ? args.toString().toStdString() : args.isObject() ? claude::toJson(args) : std::string();
-                    if (!call.started && !call.name.empty())
+                        call.repeated = false;
+                    }
+                    const juce::var given = fn.getProperty("arguments", juce::var());
+                    const std::string args = given.isString() ? given.toString().toStdString() : given.isObject() ? claude::toJson(given) : std::string();
+                    call.pending += args;
+                    call.args += args;
+                    if (!call.started && !call.name.empty() && !(call.repeated && call.args.empty()))
                     {
                         closeCurrent(out_, cur_);
                         call.index = out_.open(claude::object({ { "type", "tool_use" },
@@ -1403,7 +1439,7 @@ namespace playground::providers
                     return;                              // nothing came, an error said so, or it broke off
                 closeCurrent(out_, cur_);
                 bool tools = false;
-                for (auto& [at, call] : calls_)
+                for (const Call& call : calls_)
                     if (call.started)
                     {
                         out_.close(call.index);
@@ -1420,13 +1456,15 @@ namespace playground::providers
         private:
             struct Call
             {
-                std::string name, pending;
+                std::string id, name, args, pending;     // the server's id: the block's own is made here
                 int index = -1;
                 bool started = false;
+                bool repeated = false;                   // known by the last call's name alone: a call once arguments come
             };
             Events out_;
             Current cur_;
-            std::map<int, Call> calls_;
+            std::vector<Call> calls_;
+            std::map<int, std::size_t> newest_;          // the server's index -> the newest call sent under it
             std::string model_, finish_;
             int64_t input_ = 0, output_ = 0, cached_ = 0;
             double cost_ = -1;

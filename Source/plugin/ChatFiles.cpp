@@ -97,7 +97,7 @@ namespace playground
         {
             while (!l.empty() && (l.front() == ' ' || l.front() == '\t'))
                 l.remove_prefix(1);
-            return l.size() > 120 ? std::string(l.substr(0, 117)) + "..." : std::string(l);
+            return l.size() > 120 ? std::string(lang::headOf(l, 117)) + "..." : std::string(l);
         }
 
         // ---- the closest passage ---------------------------------------------------------------------------------------
@@ -179,7 +179,7 @@ namespace playground
         }
 
         // What differs between a file's line and one of old_text's, in words: only the whitespace, or the part that is
-        // not the same (their common start and end set aside).
+        // not the same (their common start and end set aside, whole characters of them).
         std::string difference(int line, std::string_view file, std::string_view old, bool sameButSpace)
         {
             if (sameButSpace)
@@ -190,6 +190,13 @@ namespace playground
             std::size_t b = 0;
             while (b < file.size() - a && b < old.size() - a && file[file.size() - 1 - b] == old[old.size() - 1 - b])
                 ++b;
+            const auto inside = [](std::string_view s, std::size_t at) {
+                return at < s.size() && (static_cast<unsigned char>(s[at]) & 0xC0) == 0x80;
+            };
+            while (a > 0 && (inside(file, a) || inside(old, a)))
+                --a;
+            while (b > 0 && inside(old, old.size() - b))
+                --b;
             const std::string_view f = file.substr(a, file.size() - a - b), o = old.substr(a, old.size() - a - b);
             std::string out = "line " + std::to_string(line) + " is `" + shown(file) + "` where old_text has `" + shown(old) + "`";
             if (a + b > 0 && f.size() <= 40 && o.size() <= 40)
@@ -296,12 +303,14 @@ namespace playground
         // One replacement: old_text by new_text, occurring exactly once in what the edits before it left; or a unified
         // diff's hunk (`hunk`): its old lines (the context and - lines) found where a line starts, the occurrence
         // nearest `line` (its old start, moved by what the hunks before it in the file added and removed) when they
-        // occur more than once, and with no old lines its new ones inserted after line `line` (0: at the start).
+        // occur more than once, and with no old lines its new ones inserted after line `line` (0: at the start). One
+        // whose new side ends the file with no line end (`open`) takes the occurrence that ends the file, if any;
+        // elsewhere its last line gets its end back, so it never joins the next.
         struct Edit
         {
             std::string oldText, newText;
             int line = 0;
-            bool hunk = false;
+            bool hunk = false, open = false;
         };
 
         // A file's edits, and the version it must still be ("": any).
@@ -365,18 +374,29 @@ namespace playground
             return i + 1 < lines.size() && lines[i].substr(0, 4) == "--- " && lines[i + 1].substr(0, 4) == "+++ ";
         }
 
-        // "@@ -12,3 +12,4 @@ words": the old side's first line (a count after it is not needed: the hunk's lines say).
-        bool hunkHeader(std::string_view l, int& oldStart)
+        // "@@ -12,3 +12,4 @@ words": the old side's first line and its count (1 when it is not written).
+        bool hunkHeader(std::string_view l, int& oldStart, int& oldCount)
         {
             if (l.substr(0, 4) != "@@ -" || l.find(" @@", 4) == std::string_view::npos)
                 return false;
             std::size_t p = 4;
-            long v = 0;
-            if (p >= l.size() || std::isdigit(static_cast<unsigned char>(l[p])) == 0)
+            const auto number = [&](int& out) {
+                if (p >= l.size() || std::isdigit(static_cast<unsigned char>(l[p])) == 0)
+                    return false;
+                long v = 0;
+                while (p < l.size() && std::isdigit(static_cast<unsigned char>(l[p])) != 0 && v < 100000000)
+                    v = v * 10 + (l[p++] - '0');
+                out = static_cast<int>(v);
+                return true;
+            };
+            if (!number(oldStart))
                 return false;
-            while (p < l.size() && std::isdigit(static_cast<unsigned char>(l[p])) != 0 && v < 100000000)
-                v = v * 10 + (l[p++] - '0');
-            oldStart = static_cast<int>(v);
+            oldCount = 1;
+            if (p < l.size() && l[p] == ',')
+            {
+                ++p;
+                (void)number(oldCount);
+            }
             return true;
         }
 
@@ -384,7 +404,7 @@ namespace playground
         std::string quoted(std::string_view l)
         {
             std::string out = "`";
-            for (const char c : l.substr(0, 60))
+            for (const char c : lang::headOf(l, 60))
                 out += c == '\t' ? std::string("\\t") : std::string(1, c);
             return out + (l.size() > 60 ? "...`" : "`");
         }
@@ -393,10 +413,11 @@ namespace playground
         // what comes between them, git's diff and index lines or words, is passed over) as each file's edits, a hunk an
         // edit. The counts in a hunk's header are not needed (its lines say), a blank line in a hunk is a blank line of
         // context whose space was lost, and blank lines at a hunk's end are dropped (context on both sides alike, so the
-        // change is the same). Nothing that could be part of a change is passed over: once a file's header is read, a
-        // context, - or + line outside a hunk is refused (naming the line that ended the hunk before it, such as a context
-        // line that lost its space or was indented with a tab), so is an @@ line that is no hunk's header, and so are git's
-        // lines that make, delete, rename or copy a file. "" when it reads, else why not.
+        // change is the same; when they were all its context, as the old side's count then says, its lines go before the
+        // header's line, not after it). Nothing that could be part of a change is passed over: once a file's header is
+        // read, a context, - or + line outside a hunk is refused (naming the line that ended the hunk before it, such as a
+        // context line that lost its space or was indented with a tab), so is an @@ line that is no hunk's header, and so
+        // are git's lines that make, delete, rename or copy a file. "" when it reads, else why not.
         std::string parseDiff(const std::string& diff, std::vector<FileEdits>& out)
         {
             const std::vector<std::string_view> lines = linesOf(diff);
@@ -429,8 +450,8 @@ namespace playground
                     i += 2;
                     continue;
                 }
-                int oldStart = 0;
-                if (starts(l, "@@") && !hunkHeader(l, oldStart))
+                int oldStart = 0, oldCount = 1;
+                if (starts(l, "@@") && !hunkHeader(l, oldStart, oldCount))
                     return (out.empty() ? std::string() : out.back().name + ": ") + quoted(l)
                          + " is not a hunk's header (@@ -<line>,<count> +<line>,<count> @@)";
                 if (!starts(l, "@@"))
@@ -485,6 +506,7 @@ namespace playground
                             ? f.name + " (@@ -" + std::to_string(oldStart) + "): " + quoted(lines[i])
                                   + " is not a context, - or + line (a context line starts with a space)"
                             : std::string();
+                const std::size_t given = body.size();
                 while (!body.empty() && body.back().first == '\0')
                     body.pop_back();
                 Edit e;
@@ -507,7 +529,12 @@ namespace playground
                 if (!oldEnds && olds > 0)
                     e.oldText.pop_back();
                 if (!newEnds && news > 0)
+                {
                     e.newText.pop_back();
+                    e.open = true;
+                }
+                if (olds == 0 && body.size() < given && oldCount > 0)
+                    e.line = std::max(0, oldStart - 1);          // its context was those blank lines, from line oldStart
                 if (olds + news > 0)
                     f.edits.push_back(std::move(e));
             }
@@ -526,9 +553,13 @@ namespace playground
         }
 
         // Where a hunk's old lines are in `t`: at a line's start (and at the text's end when their last line has no line
-        // end), the occurrence nearest line `near` (1-based); npos when they do not occur.
-        std::size_t hunkAt(const std::string& t, const std::string& old, int near)
+        // end), the occurrence nearest line `near` (1-based), or with `open` the one that ends the text, if one does;
+        // npos when they do not occur.
+        std::size_t hunkAt(const std::string& t, const std::string& old, int near, bool open)
         {
+            if (const std::size_t end = t.size() - std::min(t.size(), old.size());
+                open && t.compare(end, std::string::npos, old) == 0 && (end == 0 || t[end - 1] == '\n'))
+                return end;
             const bool toEnd = !old.empty() && old.back() != '\n';
             std::size_t best = std::string::npos, scanned = 0;
             long bestDistance = 0;
@@ -661,10 +692,12 @@ namespace playground
         // The `shown` of the lines `found` holds (1-based, ascending) from its `first`, `context` lines around each,
         // numbered, groups apart ("--"), onto `out`: how many of them it wrote whole (`shown` unless kMaxOutput cut it).
         // A line past the room while under half of it is used is shown cut (cutLongLine), its number in `longCut` (else
-        // 0): its note says how to read it all, and longReadOn how to read the lines found after it.
+        // 0): its note says how to read it all, and longReadOn how to read the lines found after it. `own`: the one it
+        // stopped at was written, and only lines after it were left out.
         std::size_t aroundEach(const std::vector<std::string_view>& lines, const std::vector<int>& found, std::size_t first, std::size_t shown,
-                               int context, std::string& out, int& longCut)
+                               int context, std::string& out, int& longCut, bool& own)
         {
+            own = false;
             const int count = static_cast<int>(lines.size());
             int last = 0;                                        // the last line written
             for (std::size_t i = 0; i < shown; ++i)
@@ -683,6 +716,7 @@ namespace playground
                             out += cutLongLine(n, lines[static_cast<std::size_t>(n - 1)], kMaxOutput - out.size());
                             longCut = n;
                         }
+                        own = n > hit;
                         return i;
                     }
                     out += l;
@@ -704,6 +738,16 @@ namespace playground
         std::string readOn(std::size_t next, std::size_t total, const std::string& narrower)
         {
             return "(" + std::to_string(total - next) + " more: call again with skip=" + std::to_string(next) + ", or give find " + narrower + ")\n";
+        }
+
+        // The last line of a find cut before it had shown a hit whole, the hit `at` of `total`: how to read on without
+        // the same call again. Its own line shown (`own`): the hits after it; else it again, in a smaller context.
+        std::string cutAtFirst(std::size_t at, std::size_t total, bool own, int context, const std::string& orElse)
+        {
+            if (own && at + 1 == total)
+                return "(cut here, in the lines after it: from and lines read them)\n";
+            return "(cut here: call again with skip=" + std::to_string(own ? at + 1 : at)
+                 + (own ? std::string() : " and context=" + std::to_string(context / 2)) + ", or " + orElse + ")\n";
         }
 
         // After a find cut at long line `cut` of a file whose hits are `found`, shown from its `first`, `before` hits (of
@@ -827,13 +871,15 @@ namespace playground
                 out += h.file->name + ": " + std::to_string(count) + (count == 1 ? " line" : " lines") + ", version " + versions[k]
                      + (shown == 1 ? "; line " : "; lines ") + someNumbers(h.found, first, shown) + ":\n";
                 int longCut = 0;
-                const std::size_t written = out.size() > kMaxOutput ? 0 : aroundEach(h.lines, h.found, first, shown, r.context, out, longCut);
+                bool own = false;
+                const std::size_t written = out.size() > kMaxOutput ? 0 : aroundEach(h.lines, h.found, first, shown, r.context, out, longCut, own);
                 if (longCut > 0)
                     return out + longReadOn(h.found, first, longCut, r.context, next - first, total) + (stopped.empty() ? "" : "(" + stopped + ")\n");
                 next += written;
+                const std::string orElse = "give find " + finder.narrower() + ", or a file's name with from and lines";
                 if (written < shown)
-                    return out + "(cut here: call again with skip=" + std::to_string(next) + ", or give find " + finder.narrower()
-                         + ", or a file's name with from and lines)\n";
+                    return out + (next == r.skip ? cutAtFirst(next, total, own, r.context, orElse)
+                                                 : "(cut here: call again with skip=" + std::to_string(next) + ", or " + orElse + ")\n");
                 room -= shown;
             }
             if (total > next)
@@ -1003,12 +1049,14 @@ namespace playground
         out += " (" + someNumbers(found, first, shownCount) + ")" + aroundWords(reading.context)
              + (first > 0 ? ", after the first " + std::to_string(first) : std::string()) + ":\n";
         int longCut = 0;
-        const std::size_t written = aroundEach(lines, found, first, shownCount, reading.context, out, longCut);
+        bool own = false;
+        const std::size_t written = aroundEach(lines, found, first, shownCount, reading.context, out, longCut, own);
         if (longCut > 0)
             return withStop(out + longReadOn(found, first, longCut, reading.context, 0, found.size()));
+        const std::string orElse = "give find " + finder.narrower() + ", or from and lines";
         if (written < shownCount)
-            return out + "(cut here: call again with skip=" + std::to_string(first + written) + ", or give find " + finder.narrower()
-                 + ", or from and lines)\n";
+            return out + (written == 0 ? cutAtFirst(first, found.size(), own, reading.context, orElse)
+                                       : "(cut here: call again with skip=" + std::to_string(first + written) + ", or " + orElse + ")\n");
         if (found.size() > first + shownCount)
             out += readOn(first + shownCount, found.size(), finder.narrower());
         if (!stopped.empty())
@@ -1168,7 +1216,7 @@ namespace playground
                             at = t.size();
                         }
                     }
-                    else if ((at = hunkAt(t, e.oldText, near)) == std::string::npos)
+                    else if ((at = hunkAt(t, e.oldText, near, e.open)) == std::string::npos)
                     {
                         const std::string closer = closest(t, e.oldText);
                         return label(f, i) + "its old lines (context and -) do not occur in " + f.name
@@ -1176,7 +1224,8 @@ namespace playground
                              + (closer.empty() ? std::string("Nothing in it is close: read_file shows its text.\n") : closer)
                              + "Nothing was changed.";
                     }
-                    t.replace(at, e.oldText.size(), e.newText);
+                    const bool ends = at + e.oldText.size() == t.size();
+                    t.replace(at, e.oldText.size(), e.open && !ends ? e.newText + "\n" : e.newText);
                     moved += lineCount(e.newText) - lineCount(e.oldText);
                     continue;
                 }

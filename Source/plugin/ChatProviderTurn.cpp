@@ -604,9 +604,11 @@ namespace playground
             {
                 // A model that cannot serve this chat (the Responses API's alone, or one that calls no tools): off the
                 // menu, and no longer chosen, so the next turn takes another or asks for one (never one switched to
-                // here: a model is the user's choice).
+                // here: a model is the user's choice). Not while the refusal names the thinking level this request
+                // sent: workAround asks again without one, and the model goes if that is refused too.
                 const std::lock_guard<std::mutex> lock(mutex_);
-                if (sameServer(provider_, p))
+                const bool level = !turnEffort_.empty() && providers::aboutEffort(p, r.status, error);
+                if (!level && sameServer(provider_, p))
                 {
                     otherModels_.erase(std::remove_if(otherModels_.begin(), otherModels_.end(),
                                                       [&](const ChatModel& m) { return m.id == p.model; }),

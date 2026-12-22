@@ -36,6 +36,12 @@ namespace fake
 {
     namespace claude = playground::claude;
 
+    // A usage iteration's cached input, for Sse's endCompacted and endPaused (read under 0: its counts are not listed).
+    struct Cached
+    {
+        int read = -1, write5m = 0, write1h = 0;
+    };
+
     class Sse
     {
     public:
@@ -156,6 +162,22 @@ namespace fake
             return *this;
         }
 
+        // The container the server tools' code ran in, for the next end() (message_delta's delta.container).
+        Sse& container(const std::string& id)
+        {
+            container_ = id;
+            return *this;
+        }
+
+        // The input's counts again in the next end()'s usage, as message_delta repeats them: totals, with no
+        // cache_creation split.
+        Sse& totals(int input, int cacheRead, int cacheWrite)
+        {
+            totals_ = claude::object({ { "input_tokens", input }, { "cache_read_input_tokens", cacheRead },
+                                       { "cache_creation_input_tokens", cacheWrite } });
+            return *this;
+        }
+
         Sse& fallback(const std::string& from, const std::string& to)
         {
             const int i = blocks_++;
@@ -187,26 +209,30 @@ namespace fake
         // `speed`, when given, is the usage's ("fast" or "standard"), as a fast-mode request's response says it.
         Sse& end(const std::string& stopReason = "end_turn", int output = 321, const std::string& speed = "")
         {
-            juce::var usage = claude::object({ { "output_tokens", output } });
+            juce::var usage = totals_.isObject() ? totals_ : claude::object({});
+            usage.getDynamicObject()->setProperty("output_tokens", output);
+            juce::var delta = claude::object({ { "stop_reason", juce::String(stopReason) }, { "stop_sequence", juce::var() } });
+            if (!container_.empty())
+                delta.getDynamicObject()->setProperty("container", claude::object({ { "id", juce::String(container_) },
+                                                                                    { "expires_at", "2026-11-12T10:00:00Z" } }));
             if (!speed.empty())
                 usage.getDynamicObject()->setProperty("speed", juce::String(speed));
             if (searches_ > 0 || fetches_ > 0)
                 usage.getDynamicObject()->setProperty("server_tool_use", claude::object({ { "web_search_requests", searches_ },
                                                                                           { "web_fetch_requests", fetches_ } }));
-            event("message_delta", claude::object({ { "type", "message_delta" },
-                                                    { "delta", claude::object({ { "stop_reason", juce::String(stopReason) },
-                                                                                { "stop_sequence", juce::var() } }) },
-                                                    { "usage", usage } }));
+            event("message_delta", claude::object({ { "type", "message_delta" }, { "delta", delta }, { "usage", usage } }));
             return event("message_stop", claude::object({ { "type", "message_stop" } }));
         }
 
         // The end of a request that compacted: its usage lists the iterations (a compaction's, then the answer's).
-        // "tool_use" for a summary in the middle of a turn, whose answer asks for tools.
-        Sse& endCompacted(int compactIn, int compactOut, int in, int out, const std::string& stopReason = "end_turn")
+        // "tool_use" for a summary in the middle of a turn, whose answer asks for tools. `compact` and `answer`: each
+        // iteration's cached input.
+        Sse& endCompacted(int compactIn, int compactOut, int in, int out, const std::string& stopReason = "end_turn",
+                          const Cached& compact = {}, const Cached& answer = {})
         {
             juce::Array<juce::var> iterations;
-            iterations.add(claude::object({ { "type", "compaction" }, { "input_tokens", compactIn }, { "output_tokens", compactOut } }));
-            iterations.add(claude::object({ { "type", "message" }, { "input_tokens", in }, { "output_tokens", out } }));
+            iterations.add(iteration("compaction", compactIn, compactOut, compact));
+            iterations.add(iteration("message", in, out, answer));
             event("message_delta", claude::object({ { "type", "message_delta" },
                                                     { "delta", claude::object({ { "stop_reason", juce::String(stopReason) },
                                                                                 { "stop_sequence", juce::var() } }) },
@@ -217,10 +243,10 @@ namespace fake
 
         // The end of a request paused after its summary (pause_after_compaction): its usage lists the compaction alone,
         // and the stop reason is "compaction" ("refusal" when safeguards kept the summary).
-        Sse& endPaused(int compactIn, int compactOut, const std::string& stopReason = "compaction")
+        Sse& endPaused(int compactIn, int compactOut, const std::string& stopReason = "compaction", const Cached& compact = {})
         {
             juce::Array<juce::var> iterations;
-            iterations.add(claude::object({ { "type", "compaction" }, { "input_tokens", compactIn }, { "output_tokens", compactOut } }));
+            iterations.add(iteration("compaction", compactIn, compactOut, compact));
             event("message_delta", claude::object({ { "type", "message_delta" },
                                                     { "delta", claude::object({ { "stop_reason", juce::String(stopReason) },
                                                                                 { "stop_sequence", juce::var() } }) },
@@ -239,6 +265,19 @@ namespace fake
         const std::string& str() const noexcept { return text_; }
 
     private:
+        static juce::var iteration(const char* type, int in, int out, const Cached& cached)
+        {
+            juce::var it = claude::object({ { "type", type }, { "input_tokens", in }, { "output_tokens", out } });
+            if (cached.read >= 0)
+            {
+                auto* o = it.getDynamicObject();
+                o->setProperty("cache_read_input_tokens", cached.read);
+                o->setProperty("cache_creation_input_tokens", cached.write5m + cached.write1h);
+                o->setProperty("cache_creation", claude::object({ { "ephemeral_5m_input_tokens", cached.write5m },
+                                                                  { "ephemeral_1h_input_tokens", cached.write1h } }));
+            }
+            return it;
+        }
         Sse& event(const char* type, const juce::var& data)
         {
             text_ += std::string("event: ") + type + "\r\ndata: " + claude::toJson(data) + "\r\n\r\n";
@@ -268,6 +307,8 @@ namespace fake
         std::string text_;
         int blocks_ = 0;
         int searches_ = 0, fetches_ = 0;
+        std::string container_;
+        juce::var totals_;
     };
 
     struct Response

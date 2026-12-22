@@ -13,15 +13,17 @@
 //   FILE      two ledgers on one file add up (and a flush with nothing pending writes nothing); what does not parse is
 //             kept beside as usage.json.bad and a new ledger begins; the file 0600 (POSIX)
 //   TURN      a turn over the scripted API adds each request once, under the model that served it: the cache writes
-//             by lifetime (the split, and a total without one as five minutes'); the footer keeps its words and adds
-//             the turn's cost
+//             by lifetime (the split, kept when message_delta repeats the total without one, what the total grew by as
+//             five minutes'; and a total that never had one as five minutes'); the footer keeps its words and adds the
+//             turn's cost
 //   RETRY     a refused request (529) adds nothing, its retry one; a stream that broke off after message_start adds
 //             itself and the retry again
 //   FALLBACK  a request a fallback model served is counted under that model
 //   PLANNER   the planner's request under its model, the builder's under its own
 //   WEB       web searches and fetches counted
 //   FAST      a request that ran fast is a fast row at fast mode's price
-//   COMPACT   a request that compacted counts its iterations' tokens
+//   COMPACT   a request that compacted counts its iterations' tokens, their cache reads and writes too (a paused one's
+//             compaction alone); iterations that list none leave message_start's
 //   PRIVACY   after a chat with known words, the file holds names and numbers alone: none of the words, no key, no
 //             server address
 //   OTHERS    OpenRouter: its reported cost kept (the row "reported"), its list's prices taken, the request asking for its
@@ -366,6 +368,15 @@ PROBE(plugin, usage)
         const usage::Counts d = counted("anthropic", "claude-opus-5-5");
         P.eq("turn.total_as_5m", d.cacheWrite5m - c.cacheWrite5m, 2500);
         P.eq("turn.total_no_1h", d.cacheWrite1h - c.cacheWrite1h, 0);
+        // message_delta repeats the counts, as the API's cumulative usage does: a total with no split, 500 tokens more
+        // than message_start's.
+        script->add(fake::Response::ok(fake::Sse().startSplit("claude-opus-5-5", 1000, 20000, 3000, 30000)
+                                           .text("Once more.").totals(1000, 20000, 33500).end("end_turn", 10)));
+        agent.send("and again");
+        agent.waitIdle();
+        const usage::Counts e = counted("anthropic", "claude-opus-5-5");
+        P.eq("turn.repeated_total_1h", e.cacheWrite1h - d.cacheWrite1h, 30000);
+        P.eq("turn.repeated_total_5m", e.cacheWrite5m - d.cacheWrite5m, 3500);
     }
 
     // ---- RETRY -----------------------------------------------------------------------------------------------------------
@@ -448,6 +459,28 @@ PROBE(plugin, usage)
         const usage::Counts after = counted("anthropic", "claude-opus-5-5");
         P.eq("compact.input", after.input - before.input, 165000);
         P.eq("compact.output", after.output - before.output, 3200);
+        // Each iteration with its cached input: the request's is their sum, by lifetime.
+        script->add(fake::Response::ok(fake::Sse().start("claude-opus-5-5", 4, 30000, 3000).compaction("The summary again.").text("On.")
+                                           .endCompacted(12, 3500, 4, 100, "end_turn", { 30000, 450000, 20000 }, { 28000, 3000, 0 })));
+        agent.send("longer");
+        agent.waitIdle();
+        const usage::Counts cached = counted("anthropic", "claude-opus-5-5");
+        std::printf("compacted, cached: read %lld, 5m %lld, 1h %lld\n", static_cast<long long>(cached.cacheRead - after.cacheRead),
+                    static_cast<long long>(cached.cacheWrite5m - after.cacheWrite5m), static_cast<long long>(cached.cacheWrite1h - after.cacheWrite1h));
+        P.eq("compact.cache_read", cached.cacheRead - after.cacheRead, 58000);
+        P.eq("compact.cache_5m", cached.cacheWrite5m - after.cacheWrite5m, 453000);
+        P.eq("compact.cache_1h", cached.cacheWrite1h - after.cacheWrite1h, 20000);
+        // A pause after the summary: the compaction alone; then an answer whose iterations list no cached input keeps
+        // message_start's.
+        script->add(fake::Response::ok(fake::Sse().start("claude-opus-5-5", 0).compaction("The third summary.")
+                                           .endPaused(12, 3500, "compaction", { 480000, 20000, 0 })));
+        script->add(fake::Response::ok(fake::Sse().start("claude-opus-5-5", 5, 700, 60).compaction("The fourth.").text("There.")
+                                           .endCompacted(10, 20, 5, 30)));
+        agent.send("longest");
+        agent.waitIdle();
+        const usage::Counts paused = counted("anthropic", "claude-opus-5-5");
+        P.eq("compact.paused_cache", paused.cacheRead - cached.cacheRead == 480700 && paused.cacheWrite5m - cached.cacheWrite5m == 20060
+                                         && paused.cacheWrite1h == cached.cacheWrite1h ? 1 : 0, 1);
     }
 
     // ---- OTHERS ----------------------------------------------------------------------------------------------------------

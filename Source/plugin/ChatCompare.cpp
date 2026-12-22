@@ -25,6 +25,7 @@
 #include "dsp/Export.h"
 #include "dsp/SoundView.h"
 #include "fminus/CirDoc.h"
+#include "fminus/Lang.h"
 
 #include "Product.h"
 
@@ -337,7 +338,7 @@ namespace playground
         const juce::var input = use.getProperty("input", juce::var());
         juce::var block = claude::object({ { "type", "tool_result" }, { "tool_use_id", use.getProperty("id", "") } });
         const auto done = [&](const std::string& text, bool error) {
-            const std::string t = text.size() > kMaxOutput ? text.substr(0, kMaxOutput) + "\n(cut)" : text;
+            const std::string t = text.size() > kMaxOutput ? std::string(lang::headOf(text, kMaxOutput)) + "\n(cut)" : text;
             block.getDynamicObject()->setProperty("content", juce::String::fromUTF8(t.c_str()));
             if (error)
                 block.getDynamicObject()->setProperty("is_error", true);

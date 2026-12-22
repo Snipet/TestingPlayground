@@ -976,8 +976,9 @@ THE LIBRARY'S FILES (part "library" gives their usage)
                  "editor holds unsaved, and applying a preset the dials moved, so the tool refuses and names it: save it first if they want it, or ask; pass discard "
                  "only when they said to drop it. They save themselves with PROJECTS (a name in its field, then Save), Cmd-S or "
                  "the explorer's PROJECTS and PRESETS. A preset suits sounds that differ only in their dials; a sound that needs other "
-                 "code is a project of its own. The factory projects (FACTORY in both, \"Factory: <name>\") come with the plugin, "
-                 "read-only: saving one makes the user's own copy. Its A/B plays two versions (or the editor's files and a version) in turn "
+                 "code is a project of its own. The factory projects (FACTORY in both, \"Factory: <name>\") come from the "
+                 "website once the user asks for them (Get them in FACTORY, or Settings, Network), read-only: saving one makes the "
+                 "user's own copy. Its A/B plays two versions (or the editor's files and a version) in turn "
                  "while the user plays, the louder turned down to match, until they keep one: get_status says when one is on, "
                  "its sides and which plays, and compare renders a version (version:N, project:Name@N).\n";
             s += product::kIsInstrument

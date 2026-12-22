@@ -19,6 +19,7 @@ namespace playground::chatimages
 {
     inline constexpr int kMaxEdge = 1568;                    // px, the long side of a picture as sent
     inline constexpr int kThumbEdge = 320;                   // px, the thumbnail's
+    inline constexpr uint64_t kThumbMost = 1024;             // px, the most a side of a saved one says (a sound's is 480)
     inline constexpr std::size_t kMaxBytes = 3'750'000;      // a picture as sent (5 MB once in base64)
     inline constexpr std::size_t kMaxFileBytes = 64u << 20;  // a file larger is not read
     // A picture of more pixels is not decoded: its header's size is read first (a PNG's, a JPEG's or a GIF's in
@@ -49,7 +50,8 @@ namespace playground::chatimages
     // How many pictures this process has decoded from bytes (the probes: a picture refused by its header decodes none).
     std::size_t decodes();
 
-    // The thumbnail's pixels from its encoded bytes (a session's): false when they do not decode.
+    // The thumbnail's pixels from its encoded bytes (a session's): false when they do not decode, or when their header
+    // says no size or one past kThumbMost (nothing is decoded then, and the bytes go).
     bool decodeThumb(ChatPicture& picture);
 
     // A picture (PNG or JPEG bytes) made to fit `maxBytes` (an MCP tool result's picture, ChatAgent::mcpCall): as it is

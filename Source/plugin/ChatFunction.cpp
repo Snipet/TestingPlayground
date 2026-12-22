@@ -9,6 +9,7 @@
 
 #include "Product.h"
 
+#include "fminus/Lang.h"
 #include "fsdsp/core/ScopedFtz.h"
 
 #include <algorithm>
@@ -279,7 +280,7 @@ namespace playground
         Patch::Result compiled = Patch::compile(files, rate, false, playing && !pins.empty() ? &pins : nullptr, true, true, samples);
         if (!compiled.patch)
             return fail(std::string(playing ? "The program that plays" : "The editor's files") + " did not compile here, so nothing "
-                        "was called:\n" + compiled.errors.substr(0, kMaxOutput));
+                        "was called:\n" + std::string(lang::headOf(compiled.errors, kMaxOutput)));
         Patch& patch = *compiled.patch;
 
         // What a method runs on: with on: playing, a copy of the state that plays, asked of the audio thread only once
@@ -425,7 +426,7 @@ namespace playground
         else if (o.where != On::function && o.where != On::own && !o.stopped)
             text += "It changed no field of the instance, Shared or Host that trace can read.\n";
         if (text.size() > kMaxOutput)
-            text = text.substr(0, kMaxOutput) + "\n(cut)";
+            text = std::string(lang::headOf(text, kMaxOutput)) + "\n(cut)";
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             addEntry(ChatEntry::Kind::tool, "called " + name + (o.stopped ? ": it stopped" : o.returned ? ": " + o.value : std::string()));

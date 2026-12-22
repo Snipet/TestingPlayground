@@ -21,6 +21,7 @@
 
 #include "dsp/Debug.h"
 #include "dsp/Export.h"
+#include "fminus/Lang.h"
 
 #include "Product.h"
 
@@ -359,7 +360,7 @@ namespace playground
         juce::var block = claude::object({ { "type", "tool_result" }, { "tool_use_id", use.getProperty("id", "") } });
         // `tail` (an export's short CSV, kInlineBytes at most) goes after the cut, whole.
         const auto done = [&](const std::string& text, bool error, const std::string& tail = {}) {
-            const std::string t = (text.size() > kMaxOutput ? text.substr(0, kMaxOutput) + (tail.empty() ? "\n(cut)" : "\n(cut)\n") : text)
+            const std::string t = (text.size() > kMaxOutput ? std::string(lang::headOf(text, kMaxOutput)) + (tail.empty() ? "\n(cut)" : "\n(cut)\n") : text)
                                 + tail;
             block.getDynamicObject()->setProperty("content", juce::String::fromUTF8(t.c_str()));
             if (error)

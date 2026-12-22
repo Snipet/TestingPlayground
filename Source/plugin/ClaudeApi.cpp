@@ -542,8 +542,54 @@ namespace playground::claude
     }
 
     // ---- the message -------------------------------------------------------------------------------------------------
+    bool oneObject(std::string_view t)
+    {
+        if (const std::size_t last = t.find_last_not_of(" \t\n\r"); last == std::string_view::npos || t[last] != '}')
+            return false;                          // told at once: a call's arguments are asked about as they stream
+        const auto space = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; };
+        const auto hex = [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); };
+        std::size_t i = 0;
+        while (i < t.size() && space(t[i]))
+            ++i;
+        if (i == t.size() || t[i] != '{')
+            return false;
+        int depth = 0;
+        char quote = 0;                        // the string `i` is in, by its quote (0: none)
+        for (; i < t.size(); ++i)
+        {
+            const char c = t[i];
+            if (quote != 0)
+            {
+                if (c == quote)
+                    quote = 0;
+                else if (c == '\\')
+                {
+                    if (++i == t.size() || std::string_view("\"\\/bfnrtu'").find(t[i]) == std::string_view::npos)
+                        return false;
+                    if (t[i] == 'u')
+                        for (int k = 0; k < 4; ++k)
+                            if (++i >= t.size() || !hex(t[i]))
+                                return false;
+                }
+            }
+            else if (c == '"' || c == '\'')
+                quote = c;
+            else if (c == '{' || c == '[')
+                ++depth;
+            else if ((c == '}' || c == ']') && --depth == 0)
+                break;
+        }
+        if (i == t.size())
+            return false;                      // it ends inside
+        for (++i; i < t.size(); ++i)
+            if (!space(t[i]))
+                return false;
+        return true;
+    }
+
     // What a usage object says beyond the counts the event reads itself: that it came, the cache writes by lifetime
-    // (usage.cache_creation; without it, all of cache_creation_input_tokens as five minutes'), a provider's own cost.
+    // (usage.cache_creation), a provider's own cost. A total without the split, as message_delta repeats it, keeps the
+    // hour's part said before (none: all of cache_creation_input_tokens is five minutes') and the rest is five minutes'.
     void MessageBuilder::readUsageExtras(const juce::var& u)
     {
         if (!u.isObject())
@@ -557,8 +603,8 @@ namespace playground::claude
         }
         else if (u.hasProperty("cache_creation_input_tokens"))
         {
-            usage_.cacheWrite5m = usage_.cacheWrite;
-            usage_.cacheWrite1h = 0;
+            usage_.cacheWrite1h = std::min(usage_.cacheWrite1h, usage_.cacheWrite);
+            usage_.cacheWrite5m = usage_.cacheWrite - usage_.cacheWrite1h;
         }
         if (const juce::var cost = u.getProperty("cost", juce::var()); cost.isDouble() || cost.isInt() || cost.isInt64())
         {
@@ -579,6 +625,7 @@ namespace playground::claude
         {
             const juce::var message = o->getProperty("message");
             model_ = message.getProperty("model", "").toString().toStdString();
+            readContainer(message);
             const juce::var u = message.getProperty("usage", juce::var());
             usage_.input = static_cast<juce::int64>(u.getProperty("input_tokens", 0));
             usage_.cacheRead = static_cast<juce::int64>(u.getProperty("cache_read_input_tokens", 0));
@@ -705,8 +752,7 @@ namespace playground::claude
                 // Streamed eagerly: the API did not validate the input, so it is parsed strictly here.
                 juce::var input;
                 const bool ok = b.json.empty()
-                                    ? true
-                                    : juce::JSON::parse(juce::String::fromUTF8(b.json.c_str()), input).wasOk();
+                             || (oneObject(b.json) && juce::JSON::parse(juce::String::fromUTF8(b.json.c_str()), input).wasOk());
                 if (b.json.empty())
                     input = juce::var(new juce::DynamicObject());
                 if (!ok || input.getDynamicObject() == nullptr)
@@ -723,6 +769,7 @@ namespace playground::claude
             const juce::var reason = d.getProperty("stop_reason", juce::var());
             if (!reason.isVoid() && !reason.isUndefined())
                 stopReason_ = reason.toString().toStdString();
+            readContainer(d);
             const juce::var u = o->getProperty("usage");
             if (u.hasProperty("output_tokens"))
                 usage_.output = static_cast<juce::int64>(u.getProperty("output_tokens", 0));
@@ -742,11 +789,13 @@ namespace playground::claude
                 usage_.webFetches = static_cast<int>(server.getProperty("web_fetch_requests", 0));
             }
             // With compaction on, the iterations list every sampling step: the top-level counts leave out a
-            // compaction's, so the request's whole cost is their sum.
+            // compaction's, so the request's whole cost is their sum, its cache reads and writes too (nearly all of a
+            // compaction's input is cached). A count no iteration lists stays the top level's.
             const juce::var iterations = u.getProperty("iterations", juce::var());
             if (const auto* its = iterations.getArray(); its != nullptr && !its->isEmpty())
             {
-                int64_t in = 0, out = 0;
+                int64_t in = 0, out = 0, read = 0, write = 0, hour = 0;
+                bool reads = false, writes = false, split = false;
                 int compactions = 0;
                 const juce::var first = its->getFirst();
                 usage_.sent = static_cast<juce::int64>(first.getProperty("input_tokens", 0))
@@ -756,12 +805,29 @@ namespace playground::claude
                 {
                     in += static_cast<juce::int64>(it.getProperty("input_tokens", 0));
                     out += static_cast<juce::int64>(it.getProperty("output_tokens", 0));
+                    read += static_cast<juce::int64>(it.getProperty("cache_read_input_tokens", 0));
+                    write += static_cast<juce::int64>(it.getProperty("cache_creation_input_tokens", 0));
+                    reads = reads || it.hasProperty("cache_read_input_tokens");
+                    writes = writes || it.hasProperty("cache_creation_input_tokens");
+                    if (const juce::var lifetimes = it.getProperty("cache_creation", juce::var()); lifetimes.isObject())
+                    {
+                        split = true;
+                        hour += static_cast<juce::int64>(lifetimes.getProperty("ephemeral_1h_input_tokens", 0));
+                    }
                     compactions += it.getProperty("type", "").toString() == "compaction" ? 1 : 0;
                 }
                 if (compactions > 0)
                 {
                     usage_.input = in;
                     usage_.output = out;
+                    if (reads)
+                        usage_.cacheRead = read;
+                    if (writes)
+                    {
+                        usage_.cacheWrite = write;
+                        usage_.cacheWrite1h = std::min(split ? hour : usage_.cacheWrite1h, write);
+                        usage_.cacheWrite5m = write - usage_.cacheWrite1h;   // a write with no lifetime too
+                    }
                 }
                 usage_.compactions = compactions;
             }
@@ -778,6 +844,13 @@ namespace playground::claude
             if (!errorType_.empty())
                 error_ = errorType_ + ": " + error_;
         }
+    }
+
+    // The container the server tools' code ran in (its id), from message_start's message or message_delta's delta.
+    void MessageBuilder::readContainer(const juce::var& holder)
+    {
+        if (const std::string id = holder.getProperty("container", juce::var()).getProperty("id", "").toString().toStdString(); !id.empty())
+            container_ = id;
     }
 
     juce::var MessageBuilder::content() const
