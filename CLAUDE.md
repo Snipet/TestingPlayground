@@ -216,7 +216,8 @@ place (its `products/<key>.cmake`, and its names in the docs).
   `kPictureHoldSeconds` of its clock after the card closes. Its displays show the GUI sandbox's demo values: nothing
   plays (gui.preview, gui.projects PREVIEW, plugin.projects PREVIEW). **The editor's save** (Cmd-S, PROJECTS' Save:
   `EditorPort::startSave`, `saving`; `Processor::takeSave`,
-  `runSave`, `landSave`) takes what it keeps on the message thread (the draft, the dials, the answers, the MIDI map, the
+  `runSave`, `landSave`) takes what it keeps on the message thread (the draft, the dials (`dialsDue`: those a version's,
+  a preset's or an A/B side's compile on its way will set), the answers, the MIDI map, the
   samples, the project open, its version and `projectOpens_`), reads and writes the file on a thread of its own
   (`saver_`), and lands at poll(): the project open made the one saved unless a project or version was opened meanwhile,
   the same version again included (`projectOpens_`, which an open, a fresh start, a session, the open one deleted and
@@ -256,8 +257,9 @@ place (its `products/<key>.cmake`, and its names in the docs).
   goes to the Reader), held by the processor and read again by `poll()` every `kPresetsPollMs`, at once after this
   processor changed them or the project open, and by a state load (which reads the session's project whole first,
   `restoreProjectBase`: its presets into the cache, so the host's program is the session's as the load returns even in
-  a host just started, and the base the dials are compared with, its version's dials with the preset applied over
-  them, so a session reopened shows its edits as it had them). The current one is the preset applied, else the
+  a host just started, and the base the editor is compared with: its version's files and samples, and its dials with the
+  preset applied over them, so a session reopened shows its edits as it had them; a project renamed in the Finder since
+  is found by its id first, `followRename`). The current one is the preset applied, else the
   first whose dials (every one the program has) are where the dials are (`dialsAgainst`), else none; `edited` the
   applied one's dials moved. A step applies through `applyPreset`, so the dials glide as any host gesture does and
   the edits to the one before are dropped, as the browser drops them. The top bar shows them right of the project's
@@ -273,7 +275,7 @@ place (its `products/<key>.cmake`, and its names in the docs).
   AU and the Standalone; and the host is told with `updateHostDisplay(programChanged)` when it or the names change
   (from `poll()`, never at a state load). `setCurrentProgram` off the message thread, and
   **MIDI's program change** on channel 1 (the synth's: `play()` stores it in an atomic, nothing more), are applied by
-  `poll()`. Never read a project's file in the host's program calls. `plugin.presets` and `gui.presets` check it all. `Source/plugin/ProjectExport` writes a project
+  `poll()`, but for one chosen before a state load, which the load drops. Never read a project's file in the host's program calls. `plugin.presets` and `gui.presets` check it all. `Source/plugin/ProjectExport` writes a project
   as a source .zip (`funk-playground-source`) or a .fmpack (a 20-byte header, then the project's JSON as xz through
   macOS's libcompression, zlib elsewhere; xz read on every platform: Apple's decoder on macOS, `plugin/XzDecode`'s
   vendored XZ Embedded elsewhere, which `plugin.export` XZ holds to the fixtures and on macOS to Apple's; the factory
@@ -478,7 +480,9 @@ place (its `products/<key>.cmake`, and its names in the docs).
   `fromNorm`; `apply` writes the carried values (one gesture each; a slot the host or the user moved since left as it
   is, one that plays its value already not written; only the newest carry writes, and only once), then stores
   `meaningProgram_` (release; `readParameters` and `chatDialValue` read it before the values): keep that order. A state
-  load carries nothing (`compileNow(files, false)`, `adoptMeaning` after `replaceState`). The carrier never calls the
+  load carries nothing (`compileNow(files, false)`, `adoptMeaning` after `replaceState`); one whose program does not
+  compile leaves the values meaning that program's while another plays, so a session saved then is still that state's
+  (`unloaded_`: its files and values) until another program runs. The carrier never calls the
   Compiler (a refine asks under its mutex). chatDialValue says the carried value until `apply` has run, so run_program
   reports what plays. Projects and presets keep a value's name with its number (`projectstore::Dial::label`, an added
   field; a version saved again unchanged gains the names it lacked). `plugin.state` CARRY and `plugin.projects` LABEL
@@ -551,7 +555,9 @@ place (its `products/<key>.cmake`, and its names in the docs).
   (`CompileStatus::assets`; `ChatHost::chatPlaying`, `chatPrevious`: compare's sides, trace's and view_panel's at), a
   version its own (`chatVersionSamples`: `assetsOfVersion`, sharing what the set holds of the same file). previous_run
   is what a run replaced that changed the files or the samples its lines read. The A/B's loudness and a capture's
-  replay take the set as it is (an A/B side and a take keep none of their own): a new path that compiles a program for
+  replay take the set as it is (an A/B side plays with it, and Keep then brings its version's in, `keepAb`, refusing
+  once, in words, while that would drop a sample that neither the version nor the project open holds, `abUnkept`: the
+  undo gives the files back alone; a take keeps none of its own): a new path that compiles a program for
   sound passes its samples. A panel's edit is one only while each sample the program read is the set's of its name
   (`Recipe::samples`, `CompileStatus::samples`). The set is immutable once made (`assets::with`, `without`,
   `renamed`): the processor replaces it whole under `assetsMutex_`, the Compiler's with it. Kept in the session as
@@ -595,7 +601,12 @@ place (its `products/<key>.cmake`, and its names in the docs).
 - **A/B listening** (`plugin/ProcessorAb.cpp`, `EditorPort::ab`, `editor/AbCard.h`): a side plays as a run of its
   files (`Compiler::request`), never a second Engine nor a Patch held back, and the draft stays as it is until a side
   is kept (`keepAb`: its files the draft, an open editor merging them as one undo step; a version's the project open);
-  each side's own dials land by name when its compile does (`abDialsRequest_`, as a version's do). The matched
+  its dials land by name when its compile does (`abDialsRequest_`, as a version's do), never by the carry's slots: each
+  side's own, or the same for both (`AbKept::shared`: every dial of either side, those moved since the program that plays
+  took them as they are now, `abShared`, so one a side lacks or clamps is the other's again as it was). So do the dials
+  of a program that ends it, which its carry would read in a side's slots: a run from elsewhere, or the program before a
+  side that stopped, takes those Close puts back (`abOver`; one with dials of its own, a version or an example, those),
+  and `chatRun` waits for poll() to have set them, so run_program reports what plays. The matched
   loudness is a gain on the Engine's output only (`trimOutput`: after the recorder, before the bypass, so the meters,
   the scopes and a recording are untrimmed), never above 1, keyed by the program that plays (`Engine::playingProgram`,
   the side's request id, published before its compile is offered; a refine of a side takes its new id once poll()
@@ -607,15 +618,16 @@ place (its `products/<key>.cmake`, and its names in the docs).
   program going out is silent (`Engine::outgoing`); Close's and Keep's compile keeps the trims until it lands (that
   program at 1). The loudness is measured again once the dials moved and rested 0.5 s (`abFollowDials`; meanwhile it
   says it is measuring). A program that lands from anything else (a request past the newest known when it began, none
-  of its own, refined or not) ends it, nothing restored, and so does a session loaded (`setStateInformation`: the A/B's
-  waiting request taken back, `Compiler::withdraw`; its program untrimmed at once; poll() ends it); `endAb` puts back
+  of its own, refined or not) ends it, that program playing on, and so does a session loaded (`setStateInformation`: the
+  A/B's waiting request taken back, `Compiler::withdraw`; its program untrimmed at once; poll() ends it); `endAb` puts back
   what played before. A side that stops as it plays (`abStopped`, after its first blocks: the compiler's status keeps
   the request before it, so it is told by `CompileStatus::stoppedProgram`) is said in `AbState::why`: the program the
   compiler plays again is the other side's, which then plays under its new id at its own trim (and its own dials), or
   another's, which ends it; one that stops in its first blocks "stopped as it began", the side before it playing on;
   AbMatch never measures a render that stopped (`Render::stopCall`: unmatched, saying why). Not in the session
-  itself: a session saved while it is on keeps what played before it began (and those dials while each side has its
-  own: `abKept_`, under `programMutex_`). Claude reads it as one line (`ChatHost::chatAb`, under its own mutex:
+  itself: a session saved while it is on, or until Keep's or Close's compile lands, keeps what played before it began at
+  the dials Close puts back (`abKept_`, `stateNorms`, under `programMutex_`: never a side's values in its slots).
+  Claude reads it as one line (`ChatHost::chatAb`, under its own mutex:
   get_status and plugin_state); keeping and switching are the user's.
 - Nothing steps: a program swap crossfades (the effect) or fades the old program's voices over 20 ms (the synth: the
   held keys start again on the new one), a steal fades over 2 ms, a real dial glides over 20 ms as a stream, the

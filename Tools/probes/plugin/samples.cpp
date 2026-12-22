@@ -23,12 +23,20 @@
 //             saving it as it is adds none, opening it makes them the plugin's, the edited mark follows them; compare's
 //             sides each with their own (a version's, what plays, previous_run after a run that changed only a
 //             sample); a .fmpack and a .zip carry them out and back
+//   KEEP      an A/B's side kept is its version with its samples and MIDI mappings, as when it is opened: version 1 (its
+//             kick, a mapping of its dial) against the editor's (a snare, the kick removed), kept without having played,
+//             and after it played (on the snare's set: no kick); each time the kick is the plugin's and the program that
+//             plays reads it, the mapping is there, the project reads unedited, and a save adds no version. A snare no
+//             version holds: the first Keep refuses, naming it and changing nothing, the next keeps; one saved in the
+//             project open: kept at once
 //   TARGET    compare's wav: (a target sound): a WAV on this Mac by its path, against the program that plays it,
 //             identical bits; one of the program's samples by its name the same; a 44.1 kHz file resampled to the
 //             render's 48 kHz, its spectra's centroids side by side; with a picture, a 12 s file cut to 10 s, saying so;
 //             refused in words: a path not whole, a file that is not there, a sample the program lacks, no program on
 //             either side, b_rate, try_edits on it; a path told from a sample's name alike on every platform (a
 //             Windows path, a drive's or a share's, is a path, never a sample looked up)
+//   TOGETHER  samples added on one thread while others are removed on another (the user's drop, Claude's delete_file):
+//             none said added is lost, none said removed is back
 //   CAPTURE   a recording of a program that reads a sample (the synth's player from its note-on, the effect's input
 //             with a frame of it added) replays bit for bit: the take's replay line compiles with the samples
 //   TOOLS     write_file's path adds one (its name tidied), get_status lists it (and which the program reads),
@@ -56,12 +64,14 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <memory>
 #include <numbers>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <vector>
 
@@ -220,6 +230,8 @@ namespace
                           "            pos = pos + 1 < s.frames + 2400 ? pos + 1 : 0;\n        }\n"
                           "    }\n};\n";
     }
+
+    constexpr int kTogetherRounds = 1500;            // TOGETHER's
 
     pg::Sources withLibrary(const std::string& program) { return pg::withLibraryIncludes(pg::singleFile(program)); }
 
@@ -705,6 +717,49 @@ PROBE(plugin, samples)
         (void)ps::remove("Drum Kit");
     }
 
+    // ---- KEEP --------------------------------------------------------------------------------------------------------
+    {
+        pg::Processor p;
+        p.setRateAndBufferSizeDetails(48000.0, kBlock);
+        p.prepareToPlay(48000.0, kBlock);
+        pg::EditorPort& port = p.editorPort();
+        std::string why;
+        const std::string snare = writeFile(dir, "snare.wav", floatWav(hit(1200), 48000)).getFullPathName().toStdString();
+        const pg::Sources one = withLibrary(player("kick.wav")), two = withLibrary(player("snare.wav"));
+        const ps::VersionMidi midi{ { { "level", 2, 74, false } } };
+        const pg::Assets kicks = pg::assets::with(nullptr, pg::assetfiles::make(nullptr, "kick.wav", floatWav(kick, 48000), why));
+        P.eq("keep.setup", ps::saveVersion("Kept Kit", one, 0, {}, {}, midi, kicks.get(), &why) && port.addAssets({ snare }, why) == 1 ? 1 : 0, 1);
+        const auto kept = [&](const std::string& row) {
+            const bool ok = port.keepAb(1, why);
+            p.settle();
+            const std::vector<pg::AssetEntry> now = port.assets();
+            const std::vector<pg::midilearn::Mapping> maps = port.midi().mappings;
+            pg::SavedVersion saved;
+            P.eq(row + "_samples", ok && now.size() == 1 && now[0].name == "kick.wav" && now[0].used ? 1 : 0, 1);
+            P.eq(row + "_midi", maps == midi.mappings ? 1 : 0, 1);
+            P.eq(row + "_unedited", port.project().name == "Kept Kit" && port.project().version == 1 && !port.project().edited
+                                        && port.saveVersion("Kept Kit", saved, why) && saved.unchanged ? 1 : 0, 1);
+        };
+        run(p, two);
+        P.eq("keep.begun", port.startAb("Kept Kit", 0, 1, why) ? 1 : 0, 1);
+        P.eq("keep.unkept_said", !port.keepAb(1, why) && why.find("no version holds the sample snare.wav") != std::string::npos ? 1 : 0, 1);
+        P.eq("keep.unkept_stays", port.ab().on && port.draft().files == two && port.assets().size() == 1 && port.assets()[0].name == "snare.wav"
+                                      && port.midi().mappings.empty() ? 1 : 0, 1);
+        kept("keep.not_played");
+        // Again from the snare's program, version 1 played first: a side plays with the samples as they are (no kick).
+        (void)port.removeAsset("kick.wav", why);
+        (void)port.addAssets({ snare }, why);
+        (void)port.forgetAllMidi();
+        run(p, two);
+        pg::SavedVersion other;
+        bool played = port.saveVersion("Other Kit", other, why) && port.startAb("Kept Kit", 0, 1, why);
+        port.playAb(1);
+        p.settle();
+        played = played && port.ab().playing == 1 && port.running() == one && port.assets().size() == 1 && !port.assets()[0].used;
+        P.eq("keep.played_without", played ? 1 : 0, 1);
+        kept("keep.played");
+    }
+
     // ---- TARGET ------------------------------------------------------------------------------------------------------
     {
         pg::Processor p;
@@ -775,6 +830,48 @@ PROBE(plugin, samples)
         P.eq("target.refused_b_rate", has(refusal("wav:kick.wav", "editor", { { "b_rate", 96000 } }), "b_rate takes no target sound") ? 1 : 0, 1);
         P.eq("target.refused_try_edits", has(refusal("editor", "wav:kick.wav", { { "try_edits", juce::Array<juce::var>{} } }),
                                              "try_edits apply to b, which is the target sound") ? 1 : 0, 1);
+    }
+
+    // ---- TOGETHER ----------------------------------------------------------------------------------------------------
+    {
+        // Samples removed on one thread while others are added on another: every one said added is in the set, and none
+        // said removed is.
+        pg::Processor p;
+        pg::EditorPort& port = p.editorPort();
+        std::string why;
+        std::vector<std::string> gone, come;
+        for (int k = 0; k < 3; ++k)
+        {
+            gone.push_back(writeFile(dir, "gone" + std::to_string(k) + ".wav", floatWav(hit(64), 48000)).getFullPathName().toStdString());
+            come.push_back(writeFile(dir, "come" + std::to_string(k) + ".wav", floatWav(hit(64), 48000)).getFullPathName().toStdString());
+        }
+        int lost = 0, back = 0;
+        for (int round = 0; round < kTogetherRounds; ++round)
+        {
+            (void)port.addAssets(gone, why);
+            std::atomic<int> ready{ 0 };
+            std::thread other([&] {
+                std::string w;
+                for (++ready; ready.load() < 2;) {}
+                for (int k = 0; k < 3; ++k)
+                    (void)port.removeAsset("gone" + std::to_string(k) + ".wav", w);
+            });
+            for (++ready; ready.load() < 2;) {}
+            const int added = port.addAssets(come, why);
+            other.join();
+            int has = 0;
+            for (const pg::AssetEntry& e : port.assets())
+                ++(e.name.rfind("come", 0) == 0 ? has : back);
+            lost += added - has;
+            for (int k = 0; k < 3; ++k)
+            {
+                (void)port.removeAsset("come" + std::to_string(k) + ".wav", why);
+                (void)port.removeAsset("gone" + std::to_string(k) + ".wav", why);
+            }
+        }
+        std::printf("together: %d rounds, %d added lost, %d removed back\n", kTogetherRounds, lost, back);
+        P.eq("together.added_stay", lost, 0);
+        P.eq("together.removed_gone", back, 0);
     }
 
     // ---- CAPTURE: a recording of a program that plays a sample ---------------------------------------------------------

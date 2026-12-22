@@ -607,6 +607,26 @@ PROBE(plugin, projects)
         st = d.editorPort().project();
         std::printf("session: %s v%d, preset %s\n", st.name.c_str(), st.version, st.preset.c_str());
         P.eq("session.keeps_it", st.name == "glass bloom" && st.version == 5 && st.preset == "Dark" && !st.edited ? 1 : 0, 1);
+        // One saved with changes no version holds opens with them, edited (a dial's: plugin.presets); not once the
+        // version's own files are back.
+        {
+            pg::Processor f;
+            f.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+            f.poll();
+            const pg::Draft whole = f.editorPort().draft();
+            pg::Draft more = whole;
+            more.files[0].text += "// not saved\n";
+            f.editorPort().setDraft(more);
+            juce::MemoryBlock unsaved;
+            f.getStateInformation(unsaved);
+            pg::Processor g;
+            g.setStateInformation(unsaved.getData(), static_cast<int>(unsaved.getSize()));
+            const pg::ProjectState opened = g.editorPort().project();
+            P.eq("session.unsaved_edited", opened.name == "glass bloom" && opened.version == 5 && opened.edited && opened.changed
+                                               && g.editorPort().draft().files == more.files ? 1 : 0, 1);
+            g.editorPort().setDraft(whole);
+            P.eq("session.unsaved_undone", !g.editorPort().project().edited && !g.editorPort().project().changed ? 1 : 0, 1);
+        }
         // A session from before projects: <PROGRAM preset="...">.
         const std::unique_ptr<juce::XmlElement> xml = juce::AudioProcessor::getXmlFromBinary(state.getData(), static_cast<int>(state.getSize()));
         juce::XmlElement* program = xml != nullptr ? xml->getChildByName("PROGRAM") : nullptr;
@@ -1351,6 +1371,48 @@ PROBE(plugin, projects)
                                                       && port.project().name == "Twin A" && port.project().version == 1
                                                       && !port.project().edited
                                                       && port.draft().files[0].text.find("// six") == std::string::npos ? 1 : 0, 1);
+        // A version opened and saved, and a preset saved of it, before its compile has landed: its own dials, never those
+        // of the program that played before it; and a fresh start saved so: its defaults.
+        {
+            pg::Processor q;
+            pg::EditorPort& qp = q.editorPort();
+            const auto dialed = [](const std::string& params) {
+                return pg::singleFile(pg::product::kIsInstrument
+                    ? "module Voice\n{\n" + params + "    bool process(float* restrict left, float* restrict right, int n) { return false; }\n};\n"
+                    : "module Effect\n{\n" + params + "    void process(float* restrict left, float* restrict right, int n) {}\n};\n");
+            };
+            const std::string mix = "    param float mixed [[fminus::range(0, 10)]] [[fminus::default(3)]];\n",
+                              tone = "    param float toned [[fminus::range(0, 10)]] [[fminus::default(4)]];\n";
+            const pg::Sources one = dialed(mix), two = dialed(mix + tone);
+            bool ok = ps::saveVersion("Turned", one, 0, { { "mixed", 8.0f } }, {}, {}, nullptr, &w).has_value()
+                   && ps::saveVersion("Turned", two, 0, { { "mixed", 1.0f }, { "toned", 2.0f } }, {}, {}, nullptr, &w).has_value()
+                   && qp.openProject("Turned", 2, w);
+            q.settle();
+            const auto at = [](const std::vector<ps::Dial>& dials, const std::string& name) {
+                for (const ps::Dial& d : dials)
+                    if (d.name == name)
+                        return static_cast<double>(d.value);
+                return -1.0;
+            };
+            ok = ok && qp.openProject("Turned", 1, w) && qp.savePreset("Early", w) && qp.startSave("Turned", w);
+            q.settle();
+            q.settle();
+            const std::optional<ps::Project> turned = ps::load("Turned");
+            const ps::Preset* early = turned ? turned->preset("Early") : nullptr;
+            P.eq("async.opened_then_saved", ok && turned && turned->latest().number == 3 && turned->latest().files == one ? 1 : 0, 1);
+            P.near("async.opened_then_saved_dial", turned ? at(turned->latest().dials, "mixed") : -1.0, 8.0, 1e-3);
+            P.near("async.opened_then_preset_dial", early != nullptr ? at(early->dials, "mixed") : -1.0, 8.0, 1e-3);
+            P.eq("async.opened_then_saved_only_its", turned && at(turned->latest().dials, "toned") == -1.0 && !qp.project().dialsEdited ? 1 : 0, 1);
+            qp.startAfresh(two, "a probe's program");
+            const bool fresh = qp.startSave("Fresh", w);
+            q.settle();
+            q.settle();
+            const std::optional<ps::Project> made = ps::load("Fresh");
+            P.near("async.fresh_saved_first", fresh && made ? at(made->latest().dials, "mixed") : -1.0, 3.0, 1e-3);
+            P.near("async.fresh_saved_second", fresh && made ? at(made->latest().dials, "toned") : -1.0, 4.0, 1e-3);
+            for (const char* n : { "Turned", "Fresh" })
+                (void)qp.deleteProject(n, w);
+        }
         // A processor that goes while a save is in flight and one more was asked for: both saved, in turn.
         {
             pg::Processor q;

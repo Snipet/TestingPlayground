@@ -521,7 +521,8 @@ namespace playground
                     {
                         out += std::string(k.name) + ": " + dialText(b, was[static_cast<std::size_t>(o)], beforeOptions[static_cast<std::size_t>(o)])
                              + " -> " + dialText(k, after, options[i]) + " (moved from dial " + std::to_string(o + 1) + " to "
-                             + std::to_string(c + 1) + ": its default)\n";
+                             + std::to_string(c + 1)
+                             + (std::fabs(after - k.def) <= 1.0e-4f * std::fabs(k.max - k.min) ? ": its default)\n" : ")\n");
                         break;
                     }
             }

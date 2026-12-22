@@ -136,11 +136,15 @@
 //                     loudness. startAb() begins one (A plays first, unless B is what plays already), setAbSides()
 //                     changes its sides, playAb() plays a side, setAbOwnDials() gives each side its own dials (a
 //                     version's saved ones, Current's as they were; each side's moves kept while it lasts) or the same
-//                     dials for both, setAbMatch() turns the matched loudness on or off. keepAb() makes a side current
-//                     (its files the draft: an open editor merges them as one undo step; a version's the project open)
-//                     and ends it; endAb() ends it as it was before: what played then plays again, and its dials
-//                     when each side had its own. A program that runs from elsewhere (Claude's, a session loaded) ends
-//                     it too (AbState::ended says so). abRevision() is ab().revision, cheaply
+//                     dials for both (by name: one a side lacks keeps its value for the other), setAbMatch() turns the
+//                     matched loudness on or off. keepAb() makes a side current (its files the draft: an open editor
+//                     merges them as one undo step; a version's the project open, its samples and MIDI learn's
+//                     mappings with it, as openProject() brings them: the undo gives the files back alone, so while a
+//                     sample would go that neither that version nor the project open holds, the first call refuses,
+//                     saying so, and the next keeps) and ends it; endAb() ends it as it was before: what played then
+//                     plays again, and its dials when each side had its own. A program that runs from elsewhere
+//                     (Claude's, a session loaded) ends it too (AbState::ended says so), a run at the dials endAb()
+//                     puts back. abRevision() is ab().revision, cheaply
 //   chat()            the chat with Claude (ChatPort.h)
 //   windowButtons()   the Standalone's own window: its buttons over the top bar, their place, its drag (below)
 //   devices()         the Standalone's audio and MIDI devices (DevicePort.h), for the settings card; null in a host
@@ -407,9 +411,10 @@ namespace playground
         int latest = 0;                          // the project's newest
         std::string preset;                      // the preset applied last ("" for none)
         bool edited = false;                     // the editor's files (or the samples) differ from that version's
-        bool changed = false;                    // the editor's files differ from those last opened, saved or loaded
-                                                 // (a version, an example, the session, a new instance's Init), with a
-                                                 // project open or not: what loading another would lose
+        bool changed = false;                    // the editor's files (or the samples) differ from those last opened or
+                                                 // saved (a version, an example, a new instance's Init; a session's:
+                                                 // the version it names, else the files it came with), with a project
+                                                 // open or not: what loading another would lose
         bool dialsEdited = false;                // a dial moved from the preset's (or the version's) value
     };
 

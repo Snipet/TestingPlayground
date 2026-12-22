@@ -228,10 +228,10 @@ namespace playground
         const auto fail = [](std::string why) { return ProjectAnswer{ false, std::move(why), {}, false }; };
         const std::optional<Journal::Who> who =
             call.desktop ? std::nullopt : std::optional<Journal::Who>(Journal::Who::chat);
-        // An A/B plays a side's files and dials while the editor keeps its own (ProcessorAb.cpp), and until Keep's or
-        // Close's compile lands what plays is still a side's: a save would keep the editor's files with a side's dials,
-        // and a preset would move dials the A/B puts back. The user cannot save then either (the A/B card is modal);
-        // an open ends it, as any program that lands does.
+        // An A/B plays a side's files and dials while the editor keeps its own (ProcessorAb.cpp): a save would keep the
+        // editor's files with a side's dials, and a preset would move dials the A/B puts back. The user cannot save then
+        // either (the A/B card is modal). Until Keep's or Close's compile lands what plays is still a side's, so these
+        // wait for it too; an open ends it, as any program that lands does.
         if (call.action != A::open && call.action != A::list && (ab_.st.on || abEnding_ != 0))
         {
             const std::string none = call.action == A::applyPreset ? "Not applied: " : "Nothing was saved: ";
@@ -379,7 +379,7 @@ namespace playground
                 if (old && !call.replace)
                     return fail(inQuotes(st.name) + " has a preset " + inQuotes(old->name) + " already (saved " + dateOf(old->savedMs)
                                 + "): nothing was saved. Choose another name, or pass replace: true if the user asked to replace it.");
-                const std::vector<projectstore::Dial> now = dialsNow();
+                const std::vector<projectstore::Dial> now = dialsDue(draft().files);
                 if (!savePresetAs(name, who, why))
                     return fail("Nothing was saved: " + why + ".");
                 std::string text = (old ? "Replaced the preset " : "Saved the preset ") + inQuotes(old ? old->name : name) + " of "
