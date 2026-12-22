@@ -262,7 +262,10 @@ namespace playground::ui
         void endCategory();
         void dropOn(int group);                          // the projects dragged, onto a group
         void showMenu(Menu m, int row, funkgui::Point at);
-        void menuChosen(Menu m, int row, int id, const std::vector<std::string>& names, const std::vector<std::string>& choices);
+        void menuChosen(Menu m, int version, int id, const std::vector<std::string>& names, const std::vector<std::string>& choices);
+        int rowIn(const std::string& project, const std::string& group) const noexcept;   // its row in the group of that key,
+                                                         // else any row of it (-1: none shown)
+        void anchorAt(int row);                          // a Shift-click chooses from that row's project (none for a header)
         std::vector<std::string> targets(int row) const; // the projects a row's menu or drag acts on (the chosen ones,
                                                          // when the row is one of them)
         std::string homeName() const;                    // the field for the program open: its project's (copy's), else its title
@@ -300,7 +303,8 @@ namespace playground::ui
         std::string chosenName_;                         // the chosen project ("" for none)
         std::string chosenGroup_;                        // the key of the group it was chosen in (a favourite has two)
         std::vector<std::string> selected_;              // the projects chosen, the chosen one among them
-        int anchor_ = -1;                                // the row a Shift-click chooses from
+        std::string anchorName_, anchorGroup_;           // the project a Shift-click chooses from, the last one clicked,
+                                                         // and its group's key (its row moves with the order, a fold)
         std::array<int, 3> chosen_{ -1, -1, -1 };        // the versions' and the presets' (the projects': chosenName_)
         std::array<Scroll, 3> scroll_{};                 // each list's (its offset kept; content and view: scrollOf)
         int barList_ = -1;                               // the list whose thumb is dragged

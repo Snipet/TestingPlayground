@@ -26,7 +26,8 @@
 //            outside closes it and does nothing else; a click on a row applies it
 //   MENU     a right-click on a row: its name, Apply, Category (the presets' categories, None (Uncategorised), New
 //            category...); a category chosen is the preset's (its group changes); New category... names one in the
-//            field (CATEGORY), an empty Return refused, a typed one set; a factory project's Category greyed
+//            field (CATEGORY), an empty Return refused, a typed one set; New category... of another row while one is
+//            named keeps the search as it was (Escape: every row); a factory project's Category greyed
 //   A11Y     the list a group with its search field, a list, its captions and its rows (each "n of 4", the current
 //            "applied"); a row pressed applies it; the header's items: Previous preset, Preset (its value the name, its
 //            place, "edited"), Next preset
@@ -358,6 +359,21 @@ PROBE(gui, presets)
         host.settle();
         P.eq("menu.typed_set", !list.categoryMode() && port.presets("Glass Bloom")[2].category == "Bass" && list.groups().size() == 3
                                    && list.groups()[0].title == "Bass" ? 1 : 0, 1);
+        const std::size_t shown = list.rowList().size();
+        for (const char* preset : { "Dark", "Bright" })
+        {
+            row = list.centreOfRow(list.rowOf(preset), W, H);
+            host.click(row.x, row.y, ctrl());
+            host.settle();
+            (void)host.chooseMenuItem("New category...");
+            host.settle();
+            if (preset[0] == 'D')
+                host.keys("P,a,d,s");
+        }
+        const bool naming = list.categoryMode();
+        host.keys("escape");
+        host.settle();
+        P.eq("menu.new_twice", naming && !list.categoryMode() && list.search().empty() && list.rowList().size() == shown ? 1 : 0, 1);
 
         // ---- A11Y ----
         const std::vector<funkgui::A11yItem> items = host.accessibility();

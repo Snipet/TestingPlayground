@@ -449,6 +449,16 @@ PROBE(gui, factory)
         host.keys("down");
         host.settle();
         P.eq("action.keys_reach", b.noteFocused() && b.chosenProject().empty() ? 1 : 0, 1);
+        // Closed and opened again: the keys start afresh (Return says no yes left over), and reach it again.
+        host.keys("escape");
+        host.settle();
+        panel.openProjects();
+        host.tick(2);
+        host.settle();
+        P.eq("action.reopened_afresh", b.isOpen() && !b.noteFocused() && home.site->count() == 0 ? 1 : 0, 1);
+        host.keys("down");
+        host.settle();
+        P.eq("action.keys_reach_again", b.noteFocused() ? 1 : 0, 1);
         host.keys("return");
         host.settle();
         P.eq("action.yes", tickUntil(host, [&] { return fsx::process() != nullptr && fsx::process()->state().answer == fsx::Answer::yes; }) ? 1 : 0, 1);

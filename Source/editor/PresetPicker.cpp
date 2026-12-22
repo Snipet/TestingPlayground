@@ -383,7 +383,8 @@ namespace playground::ui
                 setCategory(name, {});
             else if (id == kNewCategory)
             {
-                searchKept_ = field_.buffer;
+                if (!categoryMode_)
+                    searchKept_ = field_.buffer;         // another row's while one is named: the search is kept already
                 categoryMode_ = true;
                 categoryOf_ = name;
                 field_.set({}, kMaxCategoryLength);

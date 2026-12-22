@@ -45,6 +45,11 @@
 //   OUTSIDE   a press outside the card closes it as Close does: one on its edge does not, nor a drag that ends outside;
 //             with Delete asked, a double-click outside closes it, deletes nothing and reaches nothing (the pill under
 //             it opens no card), the question withdrawn after; the focus where Close leaves it
+//   ASK       a question asked is answered for what it named alone: the row menu's Delete asks its own although Delete
+//             was asked of a version (nothing deleted); Cmd-click taking the chosen project out withdraws it, and so does
+//             a press on one of several chosen; the anchor of a Shift-click stays the project clicked last when the order
+//             turns around or a star moves its row; a version's menu compares the version it named and a category's
+//             Rename... gives its title, the lists read again while it was open
 //   A11Y      a group item a group shown (in the projects' list), its header a toggle (checked while open) and its
 //             rows in it, each row's star a toggle in its row; the search a text field, the tag and the order combo
 //             boxes; a header pressed folds its group and a star pressed stars
@@ -53,7 +58,9 @@
 //             PROJECTS (one view), another opens it
 //   EXPORT    a project's category goes out with its export and comes back with its import (.fmpack and .zip); the
 //             factory projects carry theirs (their info's); EXPORT offers a project's own category as a pill, and
-//             lights the kind's for one kept in another case (writing nothing)
+//             lights the kind's for one kept in another case (writing nothing); sixteen long tags, and one that holds a
+//             comma, kept as they are with nothing typed (nothing said), the latter while the description is edited; edits
+//             it cannot keep (the project deleted meanwhile) hold it open once, saying why, and closing again leaves them
 //   BULK      three chosen, Export...: EXPORT for the three (the bulk card), one .zip asked for under a free name, its
 //             progress while the job runs (EXPORTING in the status), then "Exported 3 projects to"; the bundle's path
 //             again refused (an export never replaces a file), the file as it was; Cancel while it runs: no file; the
@@ -73,6 +80,7 @@
 #include "FactorySet.h"
 #include "Probe.h"
 
+#include "editor/DiffCard.h"
 #include "editor/Explorer.h"
 #include "editor/ExportCard.h"
 #include "editor/Panel.h"
@@ -1366,6 +1374,152 @@ PROBE(gui, projects)
             host.resize(pg::ui::kDefaultWidth, pg::ui::kDefaultHeight);
             host.settle();
         }
+    }
+
+    // ---- ASK: a question, an anchor and a menu's answer are of what they named -------------------------------------------
+    {
+        std::string why;
+        pg::SavedVersion saved;
+        const std::vector<std::string> asks{ "Ask 1", "Ask 2", "Ask 3", "Ask 4" };
+        bool made3 = true;
+        const auto save = [&](const std::string& name) {
+            pg::Draft next = port.draft();
+            next.files[0].text += "// " + name + " again\n";
+            port.setDraft(next);
+            return port.saveVersion(name, saved, why);
+        };
+        for (const std::string& n : asks)
+            for (int k = 0; k < 3; ++k)
+                made3 = save(n) && made3;
+        P.eq("ask.setup", made3 && saved.number == 3 ? 1 : 0, 1);
+        panel.openProjects();
+        host.settle();
+        const auto versionRow = [&](int number) {
+            for (std::size_t i = 0; i < b.versionList().size(); ++i)
+                if (b.versionList()[i].number == number)
+                    return b.centreOfRow(BL::versions, static_cast<int>(i), W, H);
+            return funkgui::Point{ -1.0e4f, -1.0e4f };
+        };
+        const auto askVersion2 = [&] {
+            const funkgui::Point v2 = versionRow(2);
+            host.click(v2.x, v2.y);
+            host.settle();
+            drive.clickRect(b.places(W, H).remove);
+            return b.removeLabel() == "Delete it" && b.why().find("v2 of") != std::string::npos;
+        };
+        const auto whole = [&](const std::string& name) {
+            const pg::ProjectDetail pd = port.projectPolled(name);
+            return pd.exists && pd.versions.size() == 3;
+        };
+        // Delete asked of a version, then the row menu's Delete: the project's own question, nothing deleted.
+        drive.clickName("Ask 1");
+        const bool armed = askVersion2();
+        drive.clickName("Ask 1", ctrl());
+        const bool picked = host.chooseMenuItem("Delete");
+        host.settle();
+        std::printf("ask: %s\n", b.why().c_str());
+        P.eq("ask.menu_delete_asks", armed && picked && whole("Ask 1") && b.removeLabel() == "Delete it"
+                                         && b.why().find("\"Ask 1\", every version") != std::string::npos ? 1 : 0, 1);
+        // Cmd-click takes the chosen project out: the question about its version goes with it.
+        drive.clickName("Ask 1");
+        drive.clickName("Ask 2", cmd());
+        const bool armed2 = askVersion2();
+        drive.clickName("Ask 2", cmd());
+        P.eq("ask.cmd_out_withdraws", armed2 && b.chosenProject() == "Ask 1" && b.removeLabel() != "Delete it" ? 1 : 0, 1);
+        drive.clickRect(b.places(W, H).remove);
+        P.eq("ask.cmd_out_nothing_deleted", whole("Ask 1") && whole("Ask 2") ? 1 : 0, 1);
+        // A press on one of several chosen (the start of a drag): the same.
+        drive.clickName("Ask 1");
+        drive.clickName("Ask 2", cmd());
+        const bool armed3 = askVersion2();
+        const funkgui::Point one = drive.at(b.rowOf("Ask 1"));
+        host.press(one.x, one.y);
+        P.eq("ask.press_withdraws", armed3 && b.removeLabel() != "Delete it" && b.why().empty() ? 1 : 0, 1);
+        host.release();
+        host.settle();
+
+        // The anchor: the project clicked last, wherever the order or a star puts its row.
+        const auto reversed = [&] {
+            drive.clickRect(b.places(W, H).sort);
+            const bool ok = host.chooseMenuItem("Reversed");
+            host.settle();
+            return ok;
+        };
+        drive.clickName("Ask 2");
+        const bool turned = reversed();
+        drive.clickName("Ask 3", shift());
+        P.eq("ask.anchor_reversed", turned && b.selection() == std::vector<std::string>{ "Ask 3", "Ask 2" } ? 1 : 0, 1);
+        (void)reversed();
+        drive.clickName("Ask 2");
+        drive.star(b.rowOf("Ask 2"));                    // FAVOURITES a row longer, over every row below it
+        drive.clickName("Ask 3", shift());
+        P.eq("ask.anchor_starred", b.selection() == std::vector<std::string>{ "Ask 2", "Ask 3" } ? 1 : 0, 1);
+        drive.star(b.rowOf("Ask 2"));
+        drive.clickName("Ask 1");
+
+        // A version's menu open while a version lands on top: it compares the one it named with the one before that.
+        const funkgui::Point v2 = versionRow(2);
+        host.click(v2.x, v2.y, ctrl());
+        const bool named = host.pendingMenu() != nullptr && host.pendingMenu()->items[0].label == "v2";
+        const bool landed = save("Ask 1");
+        b.reread();
+        const bool compared = host.chooseMenuItem("Compare with the version before");
+        host.settle();
+        const pg::ui::DiffCard& dc = panel.compareCard();
+        std::printf("ask: v%d with v%d\n", dc.side(0), dc.side(1));
+        P.eq("ask.menu_version_named", named && landed && compared && dc.isOpen() && dc.side(0) == 1 && dc.side(1) == 2 ? 1 : 0, 1);
+        host.keys("escape");
+        host.settle();
+        panel.openProjects();
+        host.settle();
+        // A category's menu open while a group comes before it.
+        drive.click(b.headerOf(k1), ctrl());
+        const std::string title = groupOf(b, k1) != nullptr ? groupOf(b, k1)->title : std::string();
+        const bool set = port.setProjectCategory("Ask 4", "Aaa", why);
+        b.reread();
+        const bool renames = host.chooseMenuItem(("Rename " + title + "...").c_str());
+        host.settle();
+        P.eq("ask.menu_rename_named", set && renames && b.categoryMode() && !title.empty() && b.name() == title ? 1 : 0, 1);
+        host.keys("escape");
+        host.settle();
+        b.close();
+        host.settle();
+
+        // EXPORT: the tags kept as they are with nothing typed; edits that cannot be kept.
+        pg::ui::ExportCard& card = panel.exportCard();
+        pg::ProjectInfo info;
+        for (int i = 0; i < 16; ++i)
+            info.tags.push_back("a rather long tag no. " + std::to_string(10 + i));   // 24 characters each
+        const auto openThenEscape = [&](const std::string& typed) {
+            card.open("Ask 2");
+            host.settle();
+            typeText(host, typed);
+            host.keys("escape");
+            host.settle();
+        };
+        const bool long16 = port.setProjectInfo("Ask 2", info, why) && port.projectInfo("Ask 2").tags == info.tags;
+        openThenEscape("");
+        P.eq("ask.export_long_tags", long16 && !card.isOpen() && port.projectInfo("Ask 2").tags == info.tags
+                                         && panel.statusText().find("INFO KEPT") == std::string::npos ? 1 : 0, 1);
+        info.tags = { "warm, wide" };
+        const bool comma = port.setProjectInfo("Ask 2", info, why) && port.projectInfo("Ask 2").tags == info.tags;
+        openThenEscape("");
+        P.eq("ask.export_comma_tag", comma && port.projectInfo("Ask 2").tags == info.tags ? 1 : 0, 1);
+        openThenEscape("Mine");
+        P.eq("ask.export_comma_tag_edit", port.projectInfo("Ask 2").description == "Mine" && port.projectInfo("Ask 2").tags == info.tags
+                                              && panel.statusText().find("INFO KEPT") != std::string::npos ? 1 : 0, 1);
+        card.open("Ask 3");
+        host.settle();
+        const bool gone = port.deleteProject("Ask 3", why);
+        host.settle();
+        typeText(host, "Lost");
+        host.keys("escape");
+        host.settle();
+        std::printf("ask: %s\n", card.why().c_str());
+        P.eq("ask.export_unkept_stays_once", gone && card.isOpen() && card.why().find("Not kept") == 0 && card.info().description == "Lost" ? 1 : 0, 1);
+        host.keys("escape");
+        host.settle();
+        P.eq("ask.export_unkept_closes", !card.isOpen() && panel.statusText().find("INFO NOT KEPT") != std::string::npos ? 1 : 0, 1);
     }
 
     pg::projectstore::setDirectoryForTests({});

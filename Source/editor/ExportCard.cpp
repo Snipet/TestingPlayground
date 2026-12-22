@@ -198,6 +198,7 @@ namespace playground::ui
         want_ = Want::none;
         why_.clear();
         failed_ = false;
+        unkept_.reset();
         read();
         ++revision_;
     }
@@ -223,6 +224,7 @@ namespace playground::ui
             f->allSelected = false;
         category_ = saved_.category;
         genres_ = saved_.genres;
+        shown_ = info();
         versions_ = latest_ = presets_ = 0;
         const std::vector<ProjectEntry> all = readOnly_ ? port_.factoryProjects() : port_.projectsPolled();
         for (const ProjectEntry& e : all)
@@ -238,7 +240,7 @@ namespace playground::ui
     {
         if (!open_ || bulk() || port_.projectsRead() == readSeen_)
             return false;
-        if (!reading_ && !(info() == saved_))
+        if (!reading_ && !(info() == shown_))
         {
             readSeen_ = port_.projectsRead();            // the fields being edited stay as typed
             return false;
@@ -250,11 +252,17 @@ namespace playground::ui
 
     void ExportCard::close()
     {
-        const bool changed = !(info() == saved_);
-        if (!keepInfo())
-            return;                                      // why_ says why; the card stays
+        const ProjectInfo now = info();
+        const bool changed = !(now == shown_);
+        const bool kept = keepInfo();
+        if (!kept && unkept_ != now)
+        {
+            unkept_ = now;                               // the card stays, once, with the edits still in it
+            why_ += " Close again to leave the edits.";
+            return;
+        }
         if (changed)
-            notice_ = "INFO KEPT: " + upper(project_);
+            notice_ = (kept ? "INFO KEPT: " : "INFO NOT KEPT: ") + upper(project_);
         open_ = false;
         ++revision_;
     }
@@ -266,9 +274,11 @@ namespace playground::ui
 
     bool ExportCard::keepInfo()
     {
-        const ProjectInfo now = info();
-        if (locked() || now == saved_)                   // a factory project's info stays as it is (and one not read yet
+        ProjectInfo now = info();
+        if (locked() || now == shown_)                   // a factory project's info stays as it is (and one not read yet
             return true;                                 // has none to keep)
+        if (now.tags == shown_.tags)
+            now.tags = saved_.tags;                      // not edited: as the project has them
         std::string why;
         if (!port_.setProjectInfo(project_, now, why))
         {
@@ -278,6 +288,7 @@ namespace playground::ui
             return false;
         }
         saved_ = port_.projectPolled(project_).info;    // the store keeps what it wrote: no file read
+        shown_ = info();
         return true;
     }
 

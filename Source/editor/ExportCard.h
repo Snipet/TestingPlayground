@@ -9,7 +9,8 @@
 //   VERSIONS     every version the project keeps, or the newest only
 //   Export source (.zip)       the code, a README and project.json, to read and edit anywhere
 //   Export package (.fmpack)   everything in one compressed file, for another playground's PROJECTS, Import...
-//   Done         or Escape: the info kept with the project (when it changed), the card closed
+//   Done         or Escape: the info kept with the project (when a field was edited), the card closed. Edits that cannot
+//                be kept hold it open once, saying why; closing again leaves them
 // An export keeps the info first, then asks the Panel for a save chooser (takeWant); the Panel writes the file and says
 // how it went (exported). Tab moves between the fields; Return to the next. While it is open it takes every pointer
 // event and key. A factory project's (isFactoryName) is read-only: its info shown as it is, no field or pill taking an
@@ -39,6 +40,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -49,7 +51,8 @@ namespace playground::ui
     public:
         static constexpr uint32_t kA11yBase = 0x7FFD0000u;   // its accessibility ids, past every item's
         static constexpr const char* kReading = "Reading the project...";   // its line while reading()
-        static constexpr int kDescriptionLength = 600, kAuthorLength = 60, kTagsLength = 200;
+        static constexpr int kDescriptionLength = 600, kAuthorLength = 60;
+        static constexpr int kTagsLength = 16 * 24 + 15 * 2;   // all a project keeps (projectstore::kMaxTags, kMaxTag), ", " between
         static constexpr std::array<const char*, 12> kInstrumentCategories{ "Bass", "Lead", "Pad", "Keys", "Pluck", "Bell",
                                                                             "Brass", "Strings", "Arp", "Drums", "FX", "Other" };
         static constexpr std::array<const char*, 12> kEffectCategories{ "Reverb", "Delay", "Modulation", "Filter", "Distortion",
@@ -67,7 +70,7 @@ namespace playground::ui
         bool isOpen() const noexcept { return open_; }
         void open(const std::string& project);           // its info and versions read (the store's cache)
         void open(const std::vector<std::string>& projects);   // one: open(project); more: the bulk card
-        void close();                                    // the info kept when it changed
+        void close();                                    // the info kept when a field was edited
         // While open, each frame: once the store's Reader has read a file (EditorPort::projectsRead), the info again from
         // the cache: a project it lacked when the card opened is filled in, one another process changed shows as it is
         // now, unless the fields have been edited since (they stay as typed). Whether it changed.
@@ -121,7 +124,7 @@ namespace playground::ui
         void focusOn(Field f);
         void read();                                      // its info and counts, from the store's cache
         bool locked() const noexcept { return readOnly_ || reading_ || bulk(); }   // no field takes an edit
-        bool keepInfo();                                  // setProjectInfo when it changed; false, with why_, on failure
+        bool keepInfo();                                  // setProjectInfo when a field was edited; false, with why_, on failure
         void ask(Want w);
 
         EditorPort& port_;
@@ -137,6 +140,9 @@ namespace playground::ui
         uint64_t readSeen_ = 0;                           // EditorPort::projectsRead when it read the cache
         int versions_ = 0, latest_ = 0, presets_ = 0;
         ProjectInfo saved_;                               // as it was read or last kept
+        ProjectInfo shown_;                               // ... as the fields give it with nothing typed since (a tag that
+                                                          // holds a comma reads as two there)
+        std::optional<ProjectInfo> unkept_;               // the edits the last close could not keep: the next leaves them
         funkgui::text::LineEdit description_, author_, tags_;
         std::string category_;
         std::vector<std::string> genres_;
