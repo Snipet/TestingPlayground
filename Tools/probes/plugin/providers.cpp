@@ -23,8 +23,9 @@
 //             Responses API alone serves, none that calls no tools); a key refused for its shape
 //   LOCAL     Ollama on this Mac, chosen after a Stop: its list read all the same; the first it lists taken; no key,
 //             no Authorization; the prompt's short form (its context unsaid); calls sent
-//             whole without an index and a "stop" after them still run; a server that read far less than was sent is
-//             noted once
+//             whole without an index and a "stop" after them still run, and so do two streamed under one index with ids
+//             of their own (a call whose every piece has a new id stays one); a server that read far less than was sent
+//             is noted once
 //   PICTURES  a model that refuses a picture: the request made again with a line of text in its place, a note, and
 //             the model takes none from then on
 //   LIMITS    an answer cut at its length: the turn goes on with the plugin's line, naming the server's limit (no
@@ -64,7 +65,8 @@
 //             includeThoughts, nothing when none is chosen); through the agent: the provider's note, the default shown
 //             and nothing sent, a level chosen sent and kept per provider and model (chat.json, and a new processor's
 //             turn), OpenRouter's reasoning_details shown once and never kept, a model's refusal (a canned 400: OpenAI's,
-//             Gemini's) asked again at once without the level, its pills gone for the session, a note, no failed turn
+//             Gemini's; OpenAI's of a level beside the tools, which names the Responses API too, the model kept) asked
+//             again at once without the level, its pills gone for the session, a note, no failed turn
 //   REDIRECT  the real transport (ClaudeApi.cpp) against two servers of the probe's own on 127.0.0.1: a 307 from
 //             the first is returned as it came, its location said, and the second is never reached
 //   TRANSPORT the real transport against the probe's own server: an https:// address is spoken to in TLS (its first
@@ -624,6 +626,55 @@ PROBE(plugin, providers)
         for (const pg::ChatEntry& e : t.entries)
             cut += e.kind == pg::ChatEntry::Kind::note && has(e.text, "cut the conversation") ? 1 : 0;
         P.eq("local.cut_noted_once", cut, 1);
+        // Two calls under index 0, told apart by their ids alone; then one call each of whose pieces has an id of its own.
+        const int parallel = script->postCount();
+        script->add(stream(fake::OpenAiSse("qwen-probe:32b")
+                               .call(0, "call_a", "read_file", "{\"name\": \"program.fm\"}")
+                               .call(0, "call_b", "get_status", "{}")
+                               .finish("tool_calls").usage(2048, 30).done().str()));
+        script->add(stream(fake::OpenAiSse("qwen-probe:32b").text("Read.").finish("stop").usage(2048, 10).done().str()));
+        agent.send("read it and look");
+        agent.waitIdle();
+        const juce::Array<juce::var> m1 = arr(claude::parseJson(script->body(parallel + 1)).getProperty("messages", {}));
+        std::string called;
+        for (const juce::var& m : m1)
+            if (str(m, "role") == "assistant")
+            {
+                called.clear();
+                for (const juce::var& c : arr(m.getProperty("tool_calls", {})))
+                    called += str(c.getProperty("function", {}), "name") + " " + str(c.getProperty("function", {}), "arguments") + "; ";
+            }
+        std::printf("two calls under one index: %s\n", called.c_str());
+        P.eq("local.one_index_two_calls", script->postCount() - parallel == 2 && called == "read_file {\"name\":\"program.fm\"}; get_status {}; "
+                                              && toolMessages(parallel + 1) - toolMessages(parallel) == 2 ? 1 : 0, 1);
+        std::string pieces = fake::OpenAiSse("qwen-probe:32b").str();
+        const auto piece = [&pieces](const char* id, const char* name, const char* args) {
+            juce::var fn = input({ { "arguments", args } });
+            if (name != nullptr)
+                fn.getDynamicObject()->setProperty("name", name);
+            const juce::var tc = input({ { "index", 0 }, { "id", id }, { "type", "function" }, { "function", fn } });
+            const juce::var choice = input({ { "index", 0 }, { "delta", input({ { "tool_calls", juce::Array<juce::var>{ tc } } }) } });
+            pieces += "data: " + claude::toJson(input({ { "model", "qwen-probe:32b" }, { "choices", juce::Array<juce::var>{ choice } } })) + "\n\n";
+        };
+        piece("p1", "read_file", "");
+        piece("p2", nullptr, "{\"name\": ");
+        piece("p3", nullptr, "\"program.fm\"}");
+        int uses = 0;
+        claude::MessageBuilder one;
+        const auto translated = pr::streamFor({ "openai", "http://localhost:11434/v1", "" },
+                                              [&one](const std::string& type, const std::string& data) { one.event(type, data); });
+        claude::SseParser lines;
+        lines.feed(pieces + fake::OpenAiSse("qwen-probe:32b").finish("tool_calls").done().str(),
+                   [&](const std::string& e, const std::string& data) { translated->event(e, data); });
+        translated->finish();
+        std::string name;
+        for (const juce::var& b : arr(one.content()))
+            if (str(b, "type") == "tool_use")
+            {
+                ++uses;
+                name = str(b.getProperty("input", {}), "name");
+            }
+        P.eq("local.ids_apart_one_call", uses == 1 && name == "program.fm" && one.finished() ? 1 : 0, 1);
     }
 
     // ---- PICTURES ----------------------------------------------------------------------------------------------------------
@@ -1156,6 +1207,11 @@ PROBE(plugin, providers)
                                         && !pr::aboutEffort(oaP, 400, "model o3 does not support image input")
                                         && !pr::aboutEffort(oaP, 429, "reasoning_effort")
                                         && !pr::aboutEffort(localP, 400, "Unsupported parameter: 'reasoning_effort'") ? 1 : 0, 1);
+        // OpenAI's refusal of a level beside the tools names the Responses API too: the level's, not the model's.
+        const std::string withTools = "Function tools with reasoning_effort are not supported for gpt-5.4 in /v1/chat/completions. "
+                                      "Please use /v1/responses instead.";
+        P.eq("effort.refusal_beside_tools", pr::aboutEffort(oaP, 400, withTools)
+                                                && !pr::aboutEffort(oaP, 400, "This model is only supported in v1/responses and not in v1/chat/completions.") ? 1 : 0, 1);
         // OpenAI's words for a parameter it does not take are the level's only when they name no picture.
         P.eq("effort.refusal_not_a_picture", !pr::aboutEffort(oaP, 400, "Unsupported parameter: image_url is not supported with this model.")
                                                  && !pr::aboutEffort(orP, 400, "Unsupported parameter: 'image_url' is not supported with this model.")
@@ -1292,7 +1348,7 @@ PROBE(plugin, providers)
 
         // OpenAI: its levels by family; a model that refuses the level is asked again at once without it.
         script->gets["/v1/models"] = { 200, fake::openAiModels({ { "o3-probe", "", 1762000000 }, { "gpt-4o-probe", "", 1761000000 },
-                                                                 { "gpt-5-probe", "", 1763000000 } }) };
+                                                                 { "gpt-5-probe", "", 1763000000 }, { "gpt-5.4-probe", "", 1762900000 } }) };
         P.eq("effort.openai_set", agent.setProvider({ "openai", "https://api.openai.com/v1", "o3-probe" }, fake::fakeOpenAiKey(), why) ? 1 : 0, 1);
         agent.waitIdle();
         s = agent.chatState();
@@ -1329,6 +1385,22 @@ PROBE(plugin, providers)
         agent.waitIdle();
         P.eq("effort.openai_gpt4o_none", agent.chatState().effort.empty()
                                              && !claude::parseJson(script->body(before)).hasProperty("reasoning_effort") ? 1 : 0, 1);
+        // A level refused beside the tools, in words that name the Responses API too: asked again without the level, the
+        // model still listed and chosen, only its levels gone.
+        agent.setModel("gpt-5.4-probe");
+        agent.setEffort("high");
+        before = script->postCount();
+        script->add(fake::Response::failure(400, "invalid_request_error", withTools));
+        script->add(stream(fake::OpenAiSse("gpt-5.4-probe").text("With the tools.").finish("stop").usage(9000, 8).done().str()));
+        agent.send("and with tools?");
+        agent.waitIdle();
+        s = agent.chatState();
+        P.eq("effort.beside_tools_asked_again", script->postCount() - before == 2
+                                                    && str(claude::parseJson(script->body(before)), "reasoning_effort") == "high"
+                                                    && !claude::parseJson(script->body(before + 1)).hasProperty("reasoning_effort")
+                                                    && lastText(s, pg::ChatEntry::Kind::assistant) == "With the tools." ? 1 : 0, 1);
+        P.eq("effort.beside_tools_model_stays", s.model == "gpt-5.4-probe" && byId(s.models, "gpt-5.4-probe").id == "gpt-5.4-probe"
+                                                    && byId(s.models, "gpt-5.4-probe").efforts.empty() ? 1 : 0, 1);
         // The refusal holds when the list is read again (another provider and back): the model's levels stay gone.
         const int lists = script->count("GET /v1/models");
         P.eq("effort.relist_away", agent.setProvider({}, "", why) ? 1 : 0, 1);

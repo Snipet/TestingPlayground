@@ -144,7 +144,8 @@ namespace playground::providers
     void levelsOf(const ChatProvider& p, ChatModel& m);
     // A 400 (or 422) that refuses the thinking level sent (OpenAI's "Unsupported parameter: 'reasoning_effort'",
     // Anthropic's through OpenRouter wanting a thinking block the history does not keep, Gemini's naming thinking_level,
-    // thinkingBudget or thinking_config): asked again without it.
+    // thinkingBudget or thinking_config): asked again without it. OpenAI's and OpenRouter's that names the parameter is
+    // one even when it names the Responses API too (aboutModel's words).
     bool aboutEffort(const ChatProvider& p, int status, const std::string& error);
 
     // ---- answers ------------------------------------------------------------------------------------------------------
