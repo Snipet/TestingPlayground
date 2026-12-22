@@ -247,7 +247,8 @@
 //            name again numbered ("probe export 2"), the first files untouched, and "probe pair" after "probe pair
 //            input" never touching that one's WAV (the effect's "probe pair 2", whose input would be it); 24-bit reads
 //            as 24 bits; a bad wav word, a list with it and a render of the recording refused, export "false" (a JSON
-//            string) off, and nothing written for them; a trace with export cancelled as it renders writes nothing
+//            string) off, and nothing written for them; a trace with export cancelled as it renders writes nothing;
+//            one onto a full disk (DiskFaults.h: the WAV's last bytes cut short) says so and leaves no file
 //   PLANNER  a planning model (setPlanner): none at first, one the models do not list refused; chosen, a message's
 //            first request goes to it (its model, tool_choice none, the tools defined, no thinking block in its
 //            history, the brief after the user's words), its plan streams into a plan entry, and the builder's first
@@ -345,7 +346,14 @@
 //   MODELS   /v1/models gave no list (a Stop while it was asked, a 529, no connection, a 200 cut short): the turn goes with the
 //            built-in values and the next turn asks again; once listed, the model's own max_tokens, level and
 //            compaction go and it is not asked again; a turn of several requests asks once
+//   CHOICES  chat.json that cannot be read (DiskFaults.h) while the agent begins, and can afterwards: a level picked
+//            then changes that level alone, the model, web search and the planner kept there in use from then on and still
+//            in the file, the chat saying so; one picked while the file is held stands here, is said not kept, once, leaves
+//            the file as it was and is kept with the session's next save, the rest of the file with it; with nothing
+//            picked the processor's poll takes them; and the message of an agent that could not read the provider goes to
+//            the provider kept there, never to Anthropic
 //   NEW      newChat forgets the conversation
+#include "DiskFaults.h"
 #include "Pictures.h"
 #include "Probe.h"
 
@@ -358,6 +366,7 @@
 #include "plugin/ChatImages.h"
 #include "plugin/ChatStore.h"
 #include "plugin/ClaudeApi.h"
+#include "plugin/FileReplace.h"
 #include "plugin/Processor.h"
 
 #include "dsp/Export.h"
@@ -387,6 +396,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <thread>
@@ -5135,6 +5145,22 @@ PROBE(plugin, chat)
                 P.eq("export.false_string_off", !no.isError && has(toolText(no), "Traced offline") && !has(toolText(no), "Exported") ? 1 : 0, 1);
                 P.eq("export.refused_write_nothing", folder.findChildFiles(juce::File::findFiles, false).size() == filesBefore.size() ? 1 : 0, 1);
             }
+            if (const std::string no = probe::noFullDisk(); no.empty())
+            {
+                const juce::Array<juce::File> filesBefore = folder.findChildFiles(juce::File::findFiles, false);
+                juce::var again = juce::JSON::parse(juce::JSON::toString(ask));
+                again.getDynamicObject()->setProperty("export", input({ { "name", "probe full" } }));
+                std::string said;
+                {
+                    const probe::FullDisk full(static_cast<std::size_t>(wavFile.getSize()) - 40);
+                    said = toolText(sa.mcpCall("trace", again));
+                }
+                std::printf("export on a full disk: %s\n", said.substr(0, 400).c_str());
+                P.eq("export.full_disk", has(said, "is the disk full?") && !has(said, std::string("Exported on ") + pg::kThisMachine)
+                                             && folder.findChildFiles(juce::File::findFiles, false).size() == filesBefore.size() ? 1 : 0, 1);
+            }
+            else
+                probe::skip(P, "export.full_disk", no);
             {
                 // Cancelled mid-render (Claude Desktop's cancel): the trace says how far it got, and writes no file.
                 const juce::Array<juce::File> filesBefore = folder.findChildFiles(juce::File::findFiles, false);
@@ -7180,6 +7206,92 @@ PROBE(plugin, chat)
         P.eq("models.cut_short_asked_again", s2->count(gets) == 7 && ownValues(lastBody()) ? 1 : 0, 1);
         pg::chatstore::saveChoice(chosen);
     }
+
+    // ---- CHOICES: chat.json held by another program as the agent begins ------------------------------------------------
+    if (const std::string no = probe::noUnreadable(); no.empty())
+    {
+        const pg::chatstore::Choice chosen = pg::chatstore::loadChoice();
+        const pg::chatstore::ProviderChoice provider = pg::chatstore::loadProvider();
+        const juce::File chatJson = keys.getChildFile("chat.json");
+        const std::filesystem::path path = pg::files::pathOf(chatJson.getFullPathName().toStdString());
+        const pg::chatstore::Choice kept{ "claude-sonnet-5-5", "high", false, true, "claude-fable-5-2" };
+        const auto isKept = [&](const pg::chatstore::Choice& c, const std::string& effort) {
+            return c.model == kept.model && c.effort == effort && !c.fast && c.web && c.planner == kept.planner;
+        };
+        const auto shown = [](const pg::ChatState& s) { return pg::chatstore::Choice{ s.model, s.effort, s.fast, s.web, s.planner }; };
+        const auto begun = [&] {                             // a plugin opened while the file is held
+            const probe::Unreadable held(path);
+            return std::make_unique<pg::Processor>();
+        };
+        const auto notes = [](const pg::ChatState& s, const char* words) {
+            return static_cast<int>(std::count_if(s.entries.begin(), s.entries.end(), [&](const pg::ChatEntry& e) {
+                return e.kind == pg::ChatEntry::Kind::note && has(e.text, words);
+            }));
+        };
+        pg::chatstore::saveProvider({});
+        pg::chatstore::saveChoice(kept);
+        {
+            const auto late = begun();
+            pg::ChatAgent& a = late->chatAgent();
+            const std::string before = a.chatState().model;
+            a.setEffort("low");
+            const pg::ChatState s = a.chatState();
+            P.eq("choices.pick_keeps_the_rest", before != kept.model && isKept(pg::chatstore::loadChoice(), "low") && isKept(shown(s), "low")
+                                                    && notes(s, "are in use now") == 1 ? 1 : 0, 1);
+        }
+        pg::chatstore::saveChoice(kept);
+        {
+            const auto late = begun();
+            pg::ChatAgent& a = late->chatAgent();
+            const juce::String was = chatJson.loadFileAsString();
+            {
+                const probe::Unreadable held(path);
+                a.setEffort("low");
+                a.setEffort("max");
+            }
+            const pg::ChatState s = a.chatState();
+            P.eq("choices.held_pick_said", s.effort == "max" && notes(s, "could not be kept") == 1 && was.isNotEmpty()
+                                               && chatJson.loadFileAsString() == was ? 1 : 0, 1);
+            juce::MemoryBlock session;
+            late->getStateInformation(session);
+            P.eq("choices.held_pick_kept_later", isKept(pg::chatstore::loadChoice(), "max") && isKept(shown(a.chatState()), "max") ? 1 : 0, 1);
+        }
+        pg::chatstore::saveChoice(kept);
+        {
+            const auto late = begun();
+            pg::ChatAgent& a = late->chatAgent();
+            bool still = false;
+            {
+                const probe::Unreadable held(path);
+                late->poll();
+                still = a.chatState().model != kept.model && a.chatState().entries.empty();
+            }
+            late->poll();
+            late->poll();
+            const pg::ChatState s = a.chatState();
+            P.eq("choices.poll_takes_them", still && isKept(shown(s), "high") && notes(s, "are in use now") == 1 ? 1 : 0, 1);
+        }
+        {
+            pg::ChatProvider ollama{ "openai", "http://localhost:11434/v1", "" };
+            pg::chatstore::saveProvider({ ollama.kind, ollama.base, { { pg::chatstore::modelKey(ollama.kind, ollama.base), "qwen-probe:32b" } }, {} });
+            const auto late = begun();
+            pg::ChatAgent& a = late->chatAgent();
+            auto there = std::make_shared<fake::Script>();
+            a.setTransport(std::make_unique<fake::Transport>(there));
+            a.send("hello");
+            a.waitIdle();
+            const pg::ChatState s = a.chatState();
+            const bool anthropic = std::find(there->hosts.begin(), there->hosts.end(), std::string(claude::kHost)) != there->hosts.end();
+            P.eq("choices.message_to_the_provider", there->postCount() > 0 && !anthropic && s.provider.base == ollama.base
+                                                        && s.model == "qwen-probe:32b" ? 1 : 0, 1);
+        }
+        pg::chatstore::saveProvider(provider);
+        pg::chatstore::saveChoice(chosen);
+    }
+    else
+        for (const char* row : { "choices.pick_keeps_the_rest", "choices.held_pick_said", "choices.held_pick_kept_later",
+                                 "choices.poll_takes_them", "choices.message_to_the_provider" })
+            probe::skip(P, row, no);
 
     // ---- NEW -----------------------------------------------------------------------------------------------------------
     {

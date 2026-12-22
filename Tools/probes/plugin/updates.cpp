@@ -22,7 +22,8 @@
 //   SKIP      a skipped version is kept in app.json and the processor's newer is false for it; a later one shows again
 //   LOAD      a check made over an app.json it wrote reads its answer, latest, checkedMs and skipped, and asks nothing
 //   LOCK      two checks writing one app.json at once (one the answer, the other skipped), with a field neither knows
-//             (What's new's "seen"): neither's write is lost, the unknown field kept
+//             (What's new's "seen"): neither's write is lost, the unknown field kept; an app.json that is there and does
+//             not open (DiskFaults.h) is not written over: the change waits for the next write, every field kept
 //   PRICES    a good reply's prices handed to the usage ledger (usage::pricesInUse), its rows as the table takes them
 //             (the cache's defaults, a row without a price left out); an older table not taken
 //   LEDGER    end to end, the check to the Usage page (package 09's refresh): a ledger seeded with a model's requests,
@@ -32,7 +33,8 @@
 //             price; a reply with an earlier asOf changes neither, and asks for no read
 //   HELD      a store's file renamed over while another process reads it (plugin/FileReplace.h): a reader holding the
 //             file open (a std::ifstream, as every reader of these files) through the write and letting go within the
-//             helper's window, and the write lands: the helper itself, usage.json's flush and Reset (usage::Ledger),
+//             helper's window, and the write lands: the helper itself, an export's move of a new file that a scanner
+//             reads (projectexport::place, never over a file there), usage.json's flush and Reset (usage::Ledger),
 //             app.json (an answer, and What's new's seen) and factory.json (an answer); a reader that never lets go:
 //             the write fails as before, nothing lost (the ledger's counts kept and said failed, app.json's answer
 //             written by the next write). On POSIX a rename over an open file always lands, so the never-lets-go rows
@@ -47,6 +49,7 @@
 //             no (factory.json); Not now: updates later, the factory unasked, the offer not due again
 //   DOWNLOAD  openDownloadPage gives the site's fixed /download to the processor's hook, and opens nothing under a probe
 //             without one
+#include "DiskFaults.h"
 #include "Probe.h"
 
 #include "plugin/ChatAgent.h"
@@ -57,6 +60,7 @@
 #include "plugin/FactoryStore.h"
 #include "plugin/FileReplace.h"
 #include "plugin/Processor.h"
+#include "plugin/ProjectExport.h"
 #include "plugin/UpdateCheck.h"
 #include "plugin/Usage.h"
 
@@ -586,6 +590,26 @@ PROBE(plugin, updates)
         for (const juce::File& f : h.findChildFiles(juce::File::findFiles, false, "*.tmp"))
             temps += f.exists() ? 1 : 0;
         P.eq("lock.no_temporary_left", temps, 0);
+        if (const std::string no = probe::noUnreadable(); no.empty())
+        {
+            const juce::File file = h.getChildFile("app.json");
+            a->setAnswer(up::Answer::no);
+            (void)settle(*a);
+            const juce::String was = file.loadFileAsString();
+            {
+                const probe::Unreadable held(pg::files::pathOf(file.getFullPathName().toStdString()));
+                b->skip("0.6.0");
+                (void)settle(*b);
+            }
+            const bool same = file.loadFileAsString() == was;
+            b->setSeen("0.2.0");
+            (void)settle(*b);
+            const juce::var now = appJson(h);
+            P.eq("lock.unreadable_not_replaced", same && now["updates"].toString() == "no" && now["skipped"].toString() == "0.6.0"
+                                                     && now["seen"].toString() == "0.2.0" && static_cast<int>(now["future"]["a"]) == 1 ? 1 : 0, 1);
+        }
+        else
+            probe::skip(P, "lock.unreadable_not_replaced", no);
     }
 
     // ---- PRICES --------------------------------------------------------------------------------------------------------
@@ -796,6 +820,22 @@ PROBE(plugin, updates)
             for (const char* row : { "held.lock.held", "held.lock.refused" })
                 probe::skip(P, row, "POSIX's open and flock tell the two apart themselves");
 #endif
+        }
+
+        // An export's: the temporary just written, held by a reader, moved to a name no file has.
+        {
+            const fs::path to = dir / "export.txt", from = dir / ".export.txt.writing";
+            const auto file = [](const fs::path& p) { return juce::File(juce::String::fromUTF8(pg::files::utf8Of(p).c_str())); };
+            writeText(from, "whole");
+            Reader r(from);
+            const bool open = r.open(kLetGo);
+            std::string why;
+            const bool ok = pg::projectexport::place(file(from), file(to), false, &why);
+            r.close();
+            P.eq("held.place.lands", open && ok && textOf(to) == "whole" && !fs::exists(from) ? 1 : 0, 1);
+            writeText(from, "another");
+            P.eq("held.place.never_over", !pg::projectexport::place(file(from), file(to), false, &why) && textOf(to) == "whole"
+                                              && why.find("there already") != std::string::npos ? 1 : 0, 1);
         }
 
         // usage.json: a flush and a Reset.

@@ -11,7 +11,10 @@
 //   REFRESH   a table with a later date replaces the built-in one, an earlier or the same one does not
 //   DAYS      the day arithmetic both ways; 400 days kept by day, older days folded into their month; the ranges
 //   FILE      two ledgers on one file add up (and a flush with nothing pending writes nothing); what does not parse is
-//             kept beside as usage.json.bad and a new ledger begins; the file 0600 (POSIX)
+//             kept beside as usage.json.bad and a new ledger begins (a second one as usage.json.bad.2, a Reset's as
+//             .bad.3, the ones before as they were); the file 0600 (POSIX); a model named with a backslash and a quote
+//             (a local server's file path) reads back as itself, the other rows with it; a file that is there and does
+//             not open (DiskFaults.h): the flush refused, its counts kept for the next, the old rows there
 //   FOLDER    the process's ledger under a folder named in Greek and CJK: usage.json in that very folder (as juce::File
 //             finds it), its counts read back
 //   GOES      an agent that goes while the ledger throws (planted, fminus/Failure.h): the exception stays inside, the
@@ -33,6 +36,7 @@
 //   OTHERS    OpenRouter: its reported cost kept (the row "reported"), its list's prices taken, the request asking for its
 //             usage accounting; a server on this machine is "local", with tokens and no price; OpenAI and Gemini with
 //             tokens and no price
+#include "DiskFaults.h"
 #include "Probe.h"
 
 #include "FakeClaude.h"
@@ -292,7 +296,8 @@ PROBE(plugin, usage)
     {
         const fs::path file = probe::outPath("usage-two.json");
         std::error_code ec;
-        fs::remove(file, ec);
+        for (const char* left : { "", ".bad", ".bad.2", ".bad.3" })   // and what a run before set aside
+            fs::remove(fs::path(file) += left, ec);
         usage::Ledger a(file), b(file);
         usage::Counts c = million();
         a.add({ day, "anthropic", "claude-opus-5-5", false }, c);
@@ -335,6 +340,46 @@ PROBE(plugin, usage)
         bad += ".bad";
         P.eq("file.damaged_kept", has(fileText(bad), "something") ? 1 : 0, 1);
         P.eq("file.new_ledger", usage::read(file).size() == 1 && usage::read(file)[0].counts.requests == 1 ? 1 : 0, 1);
+        const fs::path bad2 = fs::path(bad) += ".2", bad3 = fs::path(bad) += ".3";
+        { std::ofstream(file, std::ios::trunc) << "{\"another\": \"one\"}"; }
+        a.add({ day, "anthropic", "claude-opus-5-5", false }, c);
+        const bool second = a.flush(day);
+        { std::ofstream(file, std::ios::trunc) << "{\"third\": \"one\"}"; }
+        a.requestReset();
+        const bool third = a.reset();
+        P.eq("file.damaged_all_kept", second && third && has(fileText(bad), "something") && has(fileText(bad2), "another")
+                                          && has(fileText(bad3), "third") && usage::read(file, &damaged).empty() && !damaged ? 1 : 0, 1);
+        // Models named by a local server's paths.
+        for (const char* model : { "D:\\models\\unsloth\\Qwen3-8B.gguf", "\"quoted\"\\", "claude-opus-5-5" })
+        {
+            a.add({ day, "local", model, false }, c);
+            (void)a.flush(day);
+        }
+        const std::vector<usage::Row> named = usage::read(file, &damaged);
+        const auto hasModel = [&](const char* model) {
+            return std::count_if(named.begin(), named.end(), [&](const usage::Row& r) { return r.key.model == model && r.counts == c; }) == 1;
+        };
+        P.eq("file.model_paths", !damaged && named.size() == 3 && hasModel("D:\\models\\unsloth\\Qwen3-8B.gguf")
+                                     && hasModel("\"quoted\"\\") && hasModel("claude-opus-5-5") ? 1 : 0, 1);
+        // There, and not to be read.
+        if (const std::string no = probe::noUnreadable(); no.empty())
+        {
+            const std::string was = fileText(file);
+            a.add({ day, "openai", "gpt-test", false }, c);
+            bool flushed = true;
+            {
+                const probe::Unreadable held(file);
+                flushed = a.flush(day);
+            }
+            const bool same = fileText(file) == was;
+            P.eq("file.unreadable_not_replaced", !flushed && same && a.pending() ? 1 : 0, 1);
+            P.eq("file.unreadable_then_added", a.flush(day) && usage::read(file).size() == 4 ? 1 : 0, 1);
+        }
+        else
+        {
+            probe::skip(P, "file.unreadable_not_replaced", no);
+            probe::skip(P, "file.unreadable_then_added", no);
+        }
     }
 
     // ---- the agent ---------------------------------------------------------------------------------------------------------

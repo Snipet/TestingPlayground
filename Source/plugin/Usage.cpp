@@ -16,7 +16,6 @@
 #include <ctime>
 #include <fstream>
 #include <map>
-#include <sstream>
 #include <system_error>
 #include <thread>
 
@@ -327,16 +326,6 @@ namespace playground::usage
             { "reported_micro_usd", &Counts::reportedMicroUsd }, { "reported_requests", &Counts::reportedRequests },
         };
 
-        std::optional<std::string> readBytes(const fs::path& p)
-        {
-            std::ifstream in(p, std::ios::binary);
-            if (!in)
-                return std::nullopt;
-            std::ostringstream s;
-            s << in.rdbuf();
-            return s.str();
-        }
-
         std::atomic<bool> writesFail{ false };     // setWritesFailForTests
 
         // `bytes` written beside `p` and renamed over it, 0600 (FactoryStore.cpp's writeFile, made private).
@@ -428,6 +417,23 @@ namespace playground::usage
             int fd_ = -1;
         };
 
+        // A file that is no ledger, kept for the user beside it: moved to usage.json.bad, or, when one is there from
+        // before, to usage.json.bad.2, .3, ... (never over it). Where it went; none when it could not be moved.
+        std::optional<fs::path> setAside(const fs::path& file)
+        {
+            fs::path bad = file;
+            bad += ".bad";
+            for (int k = 2; !files::missing(bad); ++k)
+            {
+                if (k > 1000)
+                    return std::nullopt;
+                bad = file;
+                bad += ".bad." + std::to_string(k);
+            }
+            std::error_code ec;
+            return files::replace(file, bad, ec) ? std::optional<fs::path>(bad) : std::nullopt;
+        }
+
         void addRows(std::vector<Row>& into, const Key& key, const Counts& counts)
         {
             for (Row& r : into)
@@ -440,11 +446,13 @@ namespace playground::usage
         }
     }
 
-    std::vector<Row> read(const fs::path& file, bool* damaged)
+    std::vector<Row> read(const fs::path& file, bool* damaged, bool* unread)
     {
         if (damaged != nullptr)
             *damaged = false;
-        const auto bytes = readBytes(file);
+        const std::optional<std::string> bytes = files::readWhole(file);
+        if (unread != nullptr)
+            *unread = !bytes && !files::missing(file);
         if (!bytes)
             return {};
         const juce::var v = juce::JSON::parse(juce::String::fromUTF8(bytes->data(), static_cast<int>(bytes->size())));
@@ -479,7 +487,8 @@ namespace playground::usage
 
     std::string write(const std::vector<Row>& rows)
     {
-        // Written by hand, a row a line: names and numbers alone, so the file says at a glance what it holds.
+        // Written by hand, a row a line: names and numbers alone, so the file says at a glance what it holds. A model's
+        // name is escaped (a local server may name one by its file's path: D:\\models\\...); the others are fixed words.
         std::string out = std::string("{\"format\": \"") + kFormat + "\", \"version\": " + std::to_string(kVersion)
                         + ", \"days\": [";
         bool first = true;
@@ -487,8 +496,9 @@ namespace playground::usage
         {
             out += first ? "\n  " : ",\n  ";
             first = false;
-            out += "{\"day\": \"" + r.key.day + "\", \"provider\": \"" + r.key.provider + "\", \"model\": \""
-                 + modelName(r.key.model) + "\", \"fast\": " + (r.key.fast ? "true" : "false");
+            const std::string model = juce::JSON::escapeString(juce::String(modelName(r.key.model))).toStdString();
+            out += "{\"day\": \"" + r.key.day + "\", \"provider\": \"" + r.key.provider + "\", \"model\": \"" + model
+                 + "\", \"fast\": " + (r.key.fast ? "true" : "false");
             for (const Field& f : kFields)
                 out += std::string(", \"") + f.name + "\": " + std::to_string(r.counts.*f.member);
             out += "}";
@@ -547,18 +557,16 @@ namespace playground::usage
             const FolderLock lock(file.parent_path());
             if (lock.held())
             {
-                bool damaged = false;
-                std::vector<Row> rows = read(file, &damaged);
-                if (damaged)
+                // A file that is there and cannot be read now, or is no ledger and cannot be set aside, is not written
+                // over: the counts wait for the next flush.
+                bool damaged = false, unread = false;
+                std::vector<Row> rows = read(file, &damaged, &unread);
+                if (!unread && (!damaged || setAside(file)))
                 {
-                    std::error_code ec;
-                    fs::path bad = file;
-                    bad += ".bad";
-                    fs::rename(file, bad, ec);   // kept for the user, never added to or deleted
+                    for (const Row& r : taken)
+                        addRows(rows, r.key, r.counts);
+                    ok = writeFile(file, write(tidy(std::move(rows), todayDay)));
                 }
-                for (const Row& r : taken)
-                    addRows(rows, r.key, r.counts);
-                ok = writeFile(file, write(tidy(std::move(rows), todayDay)));
             }
         }
         if (ok)
@@ -612,20 +620,16 @@ namespace playground::usage
             const FolderLock lock(file.parent_path());
             if (lock.held())
             {
-                // A file that is no ledger is kept beside as usage.json.bad, as a flush keeps it, and put back when the
-                // empty one cannot be written.
+                // A file that is no ledger is kept beside, as a flush keeps it, and put back when the empty one cannot be
+                // written.
                 bool damaged = false;
                 (void) read(file, &damaged);
-                fs::path bad = file;
-                bad += ".bad";
-                std::error_code ec;
-                if (damaged)
-                    fs::rename(file, bad, ec);
-                ok = writeFile(file, write({}));
-                if (!ok && damaged && !ec)
+                const std::optional<fs::path> bad = damaged ? setAside(file) : std::nullopt;
+                ok = (!damaged || bad) && writeFile(file, write({}));
+                if (!ok && bad)
                 {
                     std::error_code back;
-                    fs::rename(bad, file, back);
+                    fs::rename(*bad, file, back);
                 }
             }
         }

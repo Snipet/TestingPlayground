@@ -92,12 +92,35 @@
 //            and under a twentieth of saveVersion's CPU, the large one then open and the chats' owner its id; the version
 //            open opened again mid-save stays open as opened, not edited; a processor that goes with a save in flight
 //            and one more asked for saves both, in turn
+//   FULL     a save on a full disk (DiskFaults.h: the write cut short), and a preset's: refused in words, the project's
+//            file as it was and loading, nothing left beside it; the view's the same, its stars kept
+//   WHOLE    a project saved many times while another thread asks for its presets and the listing: never missing
+//   LARGE    a project's size cap (setMaxBytesForTests): a save past it refused in words, the file as it was; a file
+//            already past it (an older build's) opens, takes no more, and takes a write that makes it smaller; one past
+//            twice the cap is no project
+//   LOCK     another process's hold of the folder's lock (a FileLock of the probe's): a save waits for it and joins what
+//            that one wrote, both versions kept (a try this thread held the lock too long in, on a busy machine, is made
+//            again); past the wait a preset and a delete are refused in words, nothing changed; where the lock cannot be
+//            had (a folder of its name) a save goes on
+//   LEFT     what a process that ended in the middle of a write leaves beside a project: gone at the next write of
+//            another project's or a delete, while files of other names stay (one an older build left, the view's, a
+//            user's); kept where the folder's lock cannot be had, when another process may be writing it
+//   TWINS    two files whose names differ only in case (a disk that tells case apart): a save, a load and a delete of
+//            one leave the other's bytes
+//   CUT      a project added again whose name has a space where it is cut for its number: the name returned is the
+//            listing's
+//   UNREAD   the view's file there and not to be read (DiskFaults.h): the view as last read, a change refused in words,
+//            its stars there afterwards; a project's, changed by another process and held as this one looks: listed as it
+//            was, its presets as they were, a load refused in words, and as it is now once it can be read, with no other
+//            change; one never read before listed then; the Reader, asked for a held one, keeps nothing of it (a version
+//            asked is not said missing), and its revision moves all the same, so that a card which waits asks again
 //   CIRCUITS a program with a netlist whose configuration is the self-test's (AutoClipper.h), saved before its test (no
 //            "circuits" in the version), refined (the tests off, Compiler::selfTestNow) and saved again unchanged: no
 //            version added, and version 1 now keeps the answer (its "circuits": key and text), as an export's JSON
 //            does; opened by a fresh processor with the store emptied, the answer is restored before it compiles (no
 //            self-test wanted, no note); a project from before circuits (the field taken out) opens as before, its
 //            files, playing the provisional configuration
+#include "DiskFaults.h"
 #include "FactorySet.h"
 #include "Probe.h"
 
@@ -107,6 +130,7 @@
 #include "fminus/Circuits.h"
 #include "fminus/Failure.h"
 #include "plugin/EditorPort.h"
+#include "plugin/FileReplace.h"
 #include "plugin/Json.h"
 #include "plugin/ProjectExport.h"
 #include "plugin/ProjectStore.h"
@@ -123,6 +147,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <algorithm>
+#include <atomic>
 #include <memory>
 #include <optional>
 #include <string>
@@ -1525,6 +1550,335 @@ PROBE(plugin, projects)
         }
         for (const char* n : { "Large", "Twin A", "Twin B" })
             (void)port.deleteProject(n, w);
+    }
+
+    // ---- FULL, WHOLE, LARGE, LOCK, TWINS, CUT, UNREAD: what a write of the store leaves, whatever happens to it ------------
+    {
+        const auto pathOf = [](const juce::File& f) { return pg::files::pathOf(f.getFullPathName().toStdString()); };
+        const auto bytesOf = [&](const juce::File& f) { return pg::files::readWhole(pathOf(f)).value_or(std::string()); };
+        const auto beside = [&] { return dir.findChildFiles(juce::File::findFiles, false, "*.saving").size(); };
+        const auto programAt = [](int k) {
+            pg::Sources s = twoFiles();
+            s[0].text += "// " + std::string(3000, static_cast<char>('a' + k % 26)) + std::to_string(k) + "\n";
+            return s;
+        };
+        const auto save = [&](const std::string& name, int k, std::string* w = nullptr) {
+            const std::optional<ps::Saved> s = ps::saveVersion(name, programAt(k), 0, {}, {}, {}, nullptr, w);
+            return s ? s->number : 0;
+        };
+        const auto numberOf = [](const std::string& name) {
+            const std::optional<ps::Project> p = ps::load(name);
+            return p ? p->latest().number : 0;
+        };
+        const juce::File kept = dir.getChildFile("Kept.fmproject");
+        std::string w;
+        for (int k = 1; k <= 5; ++k)
+            (void)save("Kept", k, &w);
+        const std::string five = bytesOf(kept);
+        P.eq("whole.setup", ps::load("Kept") && five.size() > 15000 && five.find('\r') == std::string::npos ? 1 : 0, 1);
+
+        // FULL
+        if (const std::string no = probe::noFullDisk(); no.empty())
+        {
+            std::string presetWhy, viewWhy;
+            int number = -1;
+            bool preset = true, view = true;
+            ps::View v;
+            v.favourites = { "Kept", "Another Project" };
+            const bool viewSet = ps::setView(v);
+            ps::View more = v;
+            more.folded = { "category:pad", "factory" };
+            {
+                const probe::FullDisk full(10000);           // more than nothing: the write is cut short
+                number = save("Kept", 6, &w);
+                preset = ps::savePreset("Kept", "Bright", {}, 5, &presetWhy);
+            }
+            {
+                const probe::FullDisk full(40);
+                view = ps::setView(more, &viewWhy);
+            }
+            std::printf("full: %s | %s | %s\n", w.c_str(), presetWhy.c_str(), viewWhy.c_str());
+            P.eq("full.save_refused", number == 0 && w.find("cannot write") != std::string::npos ? 1 : 0, 1);
+            P.eq("full.preset_refused", !preset && presetWhy.find("cannot write") != std::string::npos ? 1 : 0, 1);
+            P.eq("full.project_kept", bytesOf(kept) == five && ps::load("Kept") && ps::load("Kept")->versions.size() == 5 ? 1 : 0, 1);
+            P.eq("full.view_kept", viewSet && !view && !viewWhy.empty() && ps::view() == v
+                                       && juce::JSON::parse(juce::String(bytesOf(dir.getChildFile(ps::kViewFile))))["favourites"].size() == 2 ? 1 : 0, 1);
+            P.eq("full.nothing_beside", beside(), 0);
+            P.eq("full.saves_after", save("Kept", 6, &w), 6);
+        }
+        else
+            for (const char* row : { "full.save_refused", "full.preset_refused", "full.project_kept", "full.view_kept",
+                                     "full.nothing_beside", "full.saves_after" })
+                probe::skip(P, row, no);
+        if (numberOf("Kept") == 0)
+            (void)pg::files::write(pathOf(kept), five);      // (a row above failed: the rows below judge their own)
+
+        // WHOLE
+        {
+            std::atomic<bool> stop{ false };
+            std::atomic<int> looks{ 0 }, none{ 0 }, unlisted{ 0 };
+            std::thread poller([&] {
+                while (!stop.load())
+                {
+                    std::vector<std::string> unread;
+                    none += ps::presetsCached("Kept", unread) ? 0 : 1;
+                    const std::vector<ps::Entry> all = ps::listCached(unread);
+                    unlisted += std::any_of(all.begin(), all.end(), [](const ps::Entry& e) { return e.name == "Kept"; }) ? 0 : 1;
+                    ++looks;
+                }
+            });
+            int saves = 0;
+            for (int k = 0; k < 100; ++k)
+                saves += ps::savePreset("Kept", "Moving", { { "level", static_cast<float>(k) } }, 1) ? 1 : 0;
+            stop.store(true);
+            poller.join();
+            std::printf("whole: %d saves, %d looks: %d found no such project, %d listings lacked it\n", saves, looks.load(), none.load(),
+                        unlisted.load());
+            P.eq("whole.never_missing", saves == 100 && looks.load() > 0 && none.load() == 0 && unlisted.load() == 0 ? 1 : 0, 1);
+        }
+
+        // LARGE
+        {
+            const juce::int64 size = kept.getSize();
+            const std::string was = bytesOf(kept);
+            const int latest = numberOf("Kept");
+            ps::setMaxBytesForTests(size + 1000);
+            const int past = save("Kept", 7, &w);
+            std::printf("large: %s\n", w.c_str());
+            P.eq("large.save_refused", past == 0 && w.find("at most") != std::string::npos && w.find("delete older versions") != std::string::npos
+                                           && bytesOf(kept) == was ? 1 : 0, 1);
+            ps::setMaxBytesForTests(size - 5000);            // as a file an older build left past the cap
+            const bool opens = ps::load("Kept").has_value();
+            const bool preset = ps::savePreset("Kept", "One More", {}, 1, &w);
+            const bool smaller = ps::removeVersion("Kept", latest, &w);
+            P.eq("large.past_it_opens", opens && !preset && smaller && ps::load("Kept") && ps::load("Kept")->version(latest) == nullptr ? 1 : 0, 1);
+            ps::setMaxBytesForTests(kept.getSize() / 2 - 1);
+            const bool none = !ps::load("Kept", &w).has_value();
+            P.eq("large.past_twice_no_project", none && w.find("too large") != std::string::npos ? 1 : 0, 1);
+            ps::setMaxBytesForTests(0);
+            P.eq("large.loads_again", ps::load("Kept") && save("Kept", 7, &w) > 0 ? 1 : 0, 1);
+        }
+
+        // LOCK
+        {
+            const juce::File lockFile = dir.getChildFile(ps::kLockFile);
+            bool both = false;
+            for (int go = 0; go < 8 && !both; ++go)
+            {
+                std::optional<ps::Project> p = ps::load("Kept");
+                const int latest = p ? p->latest().number : 0;
+                if (p)
+                {
+                    ps::Version v = p->latest();
+                    v.number = latest + 1;
+                    v.note = "another process's";
+                    p->versions.push_back(std::move(v));
+                }
+                const std::string theirJson = p ? ps::toJson(*p) : std::string();
+                int mine = 0;
+                std::string mineWhy;
+                auto theirs = std::make_unique<pg::files::FileLock>(pathOf(lockFile), 0);
+                const auto t0 = std::chrono::steady_clock::now();
+                std::thread saver([&] { mine = save("Kept", 8 + go, &mineWhy); });
+                std::this_thread::sleep_for(std::chrono::milliseconds(60));
+                const bool wrote = p && theirs->held() && pg::files::write(pathOf(kept), theirJson);
+                theirs.reset();
+                const auto held = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+                saver.join();
+                const std::optional<ps::Project> now = ps::load("Kept");
+                both = wrote && mine == latest + 2 && now && now->version(latest + 1) != nullptr
+                    && now->version(latest + 1)->note == "another process's" && now->latest().number == latest + 2;
+                // Refused, rightly, only when this thread was put aside while it held the lock: that try says nothing.
+                const bool stalled = wrote && mine == 0 && held >= pg::files::kWaitMs / 2
+                                  && mineWhy.find("another copy of the plugin") != std::string::npos;
+                std::printf("lock: held %lld ms, the save v%d of %d%s\n", static_cast<long long>(held), mine, latest,
+                            stalled ? " (stalled: again)" : "");
+                if (!stalled)
+                    break;
+            }
+            P.eq("lock.both_kept", both ? 1 : 0, 1);
+            const std::string was = bytesOf(kept);
+            std::string presetWhy, removeWhy;
+            bool preset = true, removed = true;
+            {
+                const pg::files::FileLock theirs(pathOf(lockFile), 0);
+                preset = ps::savePreset("Kept", "Late", {}, 1, &presetWhy);
+                removed = ps::remove("Kept", &removeWhy);
+            }
+            std::printf("lock: %s\n", presetWhy.c_str());
+            P.eq("lock.held_refused", !preset && !removed && presetWhy.find("another copy of the plugin") != std::string::npos
+                                          && removeWhy == presetWhy && bytesOf(kept) == was ? 1 : 0, 1);
+            lockFile.deleteFile();
+            const bool made = lockFile.createDirectory();
+            P.eq("lock.none_goes_on", made && ps::savePreset("Kept", "No Lock", {}, 1, &w) ? 1 : 0, 1);
+            lockFile.deleteRecursively();
+        }
+
+        // LEFT
+        {
+            const auto put = [&](const char* name) {
+                const juce::File f = dir.getChildFile(name);
+                (void)f.replaceWithText("half a project");
+                return f;
+            };
+            const char* const left[] = { ".Kept.fmproject.0123456789abcdef.saving", ".Gone.fmproject.00ff00ff00ff00ff.saving" };
+            const juce::File others[] = { put(".Kept.saving"), put(".projects-view.json.0123456789abcdef.saving"),
+                                          put(".Kept.fmproject.notes.saving"), put("Kept.fmproject.0123456789abcdef.saving") };
+            const auto there = [&] { return dir.getChildFile(left[0]).exists() || dir.getChildFile(left[1]).exists(); };
+            for (const char* name : left)
+                (void)put(name);
+            const bool goneAtSave = save("Another", 1) == 1 && !there();
+            for (const char* name : left)
+                (void)put(name);
+            const bool goneAtDelete = ps::remove("Another") && !there();
+            P.eq("left.removed", goneAtSave && goneAtDelete ? 1 : 0, 1);
+            P.eq("left.others_stay", std::all_of(std::begin(others), std::end(others), [](const juce::File& f) { return f.exists(); }) ? 1 : 0, 1);
+            const juce::File lockFile = dir.getChildFile(ps::kLockFile);
+            for (const char* name : left)
+                (void)put(name);
+            const bool noLock = lockFile.deleteFile() && lockFile.createDirectory();
+            const bool alone = save("Another", 1) == 1;
+            P.eq("left.kept_without_the_lock", noLock && alone && dir.getChildFile(left[0]).exists() && dir.getChildFile(left[1]).exists() ? 1 : 0, 1);
+            lockFile.deleteRecursively();
+            (void)ps::remove("Another");
+            for (const juce::File& f : others)
+                f.deleteFile();
+        }
+
+        // TWINS
+        dir.getChildFile("case-probe").create();
+        if (!dir.getChildFile("CASE-PROBE").exists())
+        {
+            (void)save("Bass", 1);
+            (void)save("Bass", 2);
+            (void)save("Low", 3);
+            const juce::File upper = dir.getChildFile("Bass.fmproject"), lower = dir.getChildFile("bass.fmproject");
+            const bool both = dir.getChildFile("Low.fmproject").moveFileTo(lower) && upper.existsAsFile();
+            const std::string bass = bytesOf(upper);
+            const std::optional<ps::Project> low = ps::load("bass");
+            const int number = save("bass", 4);
+            const std::optional<ps::Project> after = ps::load("bass");
+            P.eq("twins.save_leaves_the_other", both && low && low->latest().files == programAt(3) && number == 2 && after
+                                                    && after->versions.front().files == programAt(3) && bytesOf(upper) == bass ? 1 : 0, 1);
+            P.eq("twins.delete_leaves_the_other", ps::remove("bass") && !lower.exists() && bytesOf(upper) == bass ? 1 : 0, 1);
+            (void)ps::remove("Bass");
+        }
+        else
+        {
+            probe::skip(P, "twins.save_leaves_the_other", "this disk ignores case: two such files are one");
+            probe::skip(P, "twins.delete_leaves_the_other", "this disk ignores case: two such files are one");
+        }
+        dir.getChildFile("case-probe").deleteFile();
+
+        // CUT
+        {
+            ps::Project p;
+            ps::Version one;
+            one.number = 1;
+            one.savedMs = juce::Time::currentTimeMillis();
+            one.files = programAt(1);
+            p.versions = { one };
+            p.name = "Glass Bloom Over The Northern Harbour XY";   // 40 characters, a space where " 2" makes it cut
+            const std::optional<std::string> first = ps::add(p), second = ps::add(p);
+            std::vector<std::string> names;
+            for (const ps::Entry& e : ps::list())
+                names.push_back(e.name);
+            std::printf("cut: \"%s\"\n", second.value_or("").c_str());
+            P.eq("cut.name_is_listed", first && second && *first == p.name && *second != *first
+                                           && std::find(names.begin(), names.end(), *second) != names.end() ? 1 : 0, 1);
+            for (const std::optional<std::string>& n : { first, second })
+                if (n)
+                    (void)ps::remove(*n);
+        }
+
+        // UNREAD
+        if (const std::string no = probe::noUnreadable(); no.empty())
+        {
+            const juce::File vf = dir.getChildFile(ps::kViewFile);
+            ps::View v;
+            v.favourites = { "Kept", "Another Project" };
+            bool set = ps::setView(v);
+            // Another process adds a star, and a scanner holds the file as this one looks.
+            juce::String text = vf.loadFileAsString().replace("\"Another Project\"", "\"Another Project\", \"Third\"");
+            set = set && vf.replaceWithText(text, false, false, "\n");
+            std::string viewWhy;
+            bool changed = true, same = false;
+            {
+                const probe::Unreadable held(pathOf(vf));
+                same = ps::view() == v;
+                ps::View folded = v;
+                folded.folded = { "factory" };
+                changed = ps::setView(folded, &viewWhy);
+            }
+            std::printf("unread: %s\n", viewWhy.c_str());
+            P.eq("unread.view_kept", set && same && !changed && viewWhy.find("cannot read") != std::string::npos
+                                         && ps::view().favourites.size() == 3 ? 1 : 0, 1);
+
+            // Another process saves a version and a preset, and copies a project in, and a scanner holds both files.
+            const auto entryOf = [](const std::vector<ps::Entry>& all, const std::string& name) {
+                const auto it = std::find_if(all.begin(), all.end(), [&](const ps::Entry& e) { return e.name == name; });
+                return it != all.end() ? std::optional<ps::Entry>(*it) : std::nullopt;
+            };
+            const auto was = entryOf(ps::list(), "Kept");
+            std::optional<ps::Project> p = ps::load("Kept");
+            const std::size_t presets = p ? p->presets.size() : 0;
+            const juce::File newcomer = dir.getChildFile("Held Back.fmproject");
+            if (p)
+            {
+                ps::Version next = p->latest();
+                next.number += 1;
+                p->versions.push_back(std::move(next));
+                p->presets.push_back({ "Theirs", 1, 1, {} });
+                (void)pg::files::write(pathOf(kept), ps::toJson(*p));
+                (void)pg::files::write(pathOf(newcomer), ps::toJson(*p));
+            }
+            const int next = p ? p->latest().number : -1;
+            const std::shared_ptr<ps::Reader> reader = ps::reader();
+            const auto until = [](const auto& done) {
+                const auto t0 = std::chrono::steady_clock::now();
+                while (!done() && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(20))
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                return done();
+            };
+            std::string loadWhy;
+            bool asWas = false, newUnlisted = false, notKept = false, asksAgain = false;
+            {
+                const probe::Unreadable held(pathOf(kept)), heldToo(pathOf(newcomer));
+                const std::vector<ps::Entry> all = ps::list();
+                std::vector<std::string> unread;
+                const std::vector<ps::Entry> polled = ps::listCached(unread);
+                const auto inList = entryOf(all, "Kept"), inPoll = entryOf(polled, "Kept");
+                const auto pr = ps::presetsCached("Kept", unread);
+                asWas = was && inList && inPoll && inList->latest == was->latest && inPoll->latest == was->latest && pr && pr->size() == presets
+                     && !ps::load("Kept", &loadWhy);
+                newUnlisted = !entryOf(all, "Held Back");
+                const uint64_t revision = reader->revision();
+                std::vector<ps::VersionAsk> asks;
+                const auto first = ps::versionCached("Kept", next, asks);
+                reader->request(unread);
+                reader->requestVersions(asks);
+                const bool idle = until([&] { return reader->idle(); });
+                std::vector<ps::VersionAsk> asksAfter;
+                const auto second = ps::versionCached("Kept", next, asksAfter);
+                notKept = idle && unread.size() >= 2 && first && !first->read && second && !second->read && asksAfter.size() == 1;
+                asksAgain = until([&] { return reader->revision() != revision; });
+            }
+            const std::vector<ps::Entry> all = ps::list();
+            const auto now = entryOf(all, "Kept");
+            const auto pr = ps::presetsOf("Kept");
+            std::printf("unread: %s\n", loadWhy.c_str());
+            P.eq("unread.project_as_it_was", asWas && loadWhy.find("cannot read") != std::string::npos ? 1 : 0, 1);
+            P.eq("unread.project_listed_after", newUnlisted && now && now->latest == next && pr && pr->size() == presets + 1
+                                                    && entryOf(all, "Held Back") ? 1 : 0, 1);
+            P.eq("unread.reader_keeps_nothing", notKept ? 1 : 0, 1);
+            P.eq("unread.reader_asks_again", asksAgain ? 1 : 0, 1);
+            (void)ps::remove("Held Back");
+        }
+        else
+            for (const char* row : { "unread.view_kept", "unread.project_as_it_was", "unread.project_listed_after",
+                                     "unread.reader_keeps_nothing", "unread.reader_asks_again" })
+                probe::skip(P, row, no);
+        (void)ps::remove("Kept");
     }
 
     ps::setDirectoryForTests({});

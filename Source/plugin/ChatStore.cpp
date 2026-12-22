@@ -489,23 +489,44 @@ namespace playground::chatstore
             return unsealBytes(kMagic, static_cast<const uint8_t*>(block.getData()), block.getSize(), derived, what, why);
         }
 
-        // chat.json as an object (empty when it is missing or damaged), and back with `edit` applied.
-        juce::var loadChatJson()
+        // chat.json as an object (empty when it is missing or damaged; none when it is there and cannot be read now), and
+        // back with `edit` applied: one that cannot be read now is left as it is, its other fields with it.
+        std::optional<juce::var> loadChatJson()
         {
-            const juce::var v = juce::JSON::parse(choiceFile());
-            if (v.getDynamicObject() != nullptr)
+            const std::filesystem::path p = files::pathOf(choiceFile().getFullPathName().toStdString());
+            const std::optional<std::string> text = files::readWhole(p);
+            if (!text && !files::missing(p))
+                return std::nullopt;
+            const std::string_view bytes = text ? std::string_view(*text) : std::string_view();
+            if (const juce::var v = juce::JSON::parse(juce::String::createStringFromData(bytes.data(), static_cast<int>(bytes.size())));
+                v.getDynamicObject() != nullptr)
                 return v;
             return juce::var(new juce::DynamicObject());
         }
 
-        void saveChatJson(const std::function<void(juce::DynamicObject&)>& edit)
+        // chat.json for a reader: `unread` set when it cannot be read now, and an object with nothing in it then.
+        juce::var chatJson(bool* unread)
         {
-            if (!ensureDirectory(nullptr))
-                return;
-            juce::var v = loadChatJson();
-            edit(*v.getDynamicObject());
-            const std::string text = juce::JSON::toString(v, true).toStdString() + "\n";
-            writePrivate(choiceFile(), text.data(), text.size(), nullptr);
+            const std::optional<juce::var> v = loadChatJson();
+            if (!v && unread != nullptr)
+                *unread = true;
+            return v ? *v : juce::var(new juce::DynamicObject());
+        }
+
+        bool saveChatJson(const std::function<void(juce::DynamicObject&)>& edit, std::string* why)
+        {
+            if (!ensureDirectory(why))
+                return false;
+            const std::optional<juce::var> v = loadChatJson();
+            if (!v)
+            {
+                if (why != nullptr)
+                    *why = "cannot read " + choiceFile().getFullPathName().toStdString() + " now";
+                return false;
+            }
+            edit(*v->getDynamicObject());
+            const std::string text = juce::JSON::toString(*v, true).toStdString() + "\n";
+            return writePrivate(choiceFile(), text.data(), text.size(), why);
         }
     }
 
@@ -848,10 +869,10 @@ namespace playground::chatstore
         return base.empty() ? std::string(kind) : std::string(kind) + " " + std::string(base);
     }
 
-    ProviderChoice loadProvider()
+    ProviderChoice loadProvider(bool* unread)
     {
         ProviderChoice c;
-        const juce::var v = juce::JSON::parse(choiceFile());
+        const juce::var v = chatJson(unread);
         if (auto* o = v.getDynamicObject())
         {
             if (const juce::String kind = o->getProperty("provider").toString(); kind.isNotEmpty())
@@ -877,9 +898,9 @@ namespace playground::chatstore
         return c;
     }
 
-    void saveProvider(const ProviderChoice& choice)
+    bool saveProvider(const ProviderChoice& choice, std::string* why)
     {
-        saveChatJson([&](juce::DynamicObject& o) {
+        return saveChatJson([&](juce::DynamicObject& o) {
             o.setProperty("provider", juce::String(choice.kind));
             o.setProperty("base", juce::String(choice.base));
             juce::Array<juce::var> models;
@@ -901,13 +922,13 @@ namespace playground::chatstore
                 efforts.add(juce::var(entry));
             }
             o.setProperty("efforts", efforts);
-        });
+        }, why);
     }
 
-    Choice loadChoice()
+    Choice loadChoice(bool* unread)
     {
         Choice c;
-        const juce::var v = juce::JSON::parse(choiceFile());
+        const juce::var v = chatJson(unread);
         if (auto* o = v.getDynamicObject())
         {
             c.model = o->getProperty("model").toString().toStdString();
@@ -919,15 +940,15 @@ namespace playground::chatstore
         return c;
     }
 
-    void saveChoice(const Choice& choice)
+    bool saveChoice(const Choice& choice, std::string* why)
     {
-        saveChatJson([&](juce::DynamicObject& o) {
+        return saveChatJson([&](juce::DynamicObject& o) {
             o.setProperty("model", juce::String(choice.model));
             o.setProperty("effort", juce::String(choice.effort));
             o.setProperty("fast", choice.fast);
             o.setProperty("web", choice.web);
             o.setProperty("planner", juce::String(choice.planner));
-        });
+        }, why);
     }
 
     void forgetOldSignIn()
@@ -943,7 +964,7 @@ namespace playground::chatstore
         saveChatJson([](juce::DynamicObject& json) {
             json.removeProperty("account");
             json.removeProperty("use");
-        });
+        }, nullptr);
     }
 
     // ---- the chats (ChatStore.h) -----------------------------------------------------------------------------------------
@@ -1298,8 +1319,19 @@ namespace playground::chatstore
             return SaveResult::conflict;
         ChatMeta m = meta;
         m.title = tidyTitle(m.title);
-        if (!sealChat(f, state, why) || !sealChat(metaFile(dir, m.id), metaJson(m), why))
+        // The .meta first: when it cannot be written the chat is as the caller's stamp says, so the next save of the same
+        // writer's finds no conflict. When the chat itself cannot be, its .meta says a title and a time the next save
+        // writes again; a new chat's goes (a chat is its .chat file).
+        const bool had = f.existsAsFile();
+        const juce::File mf = metaFile(dir, m.id);
+        if (!sealChat(mf, metaJson(m), why))
             return SaveResult::failed;
+        if (!sealChat(f, state, why))
+        {
+            if (!had)
+                mf.deleteFile();
+            return SaveResult::failed;
+        }
         stamp = stampOf(f);
         return SaveResult::ok;
     }

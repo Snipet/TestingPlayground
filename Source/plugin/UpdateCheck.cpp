@@ -55,12 +55,16 @@ namespace playground::updates
 
         fs::path pathOf(const std::string& utf8) { return fs::path(std::u8string(utf8.begin(), utf8.end())); }
 
+        // None when it is missing or cannot be read now (files::missing tells them apart); one past `limit` is empty, as
+        // one that is damaged reads.
         std::optional<std::string> readFile(const fs::path& p, std::size_t limit)
         {
             std::error_code ec;
             const std::uintmax_t size = fs::file_size(p, ec);
-            if (ec || size > limit)
+            if (ec)
                 return std::nullopt;
+            if (size > limit)
+                return std::string();
             std::ifstream in(p, std::ios::binary);
             if (!in)
                 return std::nullopt;
@@ -460,10 +464,14 @@ namespace playground::updates
 
         // ---- app.json --------------------------------------------------------------------------------------------------
 
-        juce::var readApp() const
+        // `unread` set when the file is there and cannot be read now.
+        juce::var readApp(bool* unread = nullptr) const
         {
             juce::var v;
-            if (const std::optional<std::string> t = readFile(file, kMaxAppFile); t && parseJson(*t, v) && v.isObject())
+            const std::optional<std::string> t = readFile(file, kMaxAppFile);
+            if (unread != nullptr)
+                *unread = !t && !files::missing(file);
+            if (t && parseJson(*t, v) && v.isObject())
                 return v;
             return {};
         }
@@ -557,7 +565,10 @@ namespace playground::updates
             const FolderLock lock(file.parent_path(), never, most);
             if (!lock.held())
                 return;                                  // tried again with the next write
-            juce::var v = readApp();
+            bool unread = false;
+            juce::var v = readApp(&unread);
+            if (unread)
+                return;                                  // never written over: tried again with the next write
             if (!v.isObject())
                 v = juce::var(new juce::DynamicObject());
             juce::DynamicObject* o = v.getDynamicObject();

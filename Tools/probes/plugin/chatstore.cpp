@@ -12,15 +12,19 @@
 //           chat, reports the failure with why, the old file is as it was and still loads, no temporary is left; a
 //           chat's stamp stays its old file's, and it saves once the limit is gone
 //   FORGET  forgetKey deletes the file: no key
-//   CHOICE  the model, thinking level and fast mode round-trip; a damaged chat.json loads as no choice
+//   CHOICE  the model, thinking level and fast mode round-trip; a chat.json that is there and does not open
+//           (DiskFaults.h) is said unread, by both its readers, and is not written over (its provider with it), the
+//           save refused in words; a damaged one loads as no choice
 //   OLD     what a build from before 2026-10-28 kept of a sign-in to a server (account-token.bin, sealed as the key's
 //           file is, a temporary beside it, and chat.json's "account" and "use"): forgetOldSignIn deletes the files and
 //           the two fields and keeps the choice and the key; with nothing of it there it changes nothing (no chat.json
 //           made); a damaged chat.json, or a token's file that is not FPK1, is no trouble
 //   SANDBOX under CTest (<ENV_PREFIX>PREFS_DIR set) the default folder is the sandbox's chat/, never the user's
+#include "DiskFaults.h"
 #include "Probe.h"
 
 #include "plugin/ChatStore.h"
+#include "plugin/FileReplace.h"
 
 #include "Product.h"
 
@@ -224,6 +228,27 @@ PROBE(plugin, chatstore)
     P.eq("choice.fast", c.fast ? 1 : 0, 1);
     store::saveChoice({ "claude-opus-5-5", "medium", false });
     P.eq("choice.fast_off", store::loadChoice().fast ? 1 : 0, 0);
+    if (const std::string no = probe::noUnreadable(); no.empty())
+    {
+        store::saveProvider({ "gemini", "https://example.invalid", {}, {} });
+        const juce::File chatJson = dir.getChildFile("chat.json");
+        const juce::MemoryBlock was = readAll(chatJson);
+        bool unread = false, unreadProvider = false, unreadAfter = false, saved = true;
+        std::string heldWhy;
+        {
+            const probe::Unreadable held(pg::files::pathOf(chatJson.getFullPathName().toStdString()));
+            (void)store::loadChoice(&unread);
+            (void)store::loadProvider(&unreadProvider);
+            saved = store::saveChoice({ "claude-sonnet-5-5", "low", false }, &heldWhy);
+        }
+        (void)store::loadChoice(&unreadAfter);
+        P.eq("choice.unreadable_said", unread && unreadProvider && !unreadAfter && !saved && heldWhy.find("cannot read") != std::string::npos ? 1 : 0, 1);
+        P.eq("choice.unreadable_not_replaced", was.getSize() > 0 && readAll(chatJson) == was && store::loadChoice().model == "claude-opus-5-5"
+                                                   && store::loadProvider().kind == "gemini" ? 1 : 0, 1);
+    }
+    else
+        for (const char* row : { "choice.unreadable_said", "choice.unreadable_not_replaced" })
+            probe::skip(P, row, no);
     dir.getChildFile("chat.json").replaceWithText("{ not json");
     const store::Choice damaged = store::loadChoice();
     P.eq("choice.damaged_is_none", damaged.model.empty() && damaged.effort.empty() && !damaged.fast ? 1 : 0, 1);

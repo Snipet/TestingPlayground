@@ -16,13 +16,15 @@
 //   TO      the editor's files written to a new folder of the name given in the plugin's Programs folder (the probe's
 //           sandbox under CTest), byte for byte, the path in the result; the same name again: "<name> 2", the first
 //           untouched; a name that is a path, or starts with '.', refused; two files whose names differ only in case
-//           (one file on this Mac's disk): refused, no folder made; nothing in the plugin changed
+//           (one file on this Mac's disk): refused, no folder made; nothing in the plugin changed; an empty file
+//           written as one of 0 bytes; a full disk (DiskFaults.h: a file cut short) refused, no folder left
 //   SAMPLES a WAV by its path added as a sample; path beside content refused; an audio file's name with content
 //           refused, naming path; from: a folder's audio file left out, said with path, and one named alone refused;
 //           to: the program's samples exported beside its files, byte for byte, and said
 //   TYPING  the processor's write of a tool's draft (chatSetDraft) after the user typed in another file and added a
 //           tab between the tool's read and its write: a file written, renamed, deleted or added, the typing and the
 //           new tab kept
+#include "DiskFaults.h"
 #include "Probe.h"
 
 #include "plugin/ChatAgent.h"
@@ -295,6 +297,25 @@ PROBE(plugin, import)
         t = call(object({ { "to", "Cased" } }), &error);
         P.eq("to.case_refused", error && has(t, "filters.fm and Filters.fm differ only in case") && has(t, "Nothing was exported")
                                     && !programs.getChildFile("Cased").exists() ? 1 : 0, 1);
+        pg::Draft more = d;
+        more.files.push_back({ "later.fm", "" });
+        p.editorPort().setDraft(more);
+        t = call(object({ { "to", "With Empty" } }), &error);
+        const juce::File later = programs.getChildFile("With Empty").getChildFile("later.fm");
+        P.eq("to.empty_file", !error && has(t, "Exported the editor's 3 files") && later.existsAsFile() && later.getSize() == 0 ? 1 : 0, 1);
+        if (const std::string no = probe::noFullDisk(); no.empty())
+        {
+            more.files.back().text = "// " + std::string(30000, 'x') + "\n";
+            p.editorPort().setDraft(more);
+            {
+                const probe::FullDisk disk(20000);
+                t = call(object({ { "to", "Too Full" } }), &error);
+            }
+            P.eq("to.full_disk", error && has(t, "is the disk full?") && has(t, "nothing was exported")
+                                     && !programs.getChildFile("Too Full").exists() ? 1 : 0, 1);
+        }
+        else
+            probe::skip(P, "to.full_disk", no);
         if (programs != juce::File())
             programs.deleteRecursively();
     }

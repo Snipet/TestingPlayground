@@ -40,12 +40,16 @@ namespace playground::gitrecord
 
         // ---- files: as UpdateCheck.cpp's (private there too) -----------------------------------------------------
 
+        // None when it is missing or cannot be read now (files::missing tells them apart); one too large to be a record
+        // is empty, as one that is damaged reads.
         std::optional<std::string> readFile(const fs::path& p)
         {
             std::error_code ec;
             const std::uintmax_t size = fs::file_size(p, ec);
-            if (ec || size > kMaxFile)
+            if (ec)
                 return std::nullopt;
+            if (size > kMaxFile)
+                return std::string();
             std::ifstream in(p, std::ios::binary);
             if (!in)
                 return std::nullopt;
@@ -195,7 +199,8 @@ namespace playground::gitrecord
 
         std::string str(const juce::var& v) { return v.isString() ? v.toString().toStdString() : std::string(); }
 
-        // The file's JSON as it is now, read again only when its look moved (under recordMutex).
+        // The file's JSON as it is now, read again only when its look moved (under recordMutex). One that is there and
+        // cannot be read now leaves what was last read of it, and is read again at the next call.
         const juce::var& rootLocked()
         {
             const fs::path p = fileNow();
@@ -203,9 +208,20 @@ namespace playground::gitrecord
             const Look l = lookAt(p);
             if (name == cachedFile && l == cachedLook)
                 return cachedRoot;
+            const std::optional<std::string> text = l.there ? readFile(p) : std::nullopt;
+            if (l.there && !text && !files::missing(p))
+            {
+                if (name != cachedFile)
+                {
+                    cachedFile = name;
+                    cachedLook = {};
+                    cachedRoot = juce::var();
+                }
+                return cachedRoot;
+            }
             cachedFile = name;
             cachedLook = l;
-            cachedRoot = l.there ? parse(readFile(p)) : juce::var();
+            cachedRoot = parse(text);
             revisionCount.fetch_add(1, std::memory_order_acq_rel);
             return cachedRoot;
         }
@@ -248,7 +264,14 @@ namespace playground::gitrecord
                         *why = "the folder " + files::utf8Of(p.parent_path()) + " is busy: try again";
                     return false;
                 }
-                juce::var root = parse(readFile(p));
+                const std::optional<std::string> text = readFile(p);
+                if (!text && !files::missing(p))
+                {
+                    if (why != nullptr)
+                        *why = "cannot read " + files::utf8Of(p) + " now: try again";
+                    return false;                // never written over: every field of it is kept
+                }
+                juce::var root = parse(text);
                 if (!root.isObject())
                 {
                     root = juce::var(new juce::DynamicObject());

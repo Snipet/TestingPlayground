@@ -34,6 +34,8 @@
 //            by Apple's decoder and by the vendored one, the same bytes; a bundle carrying an xz package imported
 //   THROWN   an export that throws with its temporary written (fminus/Failure.h's seam), one project and a bundle:
 //            fails in words, the folder holding nothing new, and the next export is taken
+//   FULL     a package, a source zip and a bundle of two onto a full disk (DiskFaults.h: the last bytes cut short):
+//            refused in words, no file and no temporary left; over a file there (`replace`), that one as it was
 //   BUNDLE   several projects as one bundle (startExport, off the message thread): held before its store's work
 //            (setExportGate), the export says it is in flight and no project's file is read on the message thread
 //            (parses() still across startExport and exporting()); once let go it writes a .zip of stored entries:
@@ -48,6 +50,7 @@
 //            exportProject wrote; 257 projects and a path not full refused at once, 2 GB of project files in all (a
 //            sparse file) refused on the job's thread, no file written; a processor that goes with an export held
 //            cancels it and waits for it, no file left
+#include "DiskFaults.h"
 #include "FactorySet.h"
 #include "Probe.h"
 
@@ -70,6 +73,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -689,6 +693,50 @@ PROBE(plugin, export)
             P.eq("xz.bundle_imports", ok && in.refused.empty() && p && p->versions.size() == 3 && p->presets.size() == 1 ? 1 : 0, 1);
         }
     }
+
+    // FULL
+    if (const std::string no = probe::noFullDisk(); no.empty())
+    {
+        const juce::File full = dir.getChildFile("full");
+        const px::Loader load = [](const std::string& n, std::string* w) { return ps::load(n, w); };
+        ps::Project small = *original;
+        small.versions.erase(small.versions.begin(), small.versions.end() - 1);   // under JUCE's 16 KB buffer
+        // Each written once to know its size, then onto a disk with 40 bytes less.
+        const auto refused = [&](const char* row, const char* file, const std::function<bool(const juce::File&, std::string*)>& write) {
+            const juce::File to = full.getChildFile(file);
+            std::string w;
+            const bool first = write(to, &w);
+            const std::vector<uint8_t> was = bytesOf(to);
+            to.deleteFile();
+            bool made = true;
+            {
+                const probe::FullDisk disk(was.size() - 40);
+                made = write(to, &w);
+            }
+            std::printf("full: %s, %zu bytes: %s\n", file, was.size(), w.c_str());
+            P.eq(std::string("full.") + row, first && was.size() > 100 && !made && w.find("cannot write") != std::string::npos
+                                                 && full.findChildFiles(juce::File::findFiles, false).isEmpty() ? 1 : 0, 1);
+            // Over a file there (written now: a zip holds its time): it stays.
+            (void)write(to, &w);
+            const std::vector<uint8_t> there = bytesOf(to);
+            {
+                const probe::FullDisk disk(was.size() - 40);
+                made = write(to, &w);
+            }
+            P.eq(std::string("full.") + row + "_old_kept", !made && there.size() > 100 && bytesOf(to) == there ? 1 : 0, 1);
+            to.deleteFile();
+        };
+        px::Result r;
+        refused("package", "Small.fmpack", [&](const juce::File& to, std::string* w) { return px::writePackage(small, true, to, r, w); });
+        refused("source", "Small.zip", [&](const juce::File& to, std::string* w) { return px::writeSource(small, true, to, r, w); });
+        px::BundleResult b;
+        refused("bundle", "Two.zip", [&](const juce::File& to, std::string* w) {
+            return px::writeBundle({ "Glass Bloom", name }, load, true, false, to, true, {}, b, w);
+        });
+    }
+    else
+        for (const char* row : { "package", "package_old_kept", "source", "source_old_kept", "bundle", "bundle_old_kept" })
+            probe::skip(P, std::string("full.") + row, no);
 
     // BUNDLE
     {

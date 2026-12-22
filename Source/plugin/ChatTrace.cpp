@@ -96,11 +96,13 @@ namespace playground
             return b;
         }
 
-        // A file written whole into a temporary beside where it goes (`temp`); export's placing moves it in (a failed
-        // write leaves no part).
+        // A file written whole into a temporary beside where it goes (`temp`), its size checked once it is closed (a full
+        // disk may cut the last write short without an error); export's placing moves it in (a failed write leaves no
+        // part).
         bool writeFile(const juce::File& target, juce::TemporaryFile& temp, const std::function<bool(const measure::Sink&)>& body,
                        std::string& why)
         {
+            juce::int64 written = 0;
             {
                 std::unique_ptr<juce::FileOutputStream> out = temp.getFile().createOutputStream();
                 if (out == nullptr || !out->openedOk())
@@ -115,6 +117,12 @@ namespace playground
                         + "; is the disk full?)";
                     return false;
                 }
+                written = out->getPosition();
+            }
+            if (temp.getFile().getSize() != written)
+            {
+                why = "writing " + target.getFileName().toStdString() + " failed (is the disk full?)";
+                return false;
             }
             return true;
         }

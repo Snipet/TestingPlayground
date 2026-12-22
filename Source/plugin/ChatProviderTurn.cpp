@@ -88,6 +88,7 @@ namespace playground
             if (!key.empty() && !saveKey(key, why))
                 return false;
             const std::lock_guard<std::mutex> lock(mutex_);
+            settleChoices();
             if (provider_.kind != "anthropic")
             {
                 provider_ = ChatProvider{};
@@ -126,6 +127,7 @@ namespace playground
         const std::string mk = chatstore::modelKey(p.kind, p.base);
         {
             const std::lock_guard<std::mutex> lock(mutex_);
+            settleChoices();
             const bool changed = provider_.kind != p.kind || provider_.base != p.base;
             const std::string before = otherModel_;
             if (changed)
@@ -261,11 +263,6 @@ namespace playground
         s.planner.clear();
         s.fast = false;
         s.web = false;
-    }
-
-    void ChatAgent::saveProviderChoice() const
-    {
-        chatstore::saveProvider({ provider_.kind, provider_.base, otherChosen_, otherEfforts_ });
     }
 
     const ChatModel* ChatAgent::otherModel(const std::string& id) const

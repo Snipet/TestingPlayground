@@ -1016,7 +1016,8 @@ To add one, add a file there whose first line is `// <Title>: what it is`.
   dials"; one Claude saved begins with its own note, "Claude: a brighter filter", below in **The chat**); an older
   version opens again, and saving it makes it the newest. A project keeps its last 100 versions. A
   version keeps its samples too (above; "kick.wav new", "snare.wav changed", "hat.wav gone" in the note), the project
-  each file once whichever versions name it (64 MB of them at most: a save past it is refused, saying why), and
+  each file once whichever versions name it (64 MB of them at most, and 128 MB for the project's whole file: a save past
+  either is refused, saying why), and
   opening a version makes its samples the plugin's. A
   project's **presets** are dial settings for its program, no code: applying one turns the dials at once, with nothing
   to compile. The sounds a program makes by its dials alone are presets of one project; a sound that needs other code

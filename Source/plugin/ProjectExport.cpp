@@ -4,6 +4,7 @@
 #include "Product.h"
 #include "plugin/ChatAgent.h"
 #include "plugin/EditorPort.h"
+#include "plugin/FileReplace.h"
 #include "plugin/Json.h"
 #include "plugin/XzDecode.h"
 
@@ -17,6 +18,8 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <string_view>
+#include <system_error>
 
 #if defined(__APPLE__)
 #include <compression.h>
@@ -79,8 +82,10 @@ namespace playground::projectexport
             return s.toStdString();
         }
 
-        // Written beside, then moved over (place: over a file there only when `replace`): the file is never half
-        // written.
+        std::filesystem::path pathOf(const juce::File& f) { return files::pathOf(f.getFullPathName().toStdString()); }
+
+        // Written whole beside (FileReplace.h's writeWhole), then moved over (place: over a file there only when
+        // `replace`): the file is never half written.
         bool writeFile(const juce::File& to, const void* data, std::size_t size, std::string* why, bool replace = true)
         {
             const juce::File dir = to.getParentDirectory();
@@ -90,15 +95,10 @@ namespace playground::projectexport
                 return false;
             }
             const juce::File temp = dir.getChildFile("." + to.getFileName() + ".writing");
+            if (!files::writeWhole(pathOf(temp), std::string_view(static_cast<const char*>(data), size)))
             {
-                juce::FileOutputStream out(temp);
-                if (!out.openedOk() || !out.setPosition(0) || !out.truncate().wasOk() || !out.write(data, size))
-                {
-                    temp.deleteFile();
-                    fail(why, "cannot write " + to.getFullPathName().toStdString());
-                    return false;
-                }
-                out.flush();
+                fail(why, "cannot write " + to.getFullPathName().toStdString() + " (is the disk full?)");
+                return false;
             }
             failure::at("export");                           // (probes: a throw with the temporary written)
             if (!place(temp, to, replace, why))
@@ -650,7 +650,8 @@ namespace playground::projectexport
         const std::string target = to.getFullPathName().toStdString();
         if (replace)
         {
-            if (temp.moveFileTo(to))
+            std::error_code ec;
+            if (files::replace(pathOf(temp), pathOf(to), ec))
                 return true;
             fail(why, "cannot replace " + target);
             return false;
@@ -660,10 +661,12 @@ namespace playground::projectexport
             return false;
         };
 #if defined(_WIN32)
-        // Without MOVEFILE_REPLACE_EXISTING a file there fails the move.
-        if (MoveFileExW(temp.getFullPathName().toWideCharPointer(), to.getFullPathName().toWideCharPointer(), 0) != 0)
+        // Without MOVEFILE_REPLACE_EXISTING a file there fails the move; a temporary a scanner has open for a moment is
+        // waited for (FileReplace.h).
+        std::error_code ec;
+        if (files::moveFile(pathOf(temp), pathOf(to), 0, ec))
             return true;
-        if (GetLastError() == ERROR_ALREADY_EXISTS || GetLastError() == ERROR_FILE_EXISTS)
+        if (ec.value() == ERROR_ALREADY_EXISTS || ec.value() == ERROR_FILE_EXISTS)
             return taken();
         fail(why, "cannot write " + target);
         return false;
@@ -812,6 +815,7 @@ namespace playground::projectexport
         }
         const juce::File temp = dir.getChildFile("." + to.getFileName() + ".writing");
         bool ok = true;
+        juce::int64 written = 0;
         {
             temp.deleteFile();
             juce::FileOutputStream stream(temp);
@@ -881,6 +885,14 @@ namespace playground::projectexport
             }
             out.file.raw = raw;
             out.file.method = Method::stored;
+            written = stream.getStatus().wasOk() ? stream.getPosition() : -1;
+        }
+        // The last of it goes to the disk as the stream closes: a write cut short there (a full disk) says nothing but
+        // by the file's size.
+        if (ok && temp.getSize() != written)
+        {
+            fail(why, "cannot write " + to.getFullPathName().toStdString() + " (is the disk full?)");
+            ok = false;
         }
         if (ok && cancelled())
         {

@@ -141,6 +141,11 @@ namespace playground
     // ---- writing it ---------------------------------------------------------------------------------------------------
     void ChatAgent::keep()
     {
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            if (choiceDue_ || providerDue_)            // a choice that could not be kept before (chat.json held)
+                settleChoices();
+        }
         const std::lock_guard<std::mutex> store(storeMutex_);
         keepLocked();
     }
