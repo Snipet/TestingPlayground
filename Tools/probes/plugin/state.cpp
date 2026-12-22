@@ -34,9 +34,9 @@
 //           leaves a value the host moved back to the one the carry was made from (an undo) as it is
 //   BROKEN  a session whose program does not compile (here: a syntax error) leaves the program that played playing,
 //           its errors in the status, and the draft the session's; saved again there (and after that program's dials
-//           moved, and an A/B listened to and closed), the session is still the one loaded, its program and its
-//           values (the host's and the panel's own), so where it compiles it plays as it was saved; once another
-//           program runs, a session keeps that one
+//           moved, an A/B listened to and closed, and one whose Current, the session's draft, was kept), the session
+//           is still the one loaded, its program and its values (the host's and the panel's own), so where it compiles
+//           it plays as it was saved; once another program runs, a session keeps that one
 //   EMPTY   a session saved without a program (an older version's) plays the first example
 //   NAN     a dial saved as NaN loads as 0.5
 //   CIRCUITS a program with a netlist whose configuration is the self-test's (AutoClipper.h), refined (the tests off,
@@ -766,6 +766,16 @@ PROBE(plugin, state)
         P.eq("broken.ab_heard", heard ? 1 : 0, 1);
         P.eq("broken.saved_in_ab", opensAsSaved(during) ? 1 : 0, 1);
         P.eq("broken.saved_after_ab", opensAsSaved(closed) ? 1 : 0, 1);
+        // Another, and Current kept, which is the session's own draft: it does not compile, so the side heard plays on.
+        heard = port.startAb("Broken AB", 0, 1, why);
+        port.playAb(1);
+        b.p.settle();
+        heard = heard && port.running() == twoFiles() && port.keepAb(0, why);
+        b.p.settle();
+        juce::MemoryBlock kept;
+        b.p.getStateInformation(kept);
+        P.eq("broken.current_kept", heard && !port.ab().on && !port.status().ok && port.running() == twoFiles() ? 1 : 0, 1);
+        P.eq("broken.saved_after_keep", opensAsSaved(kept) ? 1 : 0, 1);
         // Another program runs: a session keeps that one.
         runAndSettle(b.p, twoFiles());
         juce::MemoryBlock ran;

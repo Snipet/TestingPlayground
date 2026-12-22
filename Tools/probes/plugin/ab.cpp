@@ -45,7 +45,15 @@
 //            Current has its 60 back; a side that stops (its drive past 8) gives the other its dials by name; Close
 //            leaves all four on Current. Version 1 kept, each side its own dials, saved at once (before its compile
 //            has landed): the version has version 1's dials alone (cutoff 11, res 22), and a session saved then opens
-//            on what played before with its dials; begun again before Keep's compile lands: the same dials
+//            on what played before with its dials; begun again before Keep's compile lands: the same dials, and a
+//            session saved while the new one is on (both its sides version 2: what was kept never plays) opens on what
+//            was kept, at its dials, as Close plays it
+//   OVER     what ends an A/B otherwise than Close and Keep leaves SHARED's four dials where Close would, by name: a
+//            program run from elsewhere while version 1 plays, with the same dials for both and with each its own, and
+//            Claude's run_program, whose result says those values; the program from before it, played again once a side
+//            that was neither stops (the same dials: the drive that stopped it as it was turned; each its own: all four
+//            as they were); a run right after Keep, before its compile lands: the kept side's; a preset applied then:
+//            the preset's over them, one that only the program on its way has too
 //   STOP     B the editor's files, a program that indexes outside its array once its level passes 0.89, A version 1
 //            (12.04 dB louder): B playing when it began, the dial turned past it: B stops, the program before it (no
 //            side's) plays again, and the A/B ends, saying why; begun again, A played, then B, the dial turned: A's
@@ -68,6 +76,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -248,6 +257,16 @@ namespace
 
     bool contains(const std::string& s, const std::string& part) { return s.find(part) != std::string::npos; }
 
+    std::string textOf(const pg::ChatAgent::McpResult& r)
+    {
+        std::string out;
+        if (const juce::Array<juce::var>* blocks = r.content.getArray())
+            for (const juce::var& b : *blocks)
+                if (b.getProperty("type", "").toString() == "text")
+                    out += b.getProperty("text", "").toString().toStdString() + "\n";
+        return out;
+    }
+
     // A dial by its name (-1 when the program that plays has none), and every one named at its value.
     double dialNamed(pg::Processor& p, const std::string& name)
     {
@@ -275,13 +294,7 @@ namespace
 
     std::string statusText(pg::Processor& p)
     {
-        const pg::ChatAgent::McpResult r = p.chatAgent().mcpCall("get_status", juce::var(new juce::DynamicObject()));
-        std::string out;
-        if (const juce::Array<juce::var>* blocks = r.content.getArray())
-            for (const juce::var& b : *blocks)
-                if (b.getProperty("type", "").toString() == "text")
-                    out += b.getProperty("text", "").toString().toStdString() + "\n";
-        return out;
+        return textOf(p.chatAgent().mcpCall("get_status", juce::var(new juce::DynamicObject())));
     }
 }
 
@@ -824,6 +837,113 @@ PROBE(plugin, ab)
         ep.endAb();
         p.settle();
         P.eq("shared.begun_at_keep_closed", ep.running() == one && dialsAre(p, { { "cutoff", 11 }, { "res", 22 } }) ? 1 : 0, 1);
+
+        // Again, on another version alone: version 1, kept, never plays, as version 2's request takes its place.
+        for (const bool own : { false, true })
+        {
+            const std::string row = own ? "shared.kept_unplayed_own" : "shared.kept_unplayed";
+            play(now);
+            setNamed(p, "drive", 7.0f);
+            setNamed(p, "cutoff", 80.0f);
+            setNamed(p, "res", 30.0f);
+            p.poll();
+            ok = ep.startAb(name, 0, 1, why);
+            ep.setAbOwnDials(own);
+            ok = ok && ep.keepAb(1, why) && ep.startAb(name, 2, 2, why);
+            p.settle();
+            ok = ok && ep.ab().playing == 0 && ep.running() == two;
+            juce::MemoryBlock unplayed;
+            p.getStateInformation(unplayed);
+            const std::vector<std::pair<std::string, double>> wanted{ { "cutoff", own ? 11 : 80 }, { "res", own ? 22 : 30 } };
+            pg::Processor reopened;
+            reopened.setStateInformation(unplayed.getData(), static_cast<int>(unplayed.getSize()));
+            reopened.poll();
+            P.eq(row + "_session", ok && reopened.editorPort().running() == one && dialsAre(reopened, wanted) ? 1 : 0, 1);
+            ep.endAb();
+            p.settle();
+            P.eq(row + "_closed", ep.running() == one && dialsAre(p, wanted) ? 1 : 0, 1);
+        }
+
+        // ---- OVER ----
+        const std::string stops = "AB Stops";
+        const std::vector<std::pair<std::string, double>> four{ { "drive", 7 }, { "cutoff", 80 }, { "res", 30 }, { "air", 0.9 } };
+        const pg::Sources again = named("again", drive + cutoff + res + air), slots = named("slots", res + drive + cutoff, true);
+        const auto playNow = [&] {
+            play(now);
+            setNamed(p, "drive", 7.0f);
+            setNamed(p, "cutoff", 80.0f);
+            setNamed(p, "res", 30.0f);
+            setNamed(p, "air", 0.9f);
+            p.poll();
+        };
+        play(slots);
+        ok = ep.saveVersion(stops, saved, why);
+        for (const bool own : { false, true })
+        {
+            const std::string row = own ? "over.own_" : "over.same_";
+            playNow();
+            ok = ok && ep.startAb(name, 0, 1, why);
+            ep.setAbOwnDials(own);
+            ok = ok && side(1) && ep.running() == one;
+            ep.run(again);
+            p.settle();
+            P.eq(row + "elsewhere", ok && !ep.ab().on && ep.running() == again && dialsAre(p, four) ? 1 : 0, 1);
+
+            // Neither the stopping version nor version 1 is the program that played before it began.
+            playNow();
+            ok = ep.startAb(stops, 1, 1, why);
+            ep.setAbOwnDials(own);
+            p.settle();
+            ok = ok && ep.running() == slots;
+            setNamed(p, "drive", 2.0f);
+            (void)h.play(8);
+            setNamed(p, "drive", 9.0f);
+            (void)h.play(4);
+            for (int k = 0; k < 1000 && p.compiler().status().restored.empty(); ++k)
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            p.poll();
+            P.eq(row + "stopped", ok && !ep.ab().on && contains(ep.ab().ended, "stopped: ") && ep.running() == now
+                                      && dialsAre(p, { { "drive", own ? 7 : 9 }, { "cutoff", 80 }, { "res", 30 }, { "air", 0.9 } }) ? 1 : 0, 1);
+
+            // Claude's run of the editor's files, on a thread of its own as its calls run, this one the message thread.
+            playNow();
+            ok = ep.startAb(name, 0, 1, why);
+            ep.setAbOwnDials(own);
+            ok = ok && side(1);
+            pg::ChatAgent::McpResult r;
+            std::atomic<bool> done{ false };
+            std::thread claude([&] {
+                r = p.chatAgent().mcpCall("run_program", juce::var(new juce::DynamicObject()));
+                done = true;
+            });
+            const bool answered = pump(p, 60.0, [&] { return done.load(); });
+            claude.join();
+            const std::string said = textOf(r);
+            std::printf("%s\n", said.substr(0, 600).c_str());
+            P.eq(row + "claude", ok && answered && !r.isError && !ep.ab().on && ep.running() == now && dialsAre(p, four) ? 1 : 0, 1);
+            P.eq(row + "claude_said", contains(said, "drive: float [0, 10] default 1.00, now 7.00\n")
+                                          && contains(said, "cutoff: float [0, 100] default 50.0, now 80.0\n") ? 1 : 0, 1);
+
+            // Kept, and the files run, or a preset applied, before the kept side's compile has landed.
+            playNow();
+            ok = ep.startAb(name, 0, 1, why);
+            ep.setAbOwnDials(own);
+            ok = ok && ep.keepAb(1, why);
+            const pg::Sources edited = named("edited", air + cutoff + res);
+            ep.run(edited);
+            p.settle();
+            P.eq(row + "kept_then_run", ok && ep.running() == edited
+                                            && dialsAre(p, { { "cutoff", own ? 11 : 80 }, { "res", own ? 22 : 30 } }) ? 1 : 0, 1);
+            playNow();
+            ok = pg::projectstore::savePreset(name, "High", { { "drive", 5.0f }, { "cutoff", 99.0f } }, 1, &why)
+                 && ep.startAb(name, 1, 0, why);
+            ep.setAbOwnDials(own);
+            ok = ok && side(0) && ep.running() == one && ep.keepAb(1, why);
+            ok = ok && ep.project().name == name && ep.applyPreset(name, "High", why);
+            p.settle();
+            P.eq(row + "kept_then_preset", ok && ep.running() == now && ep.project().preset == "High"
+                                               && dialsAre(p, { { "drive", 5 }, { "cutoff", 99 }, { "res", 30 }, { "air", 0.9 } }) ? 1 : 0, 1);
+        }
         p.releaseResources();
     }
 

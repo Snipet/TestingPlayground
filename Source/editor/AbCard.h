@@ -13,7 +13,8 @@
 //   Dials     the same for both, or each its own (a version's saved ones, Current's as they were)
 //   Match     the louder side turned down to the quieter's loudness (measured offline: AbMatch.h), and by how much
 //   Keep A, Keep B   that side made current: its files the editor's (one undo step), a version's the project open
-//             (Return keeps the side that plays)
+//             (Return keeps the side that plays); refused once, the foot's line saying so, while a sample would go
+//             that no version holds
 //   Close     or Escape: back to what played before
 // An editor opened while an A/B is on (the window closed and opened again) shows its card at once (attach).
 // While it is open it takes every pointer event and key. The A/B is the processor's: the card shows it (its revision

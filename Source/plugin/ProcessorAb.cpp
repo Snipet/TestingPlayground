@@ -12,19 +12,24 @@
 // nothing is turned up on the way).
 //
 // A program that lands from anything else (Claude's run, the folder's run on save, a version or an example opened)
-// ends it, and so does a session loaded (setStateInformation, abSessionLoaded): that program plays on, nothing
-// restored (AbState::ended says so). A side that stops as it plays (Compiler.h, "A program that stops") says so in
-// AbState::why: in its first blocks the side that played plays on; later, the program the compiler plays again is the
-// other side's, which then plays at its own trim, or another's, which ends it. Keeping a side makes its files the
-// draft (an open editor merges them as one undo step) and, a version's, the project open, with its samples and its MIDI
-// learn's mappings (compiled again when its lines read other files with them); endAb puts back what played before (and
-// its dials, when each side had its own). Until Keep's or Close's compile lands, the side that plays keeps its trim and
-// that program plays untrimmed; a session saved meanwhile, or while it is on, keeps what Close would put back
-// (abKept_). Message thread, but chatAb (any thread).
+// ends it, and so does a session loaded (setStateInformation, abSessionLoaded): that program plays on (AbState::ended
+// says so), at the dials Close would have put back unless it brings its own (a version's, an example's, a session's:
+// abOver). A side that stops as it plays (Compiler.h, "A program that stops") says so in AbState::why: in its first
+// blocks the side that played plays on; later, the program the compiler plays again is the other side's, which then
+// plays at its own trim, or another's, which ends it, at Close's dials too. Keeping a side makes its files the draft (an
+// open editor merges them as one undo step) and, a version's, the project open, with its samples and its MIDI learn's
+// mappings (compiled again when its lines read other files with them; the undo gives the files back alone, so a sample
+// that nothing else holds is said before it goes); endAb puts back what played before (and its dials, when each side had
+// its own). Until Keep's or Close's compile lands, the side that plays keeps its trim and that program plays untrimmed;
+// a session saved meanwhile, or while it is on, keeps what Close would put back (abKept_). Message thread, but chatAb
+// (any thread).
 #include "plugin/Processor.h"
 
+#include "editor/ProgramDials.h"
 #include "fminus/CirDoc.h"
 #include "fminus/Circuits.h"
+
+#include "Product.h"
 
 #include <algorithm>
 #include <cmath>
@@ -124,6 +129,7 @@ namespace playground
         }
         ab_.st.sides[i] = std::move(side);
         ab_.request[i] = ab_.program[i] = 0;
+        ab_.told[i] = false;
         return true;
     }
 
@@ -171,7 +177,6 @@ namespace playground
             run.beforeFiles = old.beforeFiles;
             run.beforeProgram = old.beforeProgram;
             run.beforeDials = old.beforeDials;
-            run.beforeWaits = old.beforeWaits;
             run.requests = old.requests;
             run.seenRequest = old.seenRequest;
         }
@@ -182,8 +187,25 @@ namespace playground
             run.beforeFiles = nowFiles = abEndingFiles_;
             run.beforeProgram = nowProgram = nowRequest = abEnding_;
             run.beforeDials = abEndingDials_;
-            run.beforeWaits = true;
             run.requests.push_back(abEnding_);
+        }
+        // What a session saved from now keeps: what played before. A program still compiling (a side's may take its
+        // place, so its controls may never come) has its dials as its declarations read (editor/ProgramDials.h).
+        AbKept before;
+        if (!again)
+        {
+            before.on = true;
+            before.run = run.beforeFiles;
+            before.norms = norms;
+            if (ending)
+            {
+                before.controls = sandbox::controlsOf(sandbox::readProgram(before.run, product::kIsInstrument).dials);
+                const Given given = givenByName(before.controls, before.options, run.beforeDials);
+                for (int c = 0; c < kMaxControls; ++c)
+                    if (const Control& k = before.controls[static_cast<std::size_t>(c)]; k.used)
+                        before.norms[static_cast<std::size_t>(c)] =
+                            normOf(k, (given.slots & slotBit(c)) != 0 ? given.plain[static_cast<std::size_t>(c)] : k.def);
+            }
         }
         run.latest = p ? p->latest().number : 0;
         run.st.project = p ? p->name : std::string();
@@ -207,17 +229,19 @@ namespace playground
         }
         {
             const std::lock_guard<std::mutex> lock(programMutex_);
-            if (!again && !ending)                               // (else what Close puts back is as it was: abLanded
-            {                                                    // takes the last one's once that has compiled)
-                abKept_ = {};
-                abKept_.on = true;
-                abKept_.run = ab_.beforeFiles;
-                abKept_.controls = controls_;
-                abKept_.options = panel_.options;
-                abKept_.norms = norms;
-            }
-            else if (again)
+            if (again)                                           // (what Close puts back is as it was)
                 shared = abKept_.dials ? overlay(abKept_.shared, dialsHeld()) : abShared();
+            else
+            {
+                if (!ending)
+                {
+                    before.controls = controls_;
+                    before.options = panel_.options;
+                }
+                abKept_ = std::move(before);
+                if (ending && unloaded_.request < ab_.beforeProgram)
+                    unloaded_ = {};                              // a side was kept over a state's program (keepAb)
+            }
             abKept_.dials = false;                               // a new one begins with the same dials for both
         }
         abShare(std::move(shared));
@@ -426,6 +450,14 @@ namespace playground
             return false;
         }
         d.active = std::clamp(ab_.active[i], 0, static_cast<int>(d.files.size()) - 1);
+        // The version's samples take the place of the editor's, which no undo gives back: one that neither the version
+        // nor the project open holds is said first, and goes when asked again (as an open asks over the changes).
+        if (const std::string lost = kept.version > 0 && !ab_.told[i] ? abUnkept(ab_.samples[i]) : std::string(); !lost.empty())
+        {
+            ab_.told[i] = true;
+            why = lost;
+            return false;
+        }
         // A version's samples and MIDI learn's mappings come with it, as when it is opened (openVersion). It compiled
         // with the samples as they were: again, when its lines read other files now (or its compile is on its way).
         bool again = false;
@@ -476,8 +508,9 @@ namespace playground
                 else
                     midiOpened_.reset();
             }
-            unloaded_ = {};                                      // the user's now: no state's program waits behind it
-        }
+            if (ending == 0)
+                unloaded_ = {};                                  // the user's now: no state's program waits behind it
+        }                                                        // (one that compiles first: once it has, poll())
         if (kept.version > 0)
             syncChatOwner(ChatAgent::OwnerChange::open);         // a version of another project: its chats
         if (ending != 0)
@@ -493,6 +526,27 @@ namespace playground
             journal_.runNote(Journal::Who::user, std::string("kept ") + letter(side) + " of the A/B listening (" + what + ")");
         abStop(ending);
         return true;
+    }
+
+    std::string Processor::abUnkept(const Assets& next) const
+    {
+        const Assets now = assetsNow();
+        Assets open;
+        {
+            const std::lock_guard<std::mutex> lock(programMutex_);
+            open = projectAssets_;
+        }
+        const auto holds = [](const Assets& set, const assets::Asset& a) {
+            return set != nullptr && std::any_of(set->items.begin(), set->items.end(), [&](const auto& b) { return b->hash() == a.hash(); });
+        };
+        std::string names;
+        int n = 0;
+        for (std::size_t k = 0; now != nullptr && k < now->items.size(); ++k)
+            if (const assets::Asset& a = *now->items[k]; !holds(next, a) && !holds(open, a))
+                names += (n++ == 0 ? "" : ", ") + a.name();
+        return n == 0   ? std::string()
+             : n == 1   ? "no version holds the sample " + names + ": Keep again drops it"
+                        : "no version holds the samples " + names + ": Keep again drops them";
     }
 
     void Processor::endAb()
@@ -563,7 +617,40 @@ namespace playground
         return abKept_.on && !abKept_.dials ? abShared() : dialsHeld();
     }
 
+    void Processor::abPreset(const std::vector<projectstore::Dial>& dials)
+    {
+        std::optional<std::vector<projectstore::Dial>> shared;
+        {
+            const std::lock_guard<std::mutex> lock(programMutex_);
+            if (abKept_.on && !abKept_.dials)
+                shared = overlay(abShared(), dials);
+        }
+        if (shared)
+            abShare(std::move(*shared));
+        if (abEnding_ != 0)
+            abDials_ = abEndingDials_ = overlay(abEndingDials_, dials);
+    }
+
     // ---- poll()'s ----------------------------------------------------------------------------------------------------
+    bool Processor::abElsewhere(const CompileStatus& s) const
+    {
+        if (!ab_.st.on)
+            return abEnding_ != 0 && s.request > abEnding_;
+        return s.request > ab_.seenRequest && std::find(ab_.requests.begin(), ab_.requests.end(), s.request) == ab_.requests.end();
+    }
+
+    std::optional<std::vector<projectstore::Dial>> Processor::abOver(const CompileStatus& s,
+                                                                     const std::optional<std::vector<projectstore::Dial>>& shared) const
+    {
+        if (!s.ok)                                               // a stop's: each side its own, abStopped sets them
+            return s.restored.empty() || s.program == program() ? std::nullopt : shared;
+        if (!abElsewhere(s))
+            return std::nullopt;
+        if (shared || cir::sameProgram(s.sources, running()))
+            return shared;
+        return ab_.st.on ? ab_.beforeDials : abEndingDials_;
+    }
+
     void Processor::abLanded(const CompileStatus& s)
     {
         // Close's or Keep's compile landed (or failed, or another came after it): the trims go, and a session saved
@@ -582,17 +669,6 @@ namespace playground
         }
         if (!ab_.st.on)
             return;
-        if (ab_.beforeWaits && s.ok && s.request == ab_.beforeProgram)
-        {
-            // What played before it began has compiled only now: a session saved keeps it from here.
-            ab_.beforeWaits = false;
-            const std::lock_guard<std::mutex> lock(programMutex_);
-            abKept_.run = ab_.beforeFiles;
-            abKept_.controls = controls_;
-            abKept_.options = panel_.options;
-            for (std::size_t c = 0; c < abKept_.norms.size(); ++c)
-                abKept_.norms[c] = raw_[c]->load();
-        }
         // A side that stopped as it played, after its first blocks (Compiler.h, "A program that stops"): told by the
         // program that stopped, as its status keeps the request before it.
         if (s.stopped && s.stoppedProgram != 0 && (!s.restored.empty() || s.program == s.stoppedProgram))
@@ -603,7 +679,6 @@ namespace playground
                     return;
                 }
         bool changed = false;
-        const bool ours = std::find(ab_.requests.begin(), ab_.requests.end(), s.request) != ab_.requests.end();
         const int playing = ab_.st.playing;
         if (ab_.pendingRequest != 0 && s.request == ab_.pendingRequest)
         {
@@ -631,7 +706,7 @@ namespace playground
             }
             changed = true;
         }
-        else if (s.request > ab_.seenRequest && !ours)
+        else if (abElsewhere(s))
         {
             if (s.ok)
             {
@@ -677,8 +752,9 @@ namespace playground
     {
         // Side k's program stopped (a dial, a note, the input set it off), and the compiler played the program before it
         // again under a new id (`restored`, its files; apply() has made it what plays), or nothing (`program` the one
-        // that stopped). The other side's files: that side plays, its new id keyed to its own trim (and its own dials,
-        // when each side has its own); another program's: the A/B ends, as for a program from elsewhere. Side k keeps the
+        // that stopped). The other side's files: that side plays, its new id keyed to its own trim; another program's: the
+        // A/B ends, as for a program from elsewhere. Its dials by name: the same ones for both came with it (poll()'s
+        // `given`: abOver); with each side its own, that side's, or, the A/B over, those Close puts back. Side k keeps the
         // dials it began with, so a switch back to it plays it as it was before the move that stopped it.
         const auto i = static_cast<std::size_t>(k);
         const std::string first = s.errors.substr(0, s.errors.find('\n'));
@@ -694,7 +770,19 @@ namespace playground
         for (int j = 0; j < 2 && back < 0 && !s.restored.empty(); ++j)
             if (j != k && cir::sameProgram(ab_.st.sides[static_cast<std::size_t>(j)].files, s.restored))
                 back = j;
-        if (back < 0 && !s.restored.empty() && ab_.st.pending < 0)
+        const bool over = back < 0 && !s.restored.empty() && ab_.st.pending < 0;
+        if (ab_.st.ownDials && (back >= 0 || over))
+        {
+            Controls cs;
+            std::array<std::vector<std::string>, kMaxControls> options;
+            {
+                const std::lock_guard<std::mutex> lock(programMutex_);
+                cs = controls_;
+                options = panel_.options;
+            }
+            setDialsByName(cs, options, back >= 0 ? ab_.dials[static_cast<std::size_t>(back)] : ab_.beforeDials);
+        }
+        if (over)
         {
             abStop();
             ab_.st.ended = words + ", and the program before it plays again: the A/B ended";
@@ -703,21 +791,7 @@ namespace playground
         }
         ab_.st.playing = back;                                   // -1: nothing of it plays until a side is asked for
         if (back >= 0)
-        {
             ab_.program[static_cast<std::size_t>(back)] = s.program;
-            Controls cs;
-            std::array<std::vector<std::string>, kMaxControls> options;
-            std::vector<projectstore::Dial> dials;
-            {
-                const std::lock_guard<std::mutex> lock(programMutex_);
-                cs = controls_;
-                options = panel_.options;
-                dials = ab_.st.ownDials ? ab_.dials[static_cast<std::size_t>(back)] : abKept_.shared;
-            }
-            setDialsByName(cs, options, dials);
-            if (!ab_.st.ownDials)
-                abShare(std::move(dials));
-        }
         ab_.st.why = words;
         ++ab_.st.revision;
         abPublish();
@@ -851,6 +925,9 @@ namespace playground
         ab_.st.ended.clear();
         ab_.pendingRequest = 0;
         ab_.requests.clear();
+        ab_.samples = {};                                        // the sides' sounds: Keep has taken its own
+        ab_.refused = {};
+        ab_.midi = {};
         ab_.measuredWith.reset();
         ab_.restless = false;
         abEnding_ = ending;

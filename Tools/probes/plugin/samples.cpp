@@ -26,7 +26,9 @@
 //   KEEP      an A/B's side kept is its version with its samples and MIDI mappings, as when it is opened: version 1 (its
 //             kick, a mapping of its dial) against the editor's (a snare, the kick removed), kept without having played,
 //             and after it played (on the snare's set: no kick); each time the kick is the plugin's and the program that
-//             plays reads it, the mapping is there, the project reads unedited, and a save adds no version
+//             plays reads it, the mapping is there, the project reads unedited, and a save adds no version. A snare no
+//             version holds: the first Keep refuses, naming it and changing nothing, the next keeps; one saved in the
+//             project open: kept at once
 //   TARGET    compare's wav: (a target sound): a WAV on this Mac by its path, against the program that plays it,
 //             identical bits; one of the program's samples by its name the same; a 44.1 kHz file resampled to the
 //             render's 48 kHz, its spectra's centroids side by side; with a picture, a 12 s file cut to 10 s, saying so;
@@ -740,13 +742,17 @@ PROBE(plugin, samples)
         };
         run(p, two);
         P.eq("keep.begun", port.startAb("Kept Kit", 0, 1, why) ? 1 : 0, 1);
+        P.eq("keep.unkept_said", !port.keepAb(1, why) && why.find("no version holds the sample snare.wav") != std::string::npos ? 1 : 0, 1);
+        P.eq("keep.unkept_stays", port.ab().on && port.draft().files == two && port.assets().size() == 1 && port.assets()[0].name == "snare.wav"
+                                      && port.midi().mappings.empty() ? 1 : 0, 1);
         kept("keep.not_played");
         // Again from the snare's program, version 1 played first: a side plays with the samples as they are (no kick).
         (void)port.removeAsset("kick.wav", why);
         (void)port.addAssets({ snare }, why);
         (void)port.forgetAllMidi();
         run(p, two);
-        bool played = port.startAb("Kept Kit", 0, 1, why);
+        pg::SavedVersion other;
+        bool played = port.saveVersion("Other Kit", other, why) && port.startAb("Kept Kit", 0, 1, why);
         port.playAb(1);
         p.settle();
         played = played && port.ab().playing == 1 && port.running() == one && port.assets().size() == 1 && !port.assets()[0].used;

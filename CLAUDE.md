@@ -555,8 +555,9 @@ place (its `products/<key>.cmake`, and its names in the docs).
   (`CompileStatus::assets`; `ChatHost::chatPlaying`, `chatPrevious`: compare's sides, trace's and view_panel's at), a
   version its own (`chatVersionSamples`: `assetsOfVersion`, sharing what the set holds of the same file). previous_run
   is what a run replaced that changed the files or the samples its lines read. The A/B's loudness and a capture's
-  replay take the set as it is (an A/B side plays with it, and Keep then brings its version's in, `keepAb`; a take keeps
-  none of its own): a new path that compiles a program for
+  replay take the set as it is (an A/B side plays with it, and Keep then brings its version's in, `keepAb`, refusing
+  once, in words, while that would drop a sample that neither the version nor the project open holds, `abUnkept`: the
+  undo gives the files back alone; a take keeps none of its own): a new path that compiles a program for
   sound passes its samples. A panel's edit is one only while each sample the program read is the set's of its name
   (`Recipe::samples`, `CompileStatus::samples`). The set is immutable once made (`assets::with`, `without`,
   `renamed`): the processor replaces it whole under `assetsMutex_`, the Compiler's with it. Kept in the session as
@@ -602,7 +603,10 @@ place (its `products/<key>.cmake`, and its names in the docs).
   is kept (`keepAb`: its files the draft, an open editor merging them as one undo step; a version's the project open);
   its dials land by name when its compile does (`abDialsRequest_`, as a version's do), never by the carry's slots: each
   side's own, or the same for both (`AbKept::shared`: every dial of either side, those moved since the program that plays
-  took them as they are now, `abShared`, so one a side lacks or clamps is the other's again as it was). The matched
+  took them as they are now, `abShared`, so one a side lacks or clamps is the other's again as it was). So do the dials
+  of a program that ends it, which its carry would read in a side's slots: a run from elsewhere, or the program before a
+  side that stopped, takes those Close puts back (`abOver`; one with dials of its own, a version or an example, those),
+  and `chatRun` waits for poll() to have set them, so run_program reports what plays. The matched
   loudness is a gain on the Engine's output only (`trimOutput`: after the recorder, before the bypass, so the meters,
   the scopes and a recording are untrimmed), never above 1, keyed by the program that plays (`Engine::playingProgram`,
   the side's request id, published before its compile is offered; a refine of a side takes its new id once poll()
@@ -614,8 +618,8 @@ place (its `products/<key>.cmake`, and its names in the docs).
   program going out is silent (`Engine::outgoing`); Close's and Keep's compile keeps the trims until it lands (that
   program at 1). The loudness is measured again once the dials moved and rested 0.5 s (`abFollowDials`; meanwhile it
   says it is measuring). A program that lands from anything else (a request past the newest known when it began, none
-  of its own, refined or not) ends it, nothing restored, and so does a session loaded (`setStateInformation`: the A/B's
-  waiting request taken back, `Compiler::withdraw`; its program untrimmed at once; poll() ends it); `endAb` puts back
+  of its own, refined or not) ends it, that program playing on, and so does a session loaded (`setStateInformation`: the
+  A/B's waiting request taken back, `Compiler::withdraw`; its program untrimmed at once; poll() ends it); `endAb` puts back
   what played before. A side that stops as it plays (`abStopped`, after its first blocks: the compiler's status keeps
   the request before it, so it is told by `CompileStatus::stoppedProgram`) is said in `AbState::why`: the program the
   compiler plays again is the other side's, which then plays under its new id at its own trim (and its own dials), or

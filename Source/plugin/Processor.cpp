@@ -1479,6 +1479,8 @@ namespace playground
             }
             else if (s.ok && abDialsRequest_ != 0 && s.request == abDialsRequest_)
                 given = givenByName(s.controls, s.panel.options, shared ? *shared : abDials_);   // an A/B side's
+            else if (const std::optional<std::vector<projectstore::Dial>> over = abOver(s, shared))
+                given = givenByName(s.controls, s.panel.options, *over);   // one that ends the A/B: as Close puts them
             // A panel's edit of a program apply() has not taken (this poll missed its compile's status, Compiler.h) is
             // that compile's too: apply() writes its carry and moves previous_run, and its run is journalled as one.
             const bool edit = s.panelOnly && s.program == program();
@@ -3502,7 +3504,10 @@ namespace playground
         else if (dialsRequest_ != 0)
             projectDials_ = overlay(projectDials_, pr->dials);   // a compile on its way: after it
         else
+        {
             setDialsByName(cs, options, pr->dials);
+            abPreset(pr->dials);                                 // an A/B's as well: what plays next takes its own
+        }
         syncOwnDials();                                          // the preset's dials: its line says so
         if (who)
             journal_.dialsNote(*who, "applied preset \"" + pr->name + "\" of \"" + p->name + "\"");
@@ -3931,9 +3936,22 @@ namespace playground
 
     CompileStatus Processor::chatRun(const Sources& files)
     {
+        bool listening = false;
+        {
+            const std::lock_guard<std::mutex> lock(programMutex_);
+            listening = abKept_.on;
+        }
         const uint64_t id = compiler_.request(files, panelEdits());
         compiler_.wait();
         const CompileStatus s = compiler_.status();
+        // A run that ends the user's A/B takes that one's dials when poll() takes it (abOver), not its carry's: the run's
+        // result, its checks and the next tool read them after that (asked as chatProjects asks for an open's).
+        for (int k = 0; k < 5 && listening && s.ok && !chat_.stopping(); ++k)
+        {
+            bool taken = false;
+            if (!onMessageThread([&] { taken = program() == s.program; }) || taken)
+                break;
+        }
         if (!chat_.mcpWorking() && s.request >= id)
         {
             if (s.stopped)

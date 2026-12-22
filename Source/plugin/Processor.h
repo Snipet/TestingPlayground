@@ -766,8 +766,7 @@ namespace playground
             std::array<uint64_t, 2> request{}, program{};
             Sources beforeFiles;
             uint64_t beforeProgram = 0;
-            bool beforeWaits = false;                            // the last A/B's Close or Keep, still compiling as this
-                                                                 // one began (abKept_ takes it once it lands)
+            std::array<bool, 2> told{};                          // each side: Keep has said which samples it drops
             std::vector<projectstore::Dial> beforeDials;
             std::vector<uint64_t> requests;
             uint64_t seenRequest = 0;
@@ -814,6 +813,17 @@ namespace playground
         std::vector<projectstore::Dial> abShared() const;        // the same dials for both, as they are now
                                                                  // (programMutex_ held; while abKept_.on and not .dials)
         void abShare(std::vector<projectstore::Dial> dials);     // ... and as the program that plays now took them
+        void abPreset(const std::vector<projectstore::Dial>& dials);   // a preset applied: over the dials a side, or
+                                                                       // Keep's or Close's program, takes when it lands
+        // A compile the A/B (or its Keep or Close on its way) did not ask for, newer than it: it ends it.
+        bool abElsewhere(const CompileStatus& s) const;
+        // poll(): the dials, by name, that a program which ends the A/B takes in place of its carry, whose slots are a
+        // side's: those Close puts back (`shared`, both sides' as they are, else the ones of before; Keep's or Close's
+        // on its way: that one's). None for a side's, nor for the program that plays compiled again (its are in place).
+        std::optional<std::vector<projectstore::Dial>> abOver(const CompileStatus& s,
+                                                              const std::optional<std::vector<projectstore::Dial>>& shared) const;
+        std::string abUnkept(const Assets& next) const;          // the editor's samples that only it holds, which `next`
+                                                                 // in their place would lose, in words ("": none)
         std::vector<projectstore::Dial> abMeasured() const;      // the dials a measure takes for both sides
         // A state whose program did not compile here (another build's, say) leaves the program before it playing, but a
         // session saved then keeps the state's own program and its values, which mean nothing in the program that plays,
