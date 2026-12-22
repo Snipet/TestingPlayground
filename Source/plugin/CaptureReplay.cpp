@@ -142,7 +142,7 @@ namespace playground::capture
         out.last = last;
         out.from = static_cast<std::size_t>(s0);
         out.length = static_cast<std::size_t>(s1 - s0);
-        out.fromStart = first == 0;
+        out.fromStart = s0 == 0;                         // past its first blocks too, when they hold no sample
         out.program = t.blocks[first].program;
         for (std::size_t k = 0; k < t.programs.size(); ++k)
             if (t.programs[k].first == out.program)

@@ -23,7 +23,7 @@
 //            line "5 files, 1 dial, 1 sample"; gain.fm's rows: the K taken away and added, numbered, the lines between
 //            said in one
 //   DRAWING  pedal.cir's drawing lines alone changed: its pill "pedal.cir drawing", one folded row and no line added or
-//            taken away
+//            taken away; two texts that differ in the newline at their end alone: a row that says so
 //   DIALS    a row for the level dial, its value each side as the panel says it
 //   SAMPLES  kick.wav added from v1 to v2, replaced from v2 to the editor; the same samples: no pill
 //   NEXT     ] in long.fm goes to its second change (its first shows already), [ back to the first; ] through its six
@@ -381,6 +381,11 @@ PROBE(gui, diff)
                 plus += l.kind == DV::Line::Kind::added || l.kind == DV::Line::Kind::removed ? 1 : 0;
             }
         P.eq("drawing.folded", i >= 0 && drawing == 1 && plus == 0 ? 1 : 0, 1);
+        // Two texts of the same lines, one's last without its newline: a row says so, in place of none.
+        const std::vector<DV::FileDiff> end = DV::diffOf({ { "a.fm", "// one\n// two" } }, { { "a.fm", "// one\n// two\n" } });
+        P.eq("drawing.newline_alone", end.size() == 1u && end[0].change == DV::Change::changed && end[0].added == 0 && end[0].removed == 0
+                                          && !end[0].lines.empty() && end[0].lines[0].kind == DV::Line::Kind::changed
+                                          && end[0].lines[0].text == "the newline at the end of the file was added" ? 1 : 0, 1);
     }
 
     // ---- DIALS, SAMPLES ------------------------------------------------------------------------------------------------

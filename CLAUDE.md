@@ -2250,8 +2250,9 @@ place (its `products/<key>.cmake`, and its names in the docs).
   else nothing comes in; a
   folder's hidden files, its other files and FolderSync's read-only copies (`.fmsync`'s copy lines, and a host.fm or a
   library file of this build's text) are left out and named; CR LF and what the editor does not hold become what
-  `TextEditor::sanitise` makes them, each said (CR LF read as LF; the characters made '?' counted); added, or replacing
-  the editor's file of that name, the program staying the first; never marked seen (Claude has not read them: the next
+  `TextEditor::sanitise` makes them, each said (CR LF read as LF; the characters made '?' counted; a byte order mark
+  left out); added, or replacing the editor's file of that name, the program staying the first; never marked seen
+  (Claude has not read them: the next
   state sends them), and the user's files only read. `to` writes the editor's files as they are, each through a
   temporary moved into place, to a new folder of the name given (a name, not a path) in `exportsFolder()`, the user's
   Music folder's `<Company>/<Name>/Programs` (the probe's sandbox's `programs/` under CTest), a number after a name

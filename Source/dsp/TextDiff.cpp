@@ -137,7 +137,14 @@ namespace playground::textdiff
             u.removed += e.op == Op::removed ? 1 : 0;
         }
         if (u.added == 0 && u.removed == 0)
+        {
+            if (before != after && maxLines > 0)         // the same lines: only the last one's end can differ
+            {
+                u.text = std::string("(only the newline at the end of the text was ") + (after.ends_with('\n') ? "added" : "removed") + ")\n";
+                u.lines = 1;
+            }
             return u;
+        }
         const auto c = static_cast<std::size_t>(std::max(0, context));
         const auto put = [&](const std::string& line) {
             if (u.lines >= maxLines)

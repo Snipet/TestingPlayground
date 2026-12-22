@@ -7,7 +7,7 @@
 //           nothing written; files beside name and content refused
 //   FROM    a folder the user named: its program files brought in as one change (program.fm replaced, a new .fm and a
 //           .gui added; CR LF read as LF, and said; a character outside ASCII made '?', and said), what is no program
-//           file left out and named, the folder sync's read-only copies left out (host.fm as the plugin's, a library
+//           file left out and named, a file that starts with a byte order mark without it, and said, the folder sync's read-only copies left out (host.fm as the plugin's, a library
 //           file as the library's, another's copy); one file by its path; ~ for the home folder; nothing brought in,
 //           all or none, when one file is not text (a NUL byte, bytes that are not UTF-8), is past 256 KB, or has a
 //           name the editor cannot take; a relative path, a file that is no program file, a path that is nowhere, and
@@ -200,6 +200,15 @@ PROBE(plugin, import)
         t = call(object({ { "from", src.getChildFile("filters.fm").getFullPathName() } }), &error);
         d = p.editorPort().draft();
         P.eq("from.one_file", !error && d.files.size() == 3 && fileOf(d, "filters.fm") != nullptr && has(t, "Brought 1 file") ? 1 : 0, 1);
+
+        // "UTF-8 with signature", as some Windows editors save: the mark is no character of the program's.
+        write(src.getChildFile("marked.fm"), "\xEF\xBB\xBF// marked\n");
+        reset();
+        t = call(object({ { "from", src.getChildFile("marked.fm").getFullPathName() } }), &error);
+        d = p.editorPort().draft();
+        P.eq("from.byte_order_mark", !error && fileOf(d, "marked.fm") != nullptr && fileOf(d, "marked.fm")->text == "// marked\n"
+                                         && has(t, "a byte order mark left out") && !has(t, "became '?'") ? 1 : 0, 1);
+        src.getChildFile("marked.fm").deleteFile();
 
         const juce::File home = juce::File::getSpecialLocation(juce::File::userHomeDirectory);
         if (src.isAChildOf(home))

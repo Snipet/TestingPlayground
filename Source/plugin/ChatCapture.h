@@ -20,7 +20,8 @@ namespace playground
                                 const std::function<void(std::string)>& note,
                                 std::shared_ptr<const capture::Take>* taken = nullptr);
 
-    // The take in words, at most 25 lines (stop's and status's report): `state` what the recorder does now, `controls`
-    // the dials' names and units.
-    std::string captureReport(const capture::Reply& reply, const Controls& controls);
+    // The take in words, at most 25 lines (stop's and status's report): `state` what the recorder does now. The dials'
+    // names and units are those of the program the take recorded (Take::programDials); `playing`, the dials of the
+    // program that plays now, for one the take does not know.
+    std::string captureReport(const capture::Reply& reply, const Controls& playing);
 }

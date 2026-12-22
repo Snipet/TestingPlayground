@@ -111,6 +111,11 @@ namespace playground::ui
                         else
                             ++d.removed;
                     }
+                // The same lines, their texts not: the last one's newline is all that differs, said in a row.
+                if (std::all_of(script.begin(), script.end(), [](const textdiff::Edit& e) { return e.op == textdiff::Op::same; }))
+                    d.lines.push_back({ Line::Kind::changed, 0, 0,
+                                        std::string("the newline at the end of the file was ")
+                                            + (fb->text.ends_with('\n') ? "added" : "removed") });
                 bool cut = false;
                 for (std::size_t i = 0; i < n && !cut; ++i)
                 {

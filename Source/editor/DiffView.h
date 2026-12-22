@@ -43,7 +43,8 @@ namespace playground::ui
         struct Line
         {
             // same, removed, added: a line of the file (a dial, a sample); gap: the lines between said in one; drawing:
-            // a netlist's drawing lines that changed, in one; changed: a dial or a sample on both sides, otherwise
+            // a netlist's drawing lines that changed, in one; changed: a dial or a sample on both sides, otherwise (a
+            // file's: the newline at its end alone)
             enum class Kind : uint8_t { same, removed, added, gap, drawing, changed } kind = Kind::same;
             int a = 0, b = 0;                            // its line numbers in A and in B, from 1 (0: none)
             std::string text;                            // the line (ASCII, tabs as spaces); a gap's words

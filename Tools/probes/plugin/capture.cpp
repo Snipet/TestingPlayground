@@ -44,7 +44,11 @@
 //             the null test says so; measure_output and compare replay it through scenario::captured ("capture"): the
 //             replay's line in their result, compare with what plays identical bits, a part (from, to) named so, and
 //             status then reports the replay's line; from and to without "capture" are refused
-//             trace's source "capture" replays it through the program that played it, a part of it too
+//             trace's source "capture" replays it through the program that played it, a part of it too; once another
+//             program runs, whose first dial has another name and range, status and its picture still say the take's dials
+//             by their own program's names and values
+//   EMPTY     a take that starts and ends with a block of 0 samples (the host starting to play in one) is replayed whole:
+//             measure_output's words name no part of it
 //   MARKS     the user's marks (Processor::markRecording, the status bar's Mark): refused before the take starts, two
 //             made while it records, each at the samples played when it was made, each returning its number; stop's
 //             report names them ("m1 at ..."), LAST's (none made) says "Marks: none"; a scenario's from and to take
@@ -1049,6 +1053,47 @@ PROBE(plugin, capture)
         P.eq("privacy.replay_pictures_not_kept", !cp.isError && hasImage(cp) && keptPictures(r.rec) == 0 ? 1 : 0, 1);
         const std::string after = textOf(tool(r.rec, object({ { "action", "status" } })));
         P.eq("replay.status_says", has(after, "Replay: matches what played bit for bit.") ? 1 : 0, 1);
+
+        // Another program plays now, its first dial another: the take's blocks are of the one it recorded.
+        const std::string own = std::string("Dials moved: ") + r.rec.control(0).name + " ";
+        const std::string other = std::string(kInstrument ? "module Voice\n{\n" : "module Effect\n{\n")
+                                + "    param float elsewhere [[fminus::range(0, 10)]] [[fminus::default(1)]];\n"
+                                + (kInstrument ? "    void start(float note, float velocity) {}\n    bool process(float* restrict left, float* "
+                                                 "restrict right, int n) { return false; }\n};\n"
+                                               : "    void process(float* restrict left, float* restrict right, int n) {}\n};\n");
+        pg::Draft d = r.rec.editorPort().draft();
+        d.files = pg::singleFile(other);
+        r.rec.editorPort().setDraft(d);
+        const pg::ChatAgent::McpResult ran = r.rec.chatAgent().mcpCall("run_program", object({}));
+        r.rec.poll();                                        // the run's dials taken
+        const pg::ChatAgent::McpResult now = tool(r.rec, object({ { "action", "status" }, { "picture", true } }));
+        const std::string nowText = textOf(now);
+        std::printf("replay, status after another program ran:\n%s", nowText.c_str());
+        P.eq("replay.dials_its_own", !ran.isError && std::string(r.rec.control(0).name) == "elsewhere" && has(stopText, own.c_str())
+                                         && has(nowText, own.c_str()) && hasImage(now) && !has(nowText, "elsewhere") ? 1 : 0, 1);
+    }
+
+    // ---- EMPTY: a take whose first block and last hold no sample --------------------------------------------------------
+    {
+        Rig r;
+        r.head.playing = false;
+        tool(r.rec, object({ { "action", "arm" }, { "mode", "next" }, { "seconds", 2 } }));
+        for (int k = 0; k < 4; ++k)
+            r.block(256, silence, {});
+        r.head.playing = true;
+        r.block(0, silence, {});
+        for (int k = 0; k < 40; ++k)
+            r.block(256, sine, {});
+        r.block(0, silence, {});
+        const std::string text = textOf(tool(r.rec, object({ { "action", "stop" } })));
+        const cap::Reply taken = r.rec.recorder().act(cap::Action::take, {});
+        P.eq("empty.take", taken.take != nullptr && taken.take->blocks.size() == 42 && taken.take->blocks.front().size == 0
+                               && taken.take->blocks.back().size == 0 && taken.take->samples() == 40u * 256u ? 1 : 0, 1);
+        const pg::ChatAgent::McpResult m = r.rec.chatAgent().mcpCall(
+            "measure_output", object({ { "scenario", object({ { kInstrument ? "phrase" : "input", "capture" } }) } }));
+        const std::string mt = textOf(m);
+        std::printf("empty, stop:\n%sempty, measure_output: %s\n", text.c_str(), mt.substr(0, mt.find("Played:")).c_str());
+        P.eq("empty.replayed_whole", !m.isError && has(mt, "the user's recording, 0.21 s at 48000 Hz") && !has(mt, "mid-take") ? 1 : 0, 1);
     }
 
     // ---- MARKS in a long recording (mode last, 1 s): 32 marks, the 33rd refused while they can still be in a take; once

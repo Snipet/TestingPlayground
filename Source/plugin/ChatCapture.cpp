@@ -278,11 +278,26 @@ namespace playground
                                 { "input_schema", schema } });
     }
 
-    std::string captureReport(const capture::Reply& r, const Controls& controls)
+    namespace
+    {
+        // The dials a take's block values are of: those of the program its first block played, as the take kept them (a
+        // run since, or during it, changes what plays, not what was recorded); one it does not know, `playing`'s.
+        const Controls& controlsOf(const capture::Take& t, const Controls& playing)
+        {
+            if (!t.blocks.empty())
+                for (const auto& [program, controls] : t.programDials)
+                    if (program == t.blocks.front().program)
+                        return controls;
+            return playing;
+        }
+    }
+
+    std::string captureReport(const capture::Reply& r, const Controls& playing)
     {
         if (r.take == nullptr)
             return "The recorder is off: nothing armed, nothing kept. capture arm starts a recording.\n";
         const capture::Take& t = *r.take;
+        const Controls& controls = controlsOf(t, playing);
         std::string out = headLine(r, t);
         if (t.blocks.empty())
             return out;
@@ -553,7 +568,8 @@ namespace playground
         measure::View v = measure::analyse(t.out[0], t.out[1], t.rate, -1.0, shape);
         v.title = fmt("The recording: %.2f s at %.0f Hz, what played (live)", t.seconds(), t.rate)
                 + (t.input ? std::string(", its input as it came") : std::string()) + "; the close-up at its largest step";
-        const Controls controls = host_.chatDials();
+        const Controls playing = host_.chatDials();
+        const Controls& controls = controlsOf(t, playing);
         for (int c = 0; c < kMaxControls; ++c)
             if (const Control& k = controls[static_cast<std::size_t>(c)]; k.used)
                 v.dials += (v.dials.empty() ? "" : ", ") + std::string(k.name) + " "
