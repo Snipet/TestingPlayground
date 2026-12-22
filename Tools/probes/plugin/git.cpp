@@ -36,7 +36,8 @@
 // folders standing for two machines (projectstore::setDirectoryForTests):
 //   TREE     a version's tree read back the same (files, the tab, dials with labels, presets, MIDI, answers, samples,
 //            info); a file renamed in case alone there under its new name, and two whose names differ only in case refused,
-//            nothing written; README.md and .gitattributes written once; one item a line in project.json; a second write removes
+//            nothing written; README.md and .gitattributes written once; one item a line in project.json, the same bytes in
+//            a process whose LC_NUMERIC writes a decimal comma; a second write removes
 //            what the first listed and the second has not, never a file it did not write nor one the list leaves out;
 //            a path that is a link refused, nothing written; a project.json nested 200,000 deep refused
 //   LINKS    the links file round-trips; a project renamed on disk keeps its link (by its id); on a full disk (DiskFaults.h)
@@ -89,6 +90,7 @@
 //            link run no git (a git that leaves a marker); a pull opens the new version when the project is open and
 //            unedited, and leaves it in the list when it is edited; a chosen git that is no git: the job says so; an
 //            exception planted in the job (fminus/Failure.h): failed in its words, and the next press runs
+#include "CommaLocale.h"
 #include "DiskFaults.h"
 #include "EnvPath.h"
 #include "Probe.h"
@@ -812,6 +814,19 @@ namespace
                                && manifest.find("{ \"name\": \"mode\", \"value\": 2, \"label\": \"PITCH\" }\n") != std::string::npos
                                && manifest.find("\"saved\"") == std::string::npos && manifest.find("\"note\"") == std::string::npos;
             P.eq("tree.one_item_a_line", lineEach ? 1 : 0, 1);
+            {
+                // In a process whose LC_NUMERIC writes a decimal comma: the same bytes, a project still.
+                const probe::CommaLocale comma;
+                const fs::path other = root / "tree-comma";
+                fs::create_directories(other, ec);
+                std::vector<std::string> list;
+                const bool ok = pt::write(p, v, other.string(), {}, list, &why);
+                const std::optional<pt::Tree> back = pt::read(pt::folderGetter(other.string()), &why);
+                if (!comma)
+                    probe::skip(P, "tree.any_locale", probe::CommaLocale::kNone);
+                else
+                    P.eq("tree.any_locale", ok && back && back->version.dials == v.dials && readFile(other / "project.json") == manifest ? 1 : 0, 1);
+            }
             // The second write: panel.gui gone (the first listed it), notes.txt (the user's) and README.md left.
             writeFile(folder / "notes.txt", "mine\n");
             ps::Version v2 = v;

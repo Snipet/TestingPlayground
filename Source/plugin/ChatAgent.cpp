@@ -17,6 +17,7 @@
 #include "fminus/CirDoc.h"
 #include "fminus/Circuits.h"
 #include "fminus/Failure.h"
+#include "fminus/Numbers.h"
 
 #include "plugin/SoundPicture.h"
 
@@ -419,7 +420,7 @@ namespace playground
         std::string number(double v)
         {
             char buf[32];
-            std::snprintf(buf, sizeof buf, "%g", v);
+            numbers::format(buf, sizeof buf, "%g", v);
             return buf;
         }
 
@@ -429,7 +430,7 @@ namespace playground
             if (n >= 10000)
                 std::snprintf(buf, sizeof buf, "%.0fK", static_cast<double>(n) / 1000.0);
             else if (n >= 1000)
-                std::snprintf(buf, sizeof buf, "%.1fK", static_cast<double>(n) / 1000.0);
+                numbers::format(buf, sizeof buf, "%.1fK", static_cast<double>(n) / 1000.0);
             else
                 std::snprintf(buf, sizeof buf, "%lld", static_cast<long long>(n));
             return buf;
@@ -594,7 +595,7 @@ namespace playground
                 if (!k.used)
                     continue;
                 char buf[160];
-                std::snprintf(buf, sizeof buf, "%d %s %d %.9g %.9g %.9g %d %s %d %.9g", c, k.name, static_cast<int>(k.type),
+                numbers::format(buf, sizeof buf, "%d %s %d %.9g %.9g %.9g %d %s %d %.9g", c, k.name, static_cast<int>(k.type),
                               static_cast<double>(k.min), static_cast<double>(k.max), static_cast<double>(k.def),
                               static_cast<int>(k.taper), k.unit, static_cast<int>(k.decimals), static_cast<double>(k.scale));
                 out += buf;
@@ -1024,8 +1025,8 @@ namespace playground
             for (int digits = 6; digits < 9; ++digits)
             {
                 char buf[32];
-                std::snprintf(buf, sizeof buf, "%.*g", digits, static_cast<double>(f));
-                if (const double d = std::strtod(buf, nullptr); static_cast<float>(d) == f)
+                numbers::format(buf, sizeof buf, "%.*g", digits, static_cast<double>(f));
+                if (const double d = numbers::parse(buf, nullptr); static_cast<float>(d) == f)
                     return d;
             }
             return static_cast<double>(f);
@@ -2636,7 +2637,7 @@ namespace playground
             if (n < 1000000)
                 return thousands(n);
             char buf[32];
-            std::snprintf(buf, sizeof buf, "%.1fM", static_cast<double>(n) / 1e6);
+            numbers::format(buf, sizeof buf, "%.1fM", static_cast<double>(n) / 1e6);
             std::string t = buf;
             if (t.size() > 3 && t.compare(t.size() - 3, 3, ".0M") == 0)
                 t.erase(t.size() - 3, 2);
@@ -5083,7 +5084,7 @@ namespace playground
             if (cs[static_cast<std::size_t>(c)].used)
                 state.dials.emplace_back(cs[static_cast<std::size_t>(c)].name, hooks.dials.plain[static_cast<std::size_t>(c)]);
         char when[32];
-        std::snprintf(when, sizeof when, "%.2f s", seconds);
+        numbers::format(when, sizeof when, "%.2f s", seconds);
         state.about = std::string(when) + " into an offline render of the program that plays (" + sound.title
                     + "; nothing that plays changed)";
         return {};

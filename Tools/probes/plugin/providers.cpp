@@ -80,6 +80,7 @@
 //             download (getLimited) whose connection closes before its length is `cut`, one that is whole or that
 //             onChunk stopped is not; on Linux, a request cancelled while its host's name is looked up returns with the
 //             lookup still out (getaddrinfo is this probe's: it answers "stalled.test" once let go)
+#include "CommaLocale.h"
 #include "Probe.h"
 
 #include "FakeClaude.h"
@@ -1218,6 +1219,16 @@ PROBE(plugin, providers)
         P.eq("effort.gemini25", is(named(gemP, "gemini-2.5-pro"), { "low", "medium", "high" }, "")
                                     && is(named(gemP, "gemini-2.5-flash"), { "none", "low", "medium", "high" }, "")
                                     && is(named(gemP, "gemini-2.5-flash-lite"), { "none", "low", "medium", "high" }, "none") ? 1 : 0, 1);
+        {
+            const probe::CommaLocale comma;              // a host's LC_NUMERIC: 2.5 read as 2.5 still, over 2.0 in the list
+            const std::vector<pg::ChatModel> order = pr::modelsOf(gemP, fake::geminiModels({ { "gemini-2.0-pro", "2.0 Pro", 0, 1048576 },
+                                                                                            { "gemini-2.5-flash", "2.5 Flash", 0, 1048576 } }));
+            if (!comma)
+                probe::skip(P, "effort.gemini_any_locale", probe::CommaLocale::kNone);
+            else
+                P.eq("effort.gemini_any_locale", is(named(gemP, "gemini-2.5-flash"), { "none", "low", "medium", "high" }, "")
+                                                     && order.size() == 2 && order[0].id == "gemini-2.5-flash" ? 1 : 0, 1);
+        }
         P.eq("effort.gemini_none", named(gemP, "gemini-2.0-flash").efforts.empty() && named(gemP, "gemini-flash-latest").efforts.empty() ? 1 : 0, 1);
         const std::vector<pg::ChatModel> gl = pr::modelsOf(gemP, fake::geminiModels({ { "gemini-2.5-flash", "Flash", 0, 1048576, true, true, {}, "", true, false, 0 },
                                                                                      { "gemini-2.5-pro", "Pro", 0, 1048576, true, true, {}, "", true, false, 1 } }));

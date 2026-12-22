@@ -2,6 +2,7 @@
 #include "editor/gpu/CodeWindow.h"
 
 #include "editor/Panel.h"
+#include "fminus/Numbers.h"
 #include "plugin/EditorPort.h"
 #include "plugin/Processor.h"
 
@@ -75,7 +76,7 @@ namespace playground::ui
         rows.push_back({ "Surface", host.showingFallback() ? "the fallback (the GPU did not start)"
                                     : host.surfaceAttached() ? "attached" : "not attached" });
         const funkgui::FramePump& pump = funkgui::FramePump::get();
-        std::snprintf(b, sizeof b, "%.1f a second (%s)", static_cast<double>(d.fps),
+        numbers::format(b, sizeof b, "%.1f a second (%s)", static_cast<double>(d.fps),
                       pump.isDisplayLinked() ? "display-linked" : "the timer");
         rows.push_back({ "Frames", b });
         std::snprintf(b, sizeof b, "%u drawn, %u skipped, %u unchanged; the pump %llu", d.frames, d.skipped, d.unchanged,
@@ -86,7 +87,7 @@ namespace playground::ui
         rows.push_back({ "Instancing", !gpu.running ? "not started" : gpu.instancing ? "on" : "off (vertices)" });
         rows.push_back({ "Image textures", std::to_string(gpu.imageTextures) });
         rows.push_back({ "Custom shaders", std::to_string(gpu.customShaders) + " registered" });
-        std::snprintf(b, sizeof b, "%.2f, zoom %d %%, %u failed attaches", d.scale, d.zoomPercent, d.attachFailures);
+        numbers::format(b, sizeof b, "%.2f, zoom %d %%, %u failed attaches", d.scale, d.zoomPercent, d.attachFailures);
         rows.push_back({ "Scale", b });
         return rows;
     }

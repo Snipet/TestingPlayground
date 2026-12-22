@@ -18,6 +18,7 @@
 #include "editor/Dropdown.h"
 #include "editor/Items.h"
 #include "editor/Theme.h"
+#include "fminus/Numbers.h"
 
 #include <algorithm>
 #include <cmath>
@@ -39,7 +40,7 @@ namespace playground::ui::settings
         std::string bufferLabel(int samples, double ms)
         {
             char b[48];
-            std::snprintf(b, sizeof b, "%d samples (%.1f ms)", samples, ms);
+            numbers::format(b, sizeof b, "%d samples (%.1f ms)", samples, ms);
             return b;
         }
 
@@ -48,10 +49,10 @@ namespace playground::ui::settings
         {
             char b[96];
             if (s.hasInput)
-                std::snprintf(b, sizeof b, "%.1f ms through: input %.1f ms, output %.1f ms", s.inputLatencyMs + s.outputLatencyMs,
+                numbers::format(b, sizeof b, "%.1f ms through: input %.1f ms, output %.1f ms", s.inputLatencyMs + s.outputLatencyMs,
                               s.inputLatencyMs, s.outputLatencyMs);
             else
-                std::snprintf(b, sizeof b, "%.1f ms output", s.outputLatencyMs);
+                numbers::format(b, sizeof b, "%.1f ms output", s.outputLatencyMs);
             return b;
         }
 

@@ -3,6 +3,8 @@
 
 #include "plugin/ClaudeApi.h"
 
+#include "fminus/Numbers.h"
+
 #include "Product.h"
 
 #include <algorithm>
@@ -29,7 +31,7 @@ namespace playground::scenario
         std::string number(double v)
         {
             char buf[32];
-            std::snprintf(buf, sizeof buf, "%g", v);
+            numbers::format(buf, sizeof buf, "%g", v);
             return buf;
         }
 

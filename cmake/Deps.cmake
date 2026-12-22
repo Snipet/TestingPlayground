@@ -150,6 +150,9 @@ endif()
 if(FP_LINUX)
   set_property(SOURCE "${juce_SOURCE_DIR}/modules/juce_graphics/juce_graphics_Harfbuzz.cpp"
                DIRECTORY ${PROJECT_SOURCE_DIR} APPEND PROPERTY COMPILE_OPTIONS -Wno-array-bounds)
+  # JUCE's question for the user's language would leave the whole process in the user's locale (JuceLocale.h).
+  set_property(SOURCE "${juce_SOURCE_DIR}/modules/juce_core/juce_core.cpp"
+               DIRECTORY ${PROJECT_SOURCE_DIR} APPEND PROPERTY COMPILE_OPTIONS -include "${CMAKE_CURRENT_LIST_DIR}/JuceLocale.h")
 endif()
 
 # ---- shaderc, then bgfx (FunkGui's GPU layer: Metal on macOS, Direct3D 11 on Windows) --------------------------------

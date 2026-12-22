@@ -3,6 +3,7 @@
 
 #include "editor/GuiItems.h"
 #include "editor/Looks.h"
+#include "fminus/Numbers.h"
 
 #include <algorithm>
 #include <bit>
@@ -33,13 +34,13 @@ namespace playground::ui
             char buf[32];
             const float a = std::fabs(v);
             if (a >= 1000.0f)
-                std::snprintf(buf, sizeof buf, "%.0f", static_cast<double>(v));
+                numbers::format(buf, sizeof buf, "%.0f", static_cast<double>(v));
             else if (a >= 100.0f)
-                std::snprintf(buf, sizeof buf, "%.1f", static_cast<double>(v));
+                numbers::format(buf, sizeof buf, "%.1f", static_cast<double>(v));
             else if (a >= 10.0f)
-                std::snprintf(buf, sizeof buf, "%.2f", static_cast<double>(v));
+                numbers::format(buf, sizeof buf, "%.2f", static_cast<double>(v));
             else
-                std::snprintf(buf, sizeof buf, "%.3f", static_cast<double>(v));
+                numbers::format(buf, sizeof buf, "%.3f", static_cast<double>(v));
             return buf;
         }
 
@@ -67,7 +68,7 @@ namespace playground::ui
             if (linear < 1.0e-5f)
                 return "-INF";
             char buf[32];
-            std::snprintf(buf, sizeof buf, "%.1f", static_cast<double>(dbOf(linear)));
+            numbers::format(buf, sizeof buf, "%.1f", static_cast<double>(dbOf(linear)));
             return buf;
         }
 

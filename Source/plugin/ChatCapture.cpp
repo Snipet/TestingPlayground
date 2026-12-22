@@ -6,6 +6,7 @@
 
 #include "dsp/Compare.h"
 #include "dsp/SoundView.h"
+#include "fminus/Numbers.h"
 
 #include "Product.h"
 
@@ -27,7 +28,7 @@ namespace playground
             char buf[512];
             va_list args;
             va_start(args, f);
-            std::vsnprintf(buf, sizeof buf, f, args);
+            numbers::vformat(buf, sizeof buf, f, args);
             va_end(args);
             return buf;
         }
@@ -73,7 +74,7 @@ namespace playground
             switch (c.type)
             {
                 case ControlType::toggle:  return p >= 0.5f ? "on" : "off";
-                case ControlType::integer: return std::to_string(static_cast<int>(p));
+                case ControlType::integer: return std::to_string(wholeOf(p));
                 case ControlType::real:    break;
             }
             char buf[32];

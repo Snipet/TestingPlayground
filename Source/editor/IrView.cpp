@@ -2,6 +2,7 @@
 #include "editor/IrView.h"
 
 #include "editor/CodeAssist.h"                       // the code's styles and palette
+#include "fminus/Numbers.h"
 #include "plugin/EditorPort.h"                       // shortcutText
 
 #include <algorithm>
@@ -103,7 +104,7 @@ namespace playground::ui::irview
         {
             char buf[32];
             if (bytes >= 1000000)
-                std::snprintf(buf, sizeof buf, "%.1f MB", static_cast<double>(bytes) / 1.0e6);
+                numbers::format(buf, sizeof buf, "%.1f MB", static_cast<double>(bytes) / 1.0e6);
             else
                 std::snprintf(buf, sizeof buf, "%.0f KB", static_cast<double>(bytes) / 1.0e3);
             return buf;
@@ -237,7 +238,7 @@ namespace playground::ui::irview
                         if (!c.used)
                             continue;
                         char value[48];
-                        std::snprintf(value, sizeof value, "%g", static_cast<double>(ir.frozenValues[static_cast<std::size_t>(k)]));
+                        numbers::format(value, sizeof value, "%g", static_cast<double>(ir.frozenValues[static_cast<std::size_t>(k)]));
                         dials += (dials.empty() ? "" : ", ") + std::string(c.name) + " " + value;
                     }
                 if (!dials.empty())

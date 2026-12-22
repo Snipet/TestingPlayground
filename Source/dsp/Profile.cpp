@@ -2,6 +2,7 @@
 // its samples in words.
 #include "dsp/Profile.h"
 
+#include "fminus/Numbers.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -41,7 +42,7 @@ namespace playground::profile
         std::string pct(double share)
         {
             char b[32];
-            std::snprintf(b, sizeof b, "%.1f%%", share * 100.0);
+            numbers::format(b, sizeof b, "%.1f%%", share * 100.0);
             return b;
         }
     }
@@ -457,7 +458,7 @@ namespace playground::profile
         if (msPerUnit > 0.0)
         {
             char text[64];
-            std::snprintf(text, sizeof text, ", about every %.2f ms of its time", m.total / static_cast<double>(m.samples) * msPerUnit);
+            numbers::format(text, sizeof text, ", about every %.2f ms of its time", m.total / static_cast<double>(m.samples) * msPerUnit);
             every = text;
         }
         // Where the samples outside the program's code fell (on macOS, by dladdr): the plugin's own image (FMinus's

@@ -2,6 +2,7 @@
 #include "dsp/Compare.h"
 
 #include "dsp/Export.h"
+#include "fminus/Numbers.h"
 
 #include <algorithm>
 #include <cmath>
@@ -18,7 +19,7 @@ namespace playground::measure
         std::string fmt(const char* f, double v)
         {
             char buf[64];
-            std::snprintf(buf, sizeof buf, f, v);
+            numbers::format(buf, sizeof buf, f, v);
             return buf;
         }
 

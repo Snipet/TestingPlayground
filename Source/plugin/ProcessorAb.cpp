@@ -28,6 +28,7 @@
 #include "editor/ProgramDials.h"
 #include "fminus/CirDoc.h"
 #include "fminus/Circuits.h"
+#include "fminus/Numbers.h"
 
 #include "Product.h"
 
@@ -54,7 +55,7 @@ namespace playground
         std::string fixed(const char* format, double v)
         {
             char buf[48];
-            std::snprintf(buf, sizeof buf, format, v);
+            numbers::format(buf, sizeof buf, format, v);
             return buf;
         }
 

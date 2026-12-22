@@ -250,7 +250,7 @@ namespace playground
             switch (c.type)
             {
                 case ControlType::toggle:  return p >= 0.5f ? "on" : "off";
-                case ControlType::integer: return juce::String(static_cast<int>(p));
+                case ControlType::integer: return juce::String(static_cast<juce::int64>(wholeOf(p)));
                 case ControlType::real:    break;
             }
             char buf[32];
@@ -284,7 +284,7 @@ namespace playground
                 if (c.used && c.type != ControlType::real && std::isfinite(v))
                 {
                     const std::vector<std::string> names = owner_.controlOptions(slot_);
-                    const long k = std::lround(plainOf(c, v)) - std::lround(c.min);
+                    const long long k = wholeOf(plainOf(c, v)) - wholeOf(c.min);
                     if (k >= 0 && static_cast<std::size_t>(k) < names.size() && !names[static_cast<std::size_t>(k)].empty())
                         return juce::String(names[static_cast<std::size_t>(k)]).substring(0, maximumStringLength);
                 }

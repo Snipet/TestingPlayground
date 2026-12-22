@@ -16,7 +16,8 @@
 //           its stream does, tick by tick, from the block it moves in to exactly its value 20 ms later, never back; a
 //           param of Shared that no dial is named as keeps its own default, with a note; one named as a circuit's pot
 //           (a netlist's module whose set() the program never calls) reads that pot's dial, its default in init; one
-//           named as a panel's own dial (the 40th, slot 39: past the host's 32) reads it as the others do
+//           named as a panel's own dial (the 40th, slot 39: past the host's 32) reads it as the others do; of two dials
+//           whose first 31 characters are the same, it reads the one of its whole name, and with a third such name none
 //   SWAP    a new program's Shared hears the held key start again (its noteOn, then the voice's start), and that key's
 //           release (its noteOff, then the stop); its noteOn there reads the dials its first glides snap to (the host's
 //           value, not the old program's glide under way) and, carried (Controls.h's DialCarry), the carry's value
@@ -285,6 +286,31 @@ module Voice
 
 )" + voice;
     }
+
+    // DIALS: two dials whose names' first 31 characters are the same, and Shared's params named as the second and as neither.
+    const char* const kTwins = R"(module Shared
+{
+    param float modulationEnvelopeAttackSecondsB;
+    param float modulationEnvelopeAttackSecondsC [[fminus::default(0.75)]];
+    float second, neither;
+    void init(float rate)
+    {
+        second = modulationEnvelopeAttackSecondsB[0];
+        neither = modulationEnvelopeAttackSecondsC[0];
+    }
+};
+
+module Voice
+{
+    param float modulationEnvelopeAttackSecondsA [[fminus::range(0, 10)]] [[fminus::default(2)]];
+    param float modulationEnvelopeAttackSecondsB [[fminus::range(0, 10)]] [[fminus::default(4)]];
+    Shared* shared;
+    bool held;
+    void start(float note, float velocity) { held = true; }
+    void stop() { held = false; }
+    bool process(float* restrict left, float* restrict right, int n) { return held; }
+};
+)";
 
     // DIALS: a param of Shared named as a circuit's pot, AutoClipper.h's potclip.cir (its pot drive, 0.5 by default), whose
     // set() the voice never calls: the pot is a dial.
@@ -681,6 +707,17 @@ PROBE(dsp, shared)
         rig.norm()[39] = dialNorm(rig, 39, 9.0f);
         rig.run(silence(512), 256);
         exactly(P, "dials.panel_first_tick", field(p, "shared->atTick"), 9.0);
+    }
+    {
+        // Names longer than a dial keeps, the same as far as it does: each param of Shared reads its own, or none.
+        probe::Rig rig(kFs, 512);
+        std::string notes;
+        P.eq("dials.twins_compiles", loaded(rig, kTwins, &notes) ? 1 : 0, 1);
+        const pg::Patch* p = rig.engine().playingPatch();
+        P.eq("dials.twins_mask", p != nullptr ? static_cast<int64_t>(p->sharedDials()) : -1, 2);
+        exactly(P, "dials.twins_second", field(p, "shared->second"), 4.0);
+        exactly(P, "dials.twins_neither", field(p, "shared->neither"), 0.75);
+        P.eq("dials.twins_neither_note", has(notes, "Shared::modulationEnvelopeAttackSecondsC reads no dial") ? 1 : 0, 1);
     }
 
     // ---- SWAP ----------------------------------------------------------------------------------------------------------

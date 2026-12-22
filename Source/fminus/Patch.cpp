@@ -12,6 +12,7 @@
 #include "fminus/Patch.h"
 
 #include "fminus/GuiSpec.h"
+#include "fminus/Numbers.h"
 
 #include "Product.h"
 
@@ -319,7 +320,7 @@ namespace playground
                 for (const fminus::Program::Attribute::Argument& x : a.arguments)
                 {
                     char number[32];
-                    std::snprintf(number, sizeof number, "%.17g", x.number);
+                    numbers::format(number, sizeof number, "%.17g", x.number);
                     args.push_back(x.isString ? x.text : std::string(number));   // a number by its value: 0.5f, 0x10
                 }
                 readFieldAttribute(look, a.name, args);
@@ -472,6 +473,20 @@ namespace playground
             return c;
         }
 
+        // The dial that #pragma mono or a param of Shared names, -1 for none: the param of that whole name (two whose
+        // first 31 characters agree are two dials), else the dial that keeps that name (a circuit's; a longer param's, as
+        // its note gives it). `main`: the main module, whose params are the first dials.
+        int dialNamed(const Controls& controls, const fminus::Program::Module& main, std::string_view name)
+        {
+            for (std::size_t c = 0; c < std::min(main.parameters.size(), controls.size()); ++c)
+                if (main.parameters[c].name == name)
+                    return static_cast<int>(c);
+            for (std::size_t c = 0; c < controls.size(); ++c)
+                if (controls[c].used && name == controls[c].name)
+                    return static_cast<int>(c);
+            return -1;
+        }
+
         // The program's files to FMinus's #include, by name: a file's text; a netlist's (.cir), the module `circuits`
         // has for it (its "x.cir.fm": the Generator of compile() and check() generates it the first time, freeze()'s,
         // ir()'s and frozenIr()'s serves the recipe's); and host.fm where the program has no file of that name.
@@ -506,6 +521,15 @@ namespace playground
         {
             return file + ": error: the program is an FMinus file; #include the netlist (#include \"" + file
                  + "\" in a program.fm before it)\n";
+        }
+
+        // fminus::Program::compile, every compile here: the thread's numbers are C's meanwhile (Numbers.h), since FMinus
+        // reads an attribute's ([[fminus::range(0.5, 8)]]) with strtod, in whatever locale the host has set.
+        std::unique_ptr<fminus::Program> compiledIn(std::string_view source, std::string& errors,
+                                                    const fminus::Program::Options& options)
+        {
+            const numbers::InC c;
+            return fminus::Program::compile(source, errors, options);
         }
 
         // The plugin's macros (Lang.h's kDefines), as every compile here defines them (Patch.h, "Conditionals and
@@ -718,7 +742,7 @@ namespace playground
         read.fileName = file;
         read.defines = defines();
         read.include = include;
-        std::unique_ptr<fminus::Program> first = fminus::Program::compile(source, r.errors, read);
+        std::unique_ptr<fminus::Program> first = compiledIn(source, r.errors, read);
         r.circuitJobs = circuits.jobs();
         r.circuitKeys = circuits.keys();
         if (!circuits.errors().empty())
@@ -843,6 +867,9 @@ namespace playground
                 continue;
             }
             patch->controls_[k] = controlOf(p);
+            if (p.name != patch->controls_[k].name)
+                r.notes += file + ": note: " + p.module + "::" + p.name + " is past the " + std::to_string(sizeof(Control::name) - 1)
+                         + " characters a dial's name keeps: its dial is " + patch->controls_[k].name + "\n";
             names[k] = p.module + "::" + p.name;
             streams[k] = p.type == "float";
             dials = k + 1;
@@ -920,10 +947,7 @@ namespace playground
                     r.notes += at + "it names one dial at most, so what follows " + words.front() + " is left out\n";
                 if (words.empty())
                     continue;
-                int dial = -1;
-                for (int c = 0; c < kMaxControls && dial < 0; ++c)
-                    if (patch->controls_[static_cast<std::size_t>(c)].used && words.front() == patch->controls_[static_cast<std::size_t>(c)].name)
-                        dial = c;
+                const int dial = dialNamed(patch->controls_, *main, words.front());
                 if (dial < 0)
                     r.notes += at + "no dial is named " + words.front() + ", so the program is mono always\n";
                 else if (patch->controls_[static_cast<std::size_t>(dial)].type == ControlType::real)
@@ -983,7 +1007,7 @@ namespace playground
             circuitLines.push_back(circuitWords(*bound[k]));
         }
         std::string errors;
-        patch->s_->program = fminus::Program::compile(full, errors, build);
+        patch->s_->program = compiledIn(full, errors, build);
         if (!patch->s_->program)
         {
             r.errors = translate(circuits.recite(errors), file, firstShim, shims, circuitLines);
@@ -1225,10 +1249,7 @@ namespace playground
             if constexpr (kInstrument)
                 for (const fminus::Program::Parameter& p : m->parameters)
                 {
-                    int dial = -1;
-                    for (int c = 0; c < kMaxControls && dial < 0; ++c)
-                        if (patch->controls_[static_cast<std::size_t>(c)].used && p.name == patch->controls_[static_cast<std::size_t>(c)].name)
-                            dial = c;
+                    const int dial = dialNamed(patch->controls_, *main, p.name);
                     if (dial < 0)
                     {
                         r.notes += file + ": note: " + kSharedModule + "::" + p.name + " reads no dial (none is named " + p.name
@@ -2023,7 +2044,7 @@ namespace playground
         build.keepIr = ir != nullptr ? fminus::Program::KeepIr::Optimised : fminus::Program::KeepIr::None;
         auto f = std::unique_ptr<Frozen>(new Frozen());
         std::string errors;
-        f->code_->program = fminus::Program::compile(r.source, errors, build);
+        f->code_->program = compiledIn(r.source, errors, build);
         if (!f->code_->program)
         {
             why = errors.empty() ? std::string("it did not compile") : errors;
@@ -2090,7 +2111,7 @@ namespace playground
         o.include = includeOf(r.files, circuits);
         o.keepIr = fminus::Program::KeepIr::Both;
         std::string errors;
-        const std::unique_ptr<fminus::Program> program = fminus::Program::compile(r.source, errors, o);
+        const std::unique_ptr<fminus::Program> program = compiledIn(r.source, errors, o);
         if (!program)
         {
             why = errors.empty() ? std::string("it did not compile") : errors;
@@ -2113,7 +2134,7 @@ namespace playground
         o.include = includeOf(r.files, circuits);
         o.keepIr = fminus::Program::KeepIr::Optimised;
         std::string errors;
-        const std::unique_ptr<fminus::Program> program = fminus::Program::compile(r.source, errors, o);
+        const std::unique_ptr<fminus::Program> program = compiledIn(r.source, errors, o);
         if (!program)
         {
             why = errors.empty() ? std::string("it did not compile") : errors;
@@ -2503,7 +2524,7 @@ namespace playground
         read.fileName = file;
         read.defines = defines();
         read.include = includeOf(files, circuits);
-        const std::unique_ptr<fminus::Program> first = fminus::Program::compile(files.front().text, r.errors, read);
+        const std::unique_ptr<fminus::Program> first = compiledIn(files.front().text, r.errors, read);
         const bool netlistErrors = !circuits.errors().empty();
         circuits.generateRest();
         if (netlistErrors)

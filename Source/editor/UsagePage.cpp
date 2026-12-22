@@ -9,6 +9,7 @@
 #include "editor/SettingsCard.h"
 #include "editor/SettingsPages.h"
 #include "editor/Theme.h"
+#include "fminus/Numbers.h"
 
 #include <funkgui/canvas/Canvas.h>
 
@@ -57,7 +58,7 @@ namespace playground::ui::usagepage
         std::string sig3(double v)
         {
             char b[32];
-            std::snprintf(b, sizeof b, v < 10.0 ? "%.2f" : v < 100.0 ? "%.1f" : "%.0f", v);
+            numbers::format(b, sizeof b, v < 10.0 ? "%.2f" : v < 100.0 ? "%.1f" : "%.0f", v);
             std::string s = b;
             if (s.find('.') != std::string::npos)
             {
@@ -347,10 +348,10 @@ namespace playground::ui::usagepage
         if (dollars >= 1.0 && std::abs(dollars - std::round(dollars)) < 1e-9)
             std::snprintf(b, sizeof b, "$%.0f", dollars);
         else if (dollars >= 0.01)
-            std::snprintf(b, sizeof b, "$%.2f", dollars);
+            numbers::format(b, sizeof b, "$%.2f", dollars);
         else
         {
-            std::snprintf(b, sizeof b, "$%.6f", dollars);   // the digits a small step needs, no more
+            numbers::format(b, sizeof b, "$%.6f", dollars);   // the digits a small step needs, no more
             std::string s = b;
             while (s.back() == '0')
                 s.pop_back();

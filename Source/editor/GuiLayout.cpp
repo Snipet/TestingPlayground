@@ -149,9 +149,7 @@ namespace playground::ui
             std::vector<std::string> optionsOf(int slot) const
             {
                 const Control& c = controls_[static_cast<std::size_t>(slot)];
-                const int count = c.type == ControlType::toggle ? 2
-                                : c.type == ControlType::integer ? static_cast<int>(std::lround(c.max) - std::lround(c.min)) + 1
-                                                                 : 0;
+                const int count = valuesOf(c);
                 std::vector<std::string> out;
                 const std::vector<std::string>& named = spec_.options[static_cast<std::size_t>(slot)];
                 for (int k = 0; k < std::min(count, 64); ++k)
@@ -161,7 +159,7 @@ namespace playground::ui
                     else if (c.type == ControlType::toggle)
                         out.push_back(k == 0 ? "OFF" : "ON");
                     else
-                        out.push_back(std::to_string(std::lround(c.min) + k));
+                        out.push_back(std::to_string(wholeOf(c.min) + k));
                 }
                 return out;
             }

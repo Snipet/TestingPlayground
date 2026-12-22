@@ -26,6 +26,7 @@
 #include "dsp/SoundView.h"
 #include "fminus/CirDoc.h"
 #include "fminus/Lang.h"
+#include "fminus/Numbers.h"
 
 #include "Product.h"
 
@@ -42,7 +43,7 @@ namespace playground
         std::string number(double v)
         {
             char buf[32];
-            std::snprintf(buf, sizeof buf, "%g", v);
+            numbers::format(buf, sizeof buf, "%g", v);
             return buf;
         }
 
@@ -499,7 +500,7 @@ namespace playground
             const capture::Spectrum sa = capture::spectrumOf(c.a.l, c.a.r, c.rate), sb = capture::spectrumOf(c.b.l, c.b.r, c.rateB);
             const auto words = [](const capture::Spectrum& x) {
                 char buf[96];
-                std::snprintf(buf, sizeof buf, "centroid %.0f Hz, left/right correlation %.2f", x.centroidHz, x.correlation);
+                numbers::format(buf, sizeof buf, "centroid %.0f Hz, left/right correlation %.2f", x.centroidHz, x.correlation);
                 return x.silent ? std::string("silent") : std::string(buf);
             };
             out += "Spectra: A " + words(sa) + "; B " + words(sb) + ".\n";

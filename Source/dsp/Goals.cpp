@@ -1,6 +1,8 @@
 // Source/dsp/Goals.cpp: see Goals.h.
 #include "dsp/Goals.h"
 
+#include "fminus/Numbers.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -203,7 +205,7 @@ namespace playground::measure
             if (!session.compiled())
             {
                 char rate[32];
-                std::snprintf(rate, sizeof rate, "%g", session.rate());
+                numbers::format(rate, sizeof rate, "%g", session.rate());
                 for (const std::size_t j : group)
                     out[j].text = "not measured: at " + std::string(rate) + " Hz the program does not play: "
                                 + session.errors().substr(0, session.errors().find('\n'));

@@ -6,6 +6,7 @@
 #include "dsp/Events.h"
 #include "dsp/Export.h"
 #include "dsp/Profile.h"
+#include "fminus/Numbers.h"
 #include "fminus/Patch.h"
 
 #include "Product.h"
@@ -40,7 +41,7 @@ namespace playground::measure
         std::string fmt(const char* f, double v)
         {
             char buf[64];
-            std::snprintf(buf, sizeof buf, f, v);
+            numbers::format(buf, sizeof buf, f, v);
             return buf;
         }
 
@@ -136,7 +137,7 @@ namespace playground::measure
             for (const Step& st : steps)
             {
                 char buf[48];
-                std::snprintf(buf, sizeof buf, "%.3f at %.3f s", st.size, static_cast<double>(st.at) / rate);
+                numbers::format(buf, sizeof buf, "%.3f at %.3f s", st.size, static_cast<double>(st.at) / rate);
                 out += (out.empty() ? "" : "; ") + std::string(buf) + (where != nullptr ? std::string(" in ") + where : "")
                      + ", " + nearestMark(tl, st.at, rate) + (st.click ? " (a click)" : "");
             }

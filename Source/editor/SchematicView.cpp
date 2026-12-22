@@ -5,6 +5,7 @@
 #include "editor/Dropdown.h"
 #include "editor/Items.h"
 #include "editor/Theme.h"
+#include "fminus/Numbers.h"
 #include "plugin/EditorPort.h"                      // shortcutText
 
 #include "Product.h"
@@ -74,7 +75,7 @@ namespace playground::ui
                 ++k;
             const double x = *v / kPrefixes[k].first;
             char digits[48];
-            std::snprintf(digits, sizeof digits, "%.3f", x);
+            numbers::format(digits, sizeof digits, "%.3f", x);
             std::string t = digits;
             while (t.back() == '0')
                 t.pop_back();
@@ -3698,7 +3699,7 @@ namespace playground::ui
             double dc = 0.0;
             if (const int f = probeTable(); f >= 0 && slots_[static_cast<std::size_t>(slot)].node >= 0)
                 dc = probe_.table()[static_cast<std::size_t>(f)].nodes[static_cast<std::size_t>(slots_[static_cast<std::size_t>(slot)].node)].dc;
-            std::snprintf(out, n, "PROBE   THE NODE'S VOLTS (ITS DC POINT, THE POTS AT THEIR DEFAULTS: %+.2f V)   %s", dc,
+            numbers::format(out, n, "PROBE   THE NODE'S VOLTS (ITS DC POINT, THE POTS AT THEIR DEFAULTS: %+.2f V)   %s", dc,
                           lane >= 0 ? "X UNPINS   A CLICK SELECTS ITS NET" : "PIN KEEPS IT IN A LANE   ALT-CLICK A WIRE PINS IT");
             return true;
         }
@@ -4591,11 +4592,11 @@ namespace playground::ui
             if (a < 0.0005)
                 x = 0.0;                                 // a zero is +0.000, never -0.000
             if (a < 1.0)
-                std::snprintf(b, sizeof b, sign ? "%+.3f V" : "%.3f V", x);
+                numbers::format(b, sizeof b, sign ? "%+.3f V" : "%.3f V", x);
             else if (a < 10.0)
-                std::snprintf(b, sizeof b, sign ? "%+.2f V" : "%.2f V", x);
+                numbers::format(b, sizeof b, sign ? "%+.2f V" : "%.2f V", x);
             else
-                std::snprintf(b, sizeof b, sign ? "%+.1f V" : "%.1f V", x);
+                numbers::format(b, sizeof b, sign ? "%+.1f V" : "%.1f V", x);
             return b;
         }
 
@@ -5086,7 +5087,7 @@ namespace playground::ui
             if (range <= 0.0f)
                 return;
             char lab[24];
-            std::snprintf(lab, sizeof lab, range < 1.0f ? "+-%.3g V" : "+-%.0f V", static_cast<double>(range));
+            numbers::format(lab, sizeof lab, range < 1.0f ? "+-%.3g V" : "+-%.0f V", static_cast<double>(range));
             c.text(lab, right, c.capCentreTop(cy, st), st, k.name, funkgui::Align::right);
         };
         const funkgui::Canvas::Scope s(c, sch::kProbeTag, live);

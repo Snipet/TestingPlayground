@@ -8,6 +8,7 @@
 // secret.
 #include "plugin/Processor.h"
 
+#include "fminus/Numbers.h"
 #include "fminus/Patch.h"
 #include "fminus/Shaders.h"
 #include "fminus/Utf8Path.h"
@@ -45,7 +46,7 @@ namespace playground
         std::string number(double v, int decimals)
         {
             char b[48];
-            std::snprintf(b, sizeof b, "%.*f", decimals, v);
+            numbers::format(b, sizeof b, "%.*f", decimals, v);
             return b;
         }
 

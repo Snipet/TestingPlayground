@@ -9,6 +9,8 @@
 
 #include "plugin/CaptureReplay.h"
 
+#include "fminus/Numbers.h"
+
 #include "Product.h"
 
 #include <algorithm>
@@ -29,7 +31,7 @@ namespace playground::scenario
         std::string number(const char* f, double v)
         {
             char buf[64];
-            std::snprintf(buf, sizeof buf, f, v);
+            numbers::format(buf, sizeof buf, f, v);
             return buf;
         }
     }

@@ -7,6 +7,8 @@
 // ChatHost::chatSnapshot: "playing"); what plays is never written. It changes nothing in the plugin and writes no file.
 #include "plugin/ChatAgent.h"
 
+#include "fminus/Numbers.h"
+
 #include "Product.h"
 
 #include "fminus/Lang.h"
@@ -117,7 +119,7 @@ namespace playground
             if (e == Element::whole && std::isfinite(v) && std::fabs(v) < 1e18)
                 std::snprintf(b, sizeof b, "%lld", static_cast<long long>(v));
             else
-                std::snprintf(b, sizeof b, e == Element::real64 ? "%.17g" : "%.9g", v);
+                numbers::format(b, sizeof b, e == Element::real64 ? "%.17g" : "%.9g", v);
             return b;
         }
 

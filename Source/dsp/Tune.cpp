@@ -2,6 +2,7 @@
 #include "dsp/Tune.h"
 
 #include "dsp/Controls.h"
+#include "fminus/Numbers.h"
 
 #include <algorithm>
 #include <array>
@@ -18,14 +19,14 @@ namespace playground::measure
         std::string seconds2(double s)
         {
             char buf[32];
-            std::snprintf(buf, sizeof buf, "%.2f s", s);
+            numbers::format(buf, sizeof buf, "%.2f s", s);
             return buf;
         }
 
         std::string number(double v)
         {
             char buf[32];
-            std::snprintf(buf, sizeof buf, "%.4g", v);
+            numbers::format(buf, sizeof buf, "%.4g", v);
             return buf;
         }
 
@@ -60,7 +61,7 @@ namespace playground::measure
             if (k.type == ControlType::toggle)
                 return v >= 0.5f ? "on" : "off";
             if (k.type == ControlType::integer)
-                return std::to_string(std::lround(v));
+                return std::to_string(wholeOf(v));
             return number(v);
         }
 

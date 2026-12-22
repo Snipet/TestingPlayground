@@ -17,6 +17,8 @@
 // data, trivially copyable, so it crosses threads by value.
 #pragma once
 
+#include "fminus/Numbers.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -24,7 +26,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace playground
@@ -45,7 +49,8 @@ namespace playground
 
     struct Control
     {
-        char         name[32] = {};          // the parameter's name, as the program spells it; "" for an unused slot
+        char         name[32] = {};          // the parameter's name, as the program spells it, its first 31
+                                             // characters (isNamed); "" for an unused slot
         ControlType  type = ControlType::real;
         float        min = 0.0f, max = 1.0f, def = 0.0f;
         bool         used = false;
@@ -91,6 +96,37 @@ namespace playground
         return std::clamp((plain - c.min) / span, 0.0f, 1.0f);
     }
 
+    // Whether `name`, as a .gui file or a panel's line spells it, is c's: compared as far as a control keeps one. (A
+    // tool's request gives the name c keeps, as the tools' dial lines do.)
+    inline bool isNamed(const Control& c, std::string_view name) noexcept
+    {
+        return name.substr(0, sizeof c.name - 1) == c.name;
+    }
+
+    // The int the program gets for an int dial's plain value (Patch::store's clamp): a range's end is held as a float,
+    // and 2147483647's is 2147483648.
+    inline long long wholeOf(float plain) noexcept
+    {
+        constexpr float kEnd = 2147483648.0f;
+        return plain >= kEnd ? std::numeric_limits<int32_t>::max()
+             : plain <= -kEnd ? std::numeric_limits<int32_t>::min() : std::llround(plain);
+    }
+
+    // How many values an int or a bool dial takes (0 for a real one), INT_MAX for more than an int counts; and which of
+    // them, from the range's low end, `plain` is (INT_MAX - 1 at most).
+    inline int valuesOf(const Control& c) noexcept
+    {
+        if (c.type == ControlType::real)
+            return 0;
+        if (c.type == ControlType::toggle)
+            return 2;
+        return static_cast<int>(std::min<long long>(wholeOf(c.max) - wholeOf(c.min) + 1, std::numeric_limits<int>::max()));
+    }
+    inline int valueIndex(const Control& c, float plain) noexcept
+    {
+        return static_cast<int>(std::clamp<long long>(wholeOf(plain) - wholeOf(c.min), 0, std::max(0, valuesOf(c) - 1)));
+    }
+
     // A real control's plain value as the panel and the host show it (formatValue's rules, above).
     inline void formatValue(const Control& c, float plain, char* out, std::size_t n) noexcept
     {
@@ -103,7 +139,7 @@ namespace playground
         }
         const double a = std::fabs(v);
         const int d = c.decimals >= 0 ? std::min<int>(c.decimals, 4) : (a >= 100.0 ? 0 : (a >= 10.0 ? 1 : 2));
-        std::snprintf(out, n, "%.*f%s%s", d, v, unit[0] != '\0' ? " " : "", unit);
+        numbers::format(out, n, "%.*f%s%s", d, v, unit[0] != '\0' ? " " : "", unit);
     }
 
     // The plain value of a text a host or a user typed for a real control: its number, divided by the scale, times 1000
@@ -112,7 +148,7 @@ namespace playground
     inline float parseValue(const Control& c, const char* text) noexcept
     {
         char* end = nullptr;
-        double v = std::strtod(text, &end);
+        double v = numbers::parse(text, &end);
         if (end == text || !std::isfinite(v))
             return std::nanf("");
         while (*end == ' ')
@@ -132,12 +168,12 @@ namespace playground
             return "-";
         if (c.type != ControlType::real)
         {
-            const long k = std::lround(plain) - std::lround(c.min);
+            const long long k = wholeOf(plain) - wholeOf(c.min);
             if (k >= 0 && static_cast<std::size_t>(k) < options.size() && !options[static_cast<std::size_t>(k)].empty())
                 return options[static_cast<std::size_t>(k)];
             if (c.type == ControlType::toggle)
                 return plain >= 0.5f ? "on" : "off";
-            return std::to_string(std::lround(plain));
+            return std::to_string(wholeOf(plain));
         }
         char buf[48];
         formatValue(c, plain, buf, sizeof buf);
@@ -177,7 +213,7 @@ namespace playground
     {
         if (c.type == ControlType::real || !std::isfinite(plain))
             return {};
-        const long k = std::lround(plain) - std::lround(c.min);
+        const long long k = wholeOf(plain) - wholeOf(c.min);
         return k >= 0 && static_cast<std::size_t>(k) < options.size() ? options[static_cast<std::size_t>(k)] : std::string();
     }
 
@@ -188,7 +224,7 @@ namespace playground
             return std::nanf("");
         for (std::size_t j = 0; j < options.size(); ++j)
             if (options[j] == label)
-                return clampedPlain(c, static_cast<float>(std::lround(c.min) + static_cast<long>(j)));
+                return clampedPlain(c, static_cast<float>(wholeOf(c.min) + static_cast<long long>(j)));
         return std::nanf("");
     }
 
@@ -223,8 +259,7 @@ namespace playground
             if (label.empty() || !std::isfinite(optionValue(to, toOptions, label)))
                 add(label.empty() ? "options changed" : "option removed");
             else
-                add(std::lround(before) - std::lround(from.min) != std::lround(after) - std::lround(to.min) ? "option moved"
-                                                                                                            : "options changed");
+                add(wholeOf(before) - wholeOf(from.min) != wholeOf(after) - wholeOf(to.min) ? "option moved" : "options changed");
             return out;
         }
         if (from.min != to.min || from.max != to.max)

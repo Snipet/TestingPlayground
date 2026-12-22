@@ -1,6 +1,7 @@
 // Source/dsp/Export.cpp: see Export.h.
 #include "dsp/Export.h"
 
+#include "fminus/Numbers.h"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -103,7 +104,7 @@ namespace playground::measure
             if (std::isinf(v))
                 return v > 0.0 ? "inf" : "-inf";
             char b[48];
-            std::snprintf(b, sizeof b, format, v);
+            numbers::format(b, sizeof b, format, v);
             return b;
         }
     }
