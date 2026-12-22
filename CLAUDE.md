@@ -1160,12 +1160,19 @@ place (its `products/<key>.cmake`, and its names in the docs).
   side it has not compared, the folder's changes are taken only once its listing held still 0.15 s (an editor's save
   in steps; a file's size, time and identity, its inode, so that a save renaming a new file in is seen within one tick
   of the file clock too, which on Linux before 6.13 moves by the kernel's tick), and a write of the plugin's goes only
-  right after a look that found the file as last seen. The texts are
-  compared as the editor holds them (`TextEditor::sanitise`). The program (the first file) is never deleted from the
+  right after a look that found the file as last seen. A base the manifest gave is an earlier instance's word
+  (`unmet_`, until both sides agree on the file here): this draft may be older than it (a session opened again after a
+  crash) or another program's, so the folder's file is kept in `.conflicts/`, with a note, before it is written over or
+  removed. A folder that cannot be listed is never an empty one (nothing is decided), and what the disk refuses is a
+  condition and tried again, its base kept: a new write closes its stream before it asks whether it held. The texts are
+  compared as the editor holds them (`TextEditor::sanitise`, after a byte order mark; a file with a NUL is no text,
+  neither taken nor written over). The program (the first file) is never deleted from the
   folder's side; a name `validFileName` refuses, a 17th file, an editor's swap file stay there (a note); host.fm and a
   library file an `#include` names that the draft lacks are read-only copies, never taken (host.fm in the draft would
   shadow the plugin's); a copy as written is a base, so a draft file of its name (a project's own) is the plugin's
   change over it, and a draft file that becomes a copy is written over quietly when the folder's is as last agreed.
+  Two names equal but for case are one file on the Mac's and Windows' disks: no copy, and no write of a draft file, goes
+  over a file the listing spells otherwise (`twinOf`), and removals come before writes.
   One instance a folder (`.fmsync-lock`, flock); the folder is the instance's, so a project opened or a state loaded
   flows out as any edit (a save not yet taken is then a conflict). The audio thread never sees any of it; the editor
   reads it through `EditorPort::folder` and `folderRevision`. Probes never launch an app: `openFolder` goes to
