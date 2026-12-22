@@ -200,11 +200,15 @@ namespace playground
             // measures is the version as it was saved. A poll() under way as the compile ended may take the job before
             // it has seen the compile: asked again until one has (dialsRequest_ cleared), a few times at most, and no
             // longer once the chat stops (onMessageThread gives up then: the message thread may be joining the turn).
-            compiler_.wait();
-            const CompileStatus s = compiler_.status();
-            if (s.request >= compile && s.ok)
+            const CompileStatus s = compiler_.answer(compile);
+            if (s.request == 0)
+                return { false, "The project does not stay open: the host loaded a saved state (a session, a preset, an undo) over "
+                                "it, so the project open, the editor's files and the dials are that state's now. Open it again "
+                                "if the user still wants it.",
+                         out.entry + ": a saved state was loaded over it", false };
+            if (s.ok)
                 out.text += "\nIt compiled and plays.";
-            else if (s.request >= compile)
+            else
             {
                 const std::string first = s.errors.substr(0, s.errors.find('\n'));
                 out.text += "\nIt did not compile, so the program before it plays on (" + first

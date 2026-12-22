@@ -286,6 +286,10 @@ namespace playground
         uint64_t revision() const noexcept { return revision_.load(std::memory_order_acquire); }
         bool busy() const;                     // a request waits or compiles
         void wait();                           // until none does
+        // What request `id` came to, once none waits or compiles, and no compileNow does: its status, or that of a later
+        // request, which took its place. CompileStatus{} (its request 0) when a program of compileNow's did (a host's
+        // state load): `id` was taken back before it compiled (withdraw), or what it compiled was played over at once.
+        CompileStatus answer(uint64_t id);
 
         // Frozen dials (above): on or off, and after how long still. freezeNow() compiles the copy for the dials as they
         // stand now on the calling thread, still or not, and offers it (false when there is nothing to freeze or it
@@ -395,7 +399,9 @@ namespace playground
         bool queuedPanel_ = true;              // the request waiting may be a panel's edit (request's panelEdits)
         bool compiling_ = false;
         bool stop_ = false;
+        int nowWaits_ = 0;                     // the compileNow calls that wait for the compile under way (answer)
         uint64_t queuedId_ = 0, nextId_ = 0;
+        uint64_t nowId_ = 0;                   // compileNow's last (answer)
         CompileStatus status_;
         std::atomic<uint64_t> revision_{ 0 };
         Sources checkQueued_;                  // the check waiting (mutex_)

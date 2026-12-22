@@ -48,6 +48,9 @@
 //   CAP      save_version into a project of 100 versions: version 1 let go, and the result says so (not that every
 //            version is kept)
 //   COPY     save_version of a factory project's name with no project open: the result names the factory project
+//   LOADED   the host loads a state (Glass Song's version 2) while an open of Other Song still waits to compile (behind
+//            the editor's check): the state's project is open and its program plays, the open an error that says so (never
+//            that its version plays), and no dials wait for the version that never compiled: a preset applies at once
 #include "Audio.h"
 #include "FakeClaude.h"
 #include "FactorySet.h"
@@ -696,6 +699,52 @@ PROBE(plugin, saves)
             const pg::ChatAgent::McpResult s = projects(a, { { "action", "save_version" }, { "name", juce::String(factoryName) } });
             std::printf("save_version (factory name, none open): %s\n", textOf(s).c_str());
             P.eq("copy.names_factory", !s.isError && has(textOf(s), "the user's own copy of the factory's \"" + pg::ownName(factoryName) + "\"") ? 1 : 0, 1);
+        }
+
+        // ---- LOADED: a state the host loads while an open's version still waits to compile ---------------------------
+        {
+            std::string checked = program()[0].text;             // a check long enough for the version to wait behind it
+            for (int k = 0; k < 400; ++k)
+                checked += "float f" + std::to_string(k) + "(float x) { return x * " + std::to_string(k) + ".5f + sinf(x); }\n";
+            P.eq("loaded.setup", pa.openProject("Glass Song", 2, why) ? 1 : 0, 1);
+            a.settle();
+            const pg::Sources glass = pa.running();
+            juce::MemoryBlock state;
+            a.getStateInformation(state);
+            pg::ChatAgent::McpResult r;
+            bool waited = false;
+            for (int k = 0; k < 10 && !waited; ++k)
+            {
+                pa.check({ { pg::kProgramName, checked + "// " + std::to_string(k) + "\n" } });
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                std::atomic<bool> done{ false };
+                std::thread t([&] {
+                    r = agent.mcpCall("projects", object({ { "action", "open" }, { "name", "Other Song" }, { "discard", true } }));
+                    done.store(true);
+                });
+                while (pa.project().name != "Other Song" && !done.load())
+                {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    a.poll();
+                }
+                waited = a.compiler().busy();                    // (else it compiled first: made again)
+                a.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+                while (!done.load())
+                {
+                    a.poll();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                t.join();
+                a.settle();
+            }
+            std::printf("open, a state loaded over it: %s\n", textOf(r).c_str());
+            P.eq("loaded.waited", waited ? 1 : 0, 1);
+            P.eq("loaded.open_said", r.isError && has(textOf(r), "The project does not stay open: the host loaded a saved state")
+                                         && !has(textOf(r), "compiled and plays") ? 1 : 0, 1);
+            P.eq("loaded.state_stands", pa.project().name == "Glass Song" && pa.project().version == 2 && pa.running() == glass ? 1 : 0, 1);
+            P.near("loaded.dial", static_cast<double>(dial(a, 0)), 0.7, 1e-4);
+            P.eq("loaded.preset", pa.applyPreset("Glass Song", "Warm", why) ? 1 : 0, 1);
+            P.near("loaded.preset_dial", static_cast<double>(dial(a, 0)), 0.2, 1e-4);
         }
     }
 

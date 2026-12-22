@@ -584,10 +584,12 @@ namespace playground
                 // One compile offers at a time (above): the thread's (a RUN's, a refine's) ends first, and the thread
                 // starts none while this one compiles, so this program, offered last, is the one that plays.
                 std::unique_lock<std::mutex> lock(mutex_);
+                ++nowWaits_;                       // (the program it waits for is played over at once: answer)
                 idle_.wait(lock, [this] { return !compiling_ || stop_; });
+                --nowWaits_;
                 compiling_ = true;
                 claimed = true;
-                id = ++nextId_;
+                id = nowId_ = ++nextId_;
                 tools = tools_;
                 assets = assets_;
             }
@@ -1003,6 +1005,17 @@ namespace playground
     {
         std::unique_lock<std::mutex> lock(mutex_);
         idle_.wait(lock, [this] { return (!hasQueued_ && !compiling_) || stop_; });
+    }
+
+    CompileStatus Compiler::answer(uint64_t id)
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        idle_.wait(lock, [this] { return (!hasQueued_ && !compiling_ && nowWaits_ == 0) || stop_; });
+        // By the ids, not by what woke this thread: a request taken back frees it before compileNow's program lands or
+        // after, and compileNow's id is past every request's asked before it.
+        if (status_.request < id || (status_.request != id && nowId_ > id))
+            return {};
+        return status_;
     }
 
     void Compiler::run()

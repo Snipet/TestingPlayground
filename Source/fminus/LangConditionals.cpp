@@ -443,6 +443,7 @@ namespace playground::lang
             std::vector<FileConditionals> out;
             std::vector<bool> visited;
             std::size_t work = 0;
+            int reads = 0;                         // the files the program reads, so far
             // macroAt's place: the table in force when the walk reaches (stopFile, stopLine), kept in `seen`.
             int stopFile = -1, stopLine = -1;
             std::optional<Table> seen;
@@ -485,6 +486,8 @@ namespace playground::lang
                 visited[static_cast<std::size_t>(f)] = true;
                 FileConditionals& fc = out[static_cast<std::size_t>(f)];
                 fc.read = read;
+                if (read)
+                    fc.order = reads++;
                 const std::string_view text = files[static_cast<std::size_t>(f)].text;
                 std::vector<std::pair<int, std::string_view>> lines;
                 directiveLines(text, lines);

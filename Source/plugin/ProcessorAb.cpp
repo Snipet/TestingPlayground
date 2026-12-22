@@ -635,10 +635,18 @@ namespace playground
 
     void Processor::abSessionLoaded()
     {
-        if (abStateLoaded_.exchange(0) == 0)
+        const uint64_t loaded = abStateLoaded_.exchange(0);
+        if (loaded == 0)
             return;
         abDials_.clear();                                        // a side's dials on their way: the session's stand
         abDialsRequest_ = 0;
+        if (dialsRequest_ <= loaded)                             // a version's, a preset's, a fresh start's as well, but
+        {                                                        // for one asked for since
+            projectDials_.clear();
+            dialsRequest_ = 0;
+        }
+        if (defaultsRequest_ <= loaded)
+            defaultsRequest_ = 0;
         if (ab_.st.on || abEnding_ != 0)
         {
             const bool was = ab_.st.on;

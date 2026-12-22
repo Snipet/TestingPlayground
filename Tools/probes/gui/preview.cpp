@@ -30,7 +30,7 @@
 //            places, one offset for all), and each dial's pixels view_panel's within a small bound (the displays
 //            aside: demo values against silence); gui.preview.rows.plain.png, .rows.sections.png and their .view.png;
 //            the #pragma panel lines a compile does not read (in a block comment, in an #if 0, in a file no #include
-//            reaches) are none here either
+//            reaches) are none here either, and the included files' come in the order the program includes them
 //   FAILS    a .gui of which nothing reads and a program of no dials (its first note; with dials, they are drawn as the
 //            PANEL view shows them), no files: no preview, saying why; draw() of one draws nothing
 #include "Pictures.h"
@@ -549,15 +549,24 @@ PROBE(gui, preview)
         pg::preview::Request request;
         request.instrument = kInstrument;
         request.files = { { pg::kProgramName, "/* before:\n#pragma panel section \"OLD\" cutoff\n*/\n#if 0\n"
-                                              "#pragma panel section \"OFF\" drive\n#endif\n#include \"more.fm\"\n" + rowsProgram(false) },
+                                              "#pragma panel section \"OFF\" drive\n#endif\n#include \"more.fm\"\n#include \"last.fm\"\n" + rowsProgram(false) },
+                          { "last.fm", "#pragma panel section \"LAST\" resonance\n" },
                           { "more.fm", "#pragma panel section \"MORE\" level\n" },
                           { "unread.fm", "#pragma panel section \"UNREAD\" wave\n" } };
         const pg::preview::Prepared prepared = pg::preview::prepare(request, tools(true));
-        std::string titles;
-        for (const pg::PanelSection& s : prepared.spec.sections)
-            titles += (s.title.empty() ? "-" : s.title) + " ";
-        std::printf("the sections the preview reads: %s\n", titles.c_str());
-        P.eq("rows.lines_as_compiled", prepared.ok && titles == "MORE - " ? 1 : 0, 1);   // (the rest in one without a title)
+        const auto titlesOf = [](const pg::PanelSpec& spec) {
+            std::string titles;
+            for (const pg::PanelSection& s : spec.sections)
+                titles += (s.title.empty() ? "-" : s.title) + " ";
+            return titles;
+        };
+        pg::Processor processor;
+        processor.editorPort().run(request.files);
+        processor.settle();
+        const std::string read = titlesOf(prepared.spec), compiled = titlesOf(processor.editorPort().panel());
+        std::printf("the sections the preview reads: %s; the compile: %s\n", read.c_str(), compiled.c_str());
+        P.eq("rows.lines_as_compiled", prepared.ok && read == "MORE LAST - " ? 1 : 0, 1);   // (the rest in one without a title)
+        P.eq("rows.compiled_so", processor.editorPort().status().ok && compiled == read ? 1 : 0, 1);
     }
 
     // ---- FAILS -------------------------------------------------------------------------------------------------------------

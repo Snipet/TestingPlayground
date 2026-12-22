@@ -3340,7 +3340,8 @@ namespace playground
             why = "\"" + p->name + "\" has no preset named \"" + preset + "\"";
             return false;
         }
-        bool open = false;
+        abSessionLoaded();                                       // a state loaded since: no compile of before it is on
+        bool open = false;                                       // its way for these dials to wait for
         Controls cs;
         std::array<std::vector<std::string>, kMaxControls> options;
         {
@@ -3788,10 +3789,8 @@ namespace playground
 
     CompileStatus Processor::chatRun(const Sources& files)
     {
-        const uint64_t id = compiler_.request(files, panelEdits());
-        compiler_.wait();
-        const CompileStatus s = compiler_.status();
-        if (!chat_.mcpWorking() && s.request >= id)
+        const CompileStatus s = compiler_.answer(compiler_.request(files, panelEdits()));
+        if (!chat_.mcpWorking() && s.request != 0)               // (0: a state the host loaded took its place)
         {
             if (s.stopped)
                 chatStopJournaled_.store(s.stoppedProgram);     // said with the run: poll() says it no more
@@ -3800,7 +3799,7 @@ namespace playground
             else
                 journal_.runNote(Journal::Who::chat, runWords(s));
         }
-        return s.request >= id ? s : CompileStatus{};
+        return s;
     }
 
     CompileStatus Processor::chatLastStatus() const { return compiler_.status(); }

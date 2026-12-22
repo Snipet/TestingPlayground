@@ -2276,7 +2276,8 @@ place (its `products/<key>.cmake`, and its names in the docs).
   at once when the caller is the message thread; a job not taken in `kClaudeJobSeconds`, or by the chat's stop (the
   message thread may be the one joining the turn: "The chats" above), withdrawn, nothing done:
   `setClaudeJobWaitForTests`, `claudeJobWaiting` for the probes) and waits in slices; an open then waits for its
-  compile and for a poll() that set its dials (not past a stop either), so the next tool measures the version. An open
+  compile and for a poll() that set its dials (not past a stop either), so the next tool measures the version, or says
+  that a state the host loaded meanwhile took its place, as run_program does (`Compiler::answer`). An open
   of the plugin's own chat carries the conversation to the project opened (above, "The chats"). A list reads the store
   on the caller's thread (never a file whole on the message thread), the project open's state from a job. A version's
   note is Claude's ("Claude: <note> (<the change>)": `projectstore::saveVersion`'s `lead`, `noteLead`); its `category`

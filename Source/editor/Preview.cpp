@@ -104,14 +104,14 @@ namespace playground::preview
         {
             // No .gui: the dials in rows, or in the sections and displays its #pragma panel lines ask for, read from
             // the program's FMinus files as the compile reads them (Patch.cpp's asRead: the files the program reaches,
-            // less the lines a conditional skips and those in a block comment).
+            // in the order it reaches them, less the lines a conditional skips and those in a block comment).
             const sandbox::Declared declared = sandbox::readProgram(out.files, r.instrument);
             out.controls = sandbox::controlsOf(declared.dials);
             const std::vector<lang::FileConditionals> cond = lang::conditionals(out.files, lang::hostDefines());
-            Sources read;
-            for (std::size_t k = 0; k < out.files.size(); ++k)
-                if (k < cond.size() && cond[k].read)
-                    read.push_back({ out.files[k].name, lang::textRead(out.files[k].text, cond[k].skipped) });
+            Sources read(static_cast<std::size_t>(std::count_if(cond.begin(), cond.end(), [](const auto& c) { return c.read; })));
+            for (std::size_t k = 0; k < cond.size(); ++k)
+                if (cond[k].read)
+                    read[static_cast<std::size_t>(cond[k].order)] = { out.files[k].name, lang::textRead(out.files[k].text, cond[k].skipped) };
             std::vector<const SourceFile*> fm;
             for (const SourceFile& f : read)
                 fm.push_back(&f);

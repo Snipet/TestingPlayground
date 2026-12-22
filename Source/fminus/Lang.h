@@ -206,6 +206,7 @@ namespace playground::lang
         std::vector<Conditional> directives;
         std::vector<uint8_t> skipped;            // a line a skipped group holds 1 (an inert directive's too), else 0
         bool read = false;                       // the program reads the file: the first, or an #include in a group read
+        int order = -1;                          // a file read: its place in the order they are first read (0 the first)
     };
 
     // The conditionals of `files` (the first the program) as a compile reads them on `defines`: the first file from its
