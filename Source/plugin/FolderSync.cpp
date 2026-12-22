@@ -506,7 +506,8 @@ namespace playground
             seen_.clear();
             manifestDirty_ = true;
             writeExtras();
-            note("the folder was gone: made again", now);
+            if (fs::is_directory(folder_, ec))           // else away with the disk it is on: said below
+                note("the folder was gone: made again", now);
         }
         std::map<std::string, Stat> l;
         if (!list(d, l))
@@ -605,7 +606,7 @@ namespace playground
         s.time = static_cast<int64_t>(fs::last_write_time(target, ec).time_since_epoch().count());
         s.id = fileId(target);
         listing_[name] = s;                              // its own write: nothing to read back
-        seen_[name] = Seen{ s, editorHash(text), false, false };
+        seen_[name] = Seen{ s, editorHash(text) };
         return true;
     }
 
@@ -665,7 +666,11 @@ namespace playground
         const fs::path aside = asideFor(name, "folder");
         std::error_code ec;
         if (fs::copy_file(folder_ / pathOf(name), aside, ec) && !ec)
+        {
+            if (const auto s = seen_.find(name); s != seen_.end())
+                s->second.kept = true;                   // until it changes: read again, it is another (seenOf)
             return true;
+        }
         if (ec != std::errc::file_exists)                // a part of it (a full disk) is no copy
             fs::remove(aside, ec);
         return false;
@@ -729,8 +734,9 @@ namespace playground
         const bool told = watch_ != nullptr && watch_->takeChanged();
         const bool rested = now - draftAt_ >= kRestSeconds
                          || (pendingSince_ >= 0.0 && now - pendingSince_ >= kMaxWaitSeconds);
-        // A write of the plugin's that is due looks at the folder first: a save not yet taken is never written over.
-        const bool due = (key != decidedKey_ || pendingSince_ >= 0.0) && rested;
+        // A write of the plugin's that is due looks at the folder first: a save not yet taken is never written over. A
+        // folder that could not be read is not asked at every pass for it (a disk away may take its time to say so).
+        const bool due = (key != decidedKey_ || pendingSince_ >= 0.0) && rested && (lookedOnce_ || now >= nextLook_);
         if (!(force || told || due || now >= nextLook_))
             return;
         if (!look(now, d))
@@ -1072,15 +1078,16 @@ namespace playground
                 bool goes = s->taken() && s->hash == c->second;
                 if (!goes && std::any_of(d.files.begin(), d.files.end(), [&](const SourceFile& f) { return lower(f.name) == lower(n); }))
                 {
-                    if (!keepFolderFileAside(n))
+                    if (!s->kept)
                     {
-                        conditions.push_back(n + ": could not be kept in " + kConflicts + ", not removed");
-                        ++c;
-                        continue;
+                        if (!keepFolderFileAside(n))
+                        {
+                            conditions.push_back(n + ": could not be kept in " + kConflicts + ", not removed");
+                            ++c;
+                            continue;
+                        }
+                        kept.push_back(n);
                     }
-                    kept.push_back(n);
-                    if (s->taken())
-                        c->second = s->hash;             // kept once, however often the removal is tried
                     goes = true;
                 }
                 if (goes && !removeFile(n))
@@ -1125,7 +1132,7 @@ namespace playground
             // deletes is removed.
             const auto b = base_.find(n);
             const bool agreed = b != base_.end() && unmet_.count(n) == 0 && s != nullptr && s->taken() && s->hash == b->second;
-            if (s != nullptr && !agreed)
+            if (s != nullptr && !agreed && !s->kept)
             {
                 // A copy changed in the folder (made writable and saved), a file of the plugin's name the user put
                 // there, or a save of a draft file's not taken before it became a copy: kept aside whole, and the copy
@@ -1144,11 +1151,7 @@ namespace playground
                 manifestDirty_ = true;
             }
             else
-            {
-                if (s != nullptr && s->taken())
-                    setBase(n, s->hash);                 // kept once, however often the write is tried
                 conditions.push_back(n + ": could not be written");
-            }
         }
     }
 

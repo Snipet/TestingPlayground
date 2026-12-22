@@ -1165,8 +1165,9 @@ place (its `products/<key>.cmake`, and its names in the docs).
   right after a look that found the file as last seen. A base the manifest gave is an earlier instance's word
   (`unmet_`, until both sides agree on the file here): this draft may be older than it (a session opened again after a
   crash) or another program's, so the folder's file is kept in `.conflicts/`, with a note, before it is written over or
-  removed. A folder that cannot be listed is never an empty one (nothing is decided), and what the disk refuses is a
-  condition and tried again, its base kept: a new write closes its stream before it asks whether it held. The texts are
+  removed. A folder that cannot be listed is never an empty one (nothing is decided, and an edit that
+  waits asks for no look sooner than `kPollSeconds`), and what the disk refuses is a condition and tried again, its base
+  kept: a new write closes its stream before it asks whether it held. The texts are
   compared as the editor holds them (`TextEditor::sanitise`, after a byte order mark; a file with a NUL is no text,
   neither taken nor written over). The program (the first file) is never deleted from the
   folder's side; a name `validFileName` refuses, a 17th file, an editor's swap file stay there (a note); host.fm and a

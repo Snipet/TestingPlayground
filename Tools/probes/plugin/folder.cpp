@@ -50,9 +50,11 @@
 //            case is not written over
 //   GONE     the folder deleted: made again with the draft's files, the draft untouched
 //   FULL     (POSIX: a file size limit, as a full disk) a write cut short leaves the file there whole, with a note, and
-//            is made again once there is room; a conflict whose draft's side cannot be kept aside is not settled
+//            is made again once there is room; a conflict whose draft's side cannot be kept aside is not settled; a copy
+//            the disk will not let be written again is kept aside once, whatever it holds
 //   UNREAD   (POSIX: no descriptor left) a folder that cannot be listed is no empty one: the draft untouched, a note
-//            until it can be, and a save then lands
+//            until it can be, and a save then lands; it is looked at every kPollSeconds, an edit waiting or not, and one
+//            away with no place to make it again is said once
 //   LOCKED   a file the plugin deletes that the folder cannot let go of never comes back into the draft; it is noted, and
 //            removed once it can be
 //   WATCH    macOS, FSEvents: a save lands well before the look kept for a missed event (kWatchedSeconds); elsewhere
@@ -884,6 +886,22 @@ PROBE(plugin, folder)
         P.eq("full.conflict_then", s.resolve("program.fm", false, t, why) && *f.text("program.fm") == theirs && keptAside(d, mine) ? 1 : 0, 1);
         passFor(s, t, 0.5);
 
+        // A copy that is no text of the editor's (UTF-16) where the disk refuses the plugin's: kept aside once, however
+        // often the write is tried.
+        const std::string wide("\xFF\xFE/\0/\0", 6);
+        std::error_code ec;
+        fs::permissions(d / "host.fm", fs::perms::owner_write, fs::perm_options::add, ec);
+        writeFile(d / "host.fm", wide);
+        const int held = asideCount(d);
+        {
+            const Limit disk(RLIMIT_FSIZE, 32);
+            passFor(s, t, 1.5);
+        }
+        P.eq("full.copy_kept_once", asideCount(d) - held == 1 && keptAside(d, wide) && readFile(d / "host.fm") == wide
+                                        && noted(s.state(""), "host.fm: could not be written") ? 1 : 0, 1);
+        passFor(s, t, 1.0);
+        P.eq("full.copy_written_then", readFile(d / "host.fm") == pg::Patch::hostSource() && asideCount(d) - held == 1 ? 1 : 0, 1);
+
         const pg::Draft before = f.draft;
         {
             const int next = ::dup(0);                      // the lowest descriptor free: none may be opened
@@ -897,6 +915,49 @@ PROBE(plugin, folder)
         passFor(s, t, 0.8);
         P.eq("unread.then_lands", *f.text("lib.fm") == "// after\n" && f.draft.files.size() == 2u
                                       && !noted(s.state(""), "could not be read") ? 1 : 0, 1);
+
+        // A folder that cannot be read is looked at every kPollSeconds, an edit that waits for it or not: the timer's own
+        // passes, none forced.
+        const auto timer = [&](double seconds) {
+            for (const double end = t + seconds; t < end; t += 0.05)
+                s.pass(t);
+        };
+        f.set("lib.fm", "// typed while it could not be read\n");
+        {
+            const int next = ::dup(0);
+            ::close(next);
+            const Limit none(RLIMIT_NOFILE, static_cast<rlim_t>(next));
+            timer(1.0);
+            s.pass(t, true);                                // the last look that failed, now
+        }
+        t += 0.05;
+        if (s.watching())
+            probe::skip(P, "unread.waits", "a watcher's word may bring a look sooner");
+        else
+        {
+            timer(pg::FolderSync::kPollSeconds - 0.1);
+            P.eq("unread.waits", readFile(d / "lib.fm") == "// after\n" ? 1 : 0, 1);
+        }
+        timer(1.0);
+        P.eq("unread.then_written", readFile(d / "lib.fm") == "// typed while it could not be read\n" ? 1 : 0, 1);
+        // Away with the folder it is in, and nowhere to make it again: said once, not at each look.
+        const fs::path home = root / "Home", away = root / "Home away";
+        Fake g;
+        g.draft = f.draft;
+        pg::FolderSync far(g.plugin());
+        (void)far.start(home, "Far", t, why);
+        passFor(far, t, 0.8);
+        fs::rename(home, away, ec);
+        writeFile(home, "");                                // no folder can be made in a file
+        g.set("lib.fm", "// typed while it was away\n");
+        const uint64_t from = far.revision();
+        for (const double end = t + 2.0; t < end; t += 0.05)
+            far.pass(t);
+        std::printf("a folder away for 2 s, an edit waiting: %llu revisions\n", static_cast<unsigned long long>(far.revision() - from));
+        P.eq("unread.away_said_once", noted(far.state(""), "the folder could not be read") && !noted(far.state(""), "made again")
+                                          && far.revision() - from <= 1u && g.writes == 0 ? 1 : 0, 1);
+        far.stop();
+        fs::remove(home, ec);
     }
 #endif
 

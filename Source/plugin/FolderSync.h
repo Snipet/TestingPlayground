@@ -37,13 +37,13 @@
 // in place) is read once whole; and a write of the plugin's goes only right after a look that found the file as last
 // seen, so a save the sync has not taken yet is never overwritten. The sync's own writes come back as the text both
 // sides agree on: nothing to take. A folder that cannot be listed (no descriptor left, a disk away for a moment) is
-// no empty one: nothing is decided until it can be, and a note says so. Names the folder takes: a draft file's, else
-// a valid name (Sources.h) with an extension the editor knows (.fm, .gui, .cir, .sc, .sh); anything else is not the
-// program's (an editor's swap and backup files: .x.swp, x~, #x#, 4913, x___jb_tmp___), and a new file with a known
-// extension but a name the plugin cannot take, or past kMaxFiles, is left there, with a note. The text taken is the
-// editor's (TextEditor::sanitise: CR LF as LF, printable ASCII and tabs), as Claude's writes are, after a byte order
-// mark; a file past kMaxBytes, or one that holds a NUL (UTF-16), is no text of the editor's: neither taken nor
-// written over, with a note.
+// no empty one: nothing is decided until it can be (kPollSeconds apart), and a note says so. Names the folder takes: a
+// draft file's, else a valid name (Sources.h) with an extension the editor knows (.fm, .gui, .cir, .sc, .sh); anything
+// else is not the program's (an editor's swap and backup files: .x.swp, x~, #x#, 4913, x___jb_tmp___), and a new file
+// with a known extension but a name the plugin cannot take, or past kMaxFiles, is left there, with a note. The text
+// taken is the editor's (TextEditor::sanitise: CR LF as LF, printable ASCII and tabs), as Claude's writes are, after a
+// byte order mark; a file past kMaxBytes, or one that holds a NUL (UTF-16), is no text of the editor's: neither taken
+// nor written over, with a note.
 //
 // One folder, one instance: start() locks it (.fmsync-lock: flock, released when the process ends), and a folder
 // another instance holds is passed over for "<name> 2", "<name> 3", ... (one that cannot be locked at all is an
@@ -151,6 +151,7 @@ namespace playground
             uint64_t hash = 0;                        // of its text as the editor takes it
             bool large = false;                       // past kMaxBytes: never taken
             bool binary = false;                      // it holds a NUL: no text, never taken
+            bool kept = false;                        // in .conflicts/ as it is (keepFolderFileAside): not kept twice
             bool taken() const noexcept { return !large && !binary; }
         };
         struct Event
@@ -218,7 +219,7 @@ namespace playground
         std::map<std::string, Stat> listing_;         // the last look's
         double listedAt_ = -1.0e9;                    // when the listing last changed
         double nextLook_ = 0.0;
-        bool lookedOnce_ = false;
+        bool lookedOnce_ = false;                     // listing_ is the folder's (false: not read yet, or not to be read)
         uint64_t draftKey_ = 0;
         uint64_t decidedKey_ = 0;                     // the draft the last decide() reconciled
         double draftAt_ = -1.0e9;                     // when the draft last changed
