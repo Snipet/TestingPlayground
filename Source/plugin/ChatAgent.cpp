@@ -109,6 +109,10 @@ namespace playground
             "now: you have them in front of you, so do not read them again. Carry on from where the summary says the "
             "work stood.)";
 
+        // The line after a paused reply whose web tools were turned away (runTurn): its search goes with the tools.
+        constexpr const char* kWebGoneNote =
+            "(From the plugin: web search is off now, so your last search did not run. Go on without it.)";
+
         const std::vector<std::string> kAllEfforts{ "low", "medium", "high", "xhigh", "max" };
 
         // Before /v1/models answers (or without a key): the current models, which all take adaptive thinking and
@@ -356,8 +360,9 @@ namespace playground
         // call has no result, only the reply that paused or messages of tool results alone may follow it, and the API
         // then runs it; its result may open a later reply. Anything else after it (a stop's line, the user's next
         // message, the plugin's state) is refused, in this request and in each one after it, so such a call goes: Claude
-        // can make it again.
-        void settleServerCalls(juce::Array<juce::var>& messages)
+        // can make it again. When the request has no web tools (`web` false: turned off, or a model without them), every
+        // call without its result goes: the request names no tool to run it with.
+        void settleServerCalls(juce::Array<juce::var>& messages, bool web)
         {
             std::set<std::string> answered, gone;
             for (const juce::var& m : messages)
@@ -366,7 +371,7 @@ namespace playground
                         for (const juce::var& b : *blocks)
                             if (serverResult(b))
                                 answered.insert(str(b, "tool_use_id"));
-            bool words = false;                    // a user message after this one holds more than tool results
+            bool words = !web;                     // no call can wait here: no web tools, or words in a later user message
             for (int i = messages.size(); --i >= 0;)
             {
                 const bool user = str(messages[i], "role") == "user";
@@ -3486,7 +3491,7 @@ namespace playground
             if (!other)
             {
                 const std::lock_guard<std::mutex> lock(mutex_);
-                settleServerCalls(messages_);
+                settleServerCalls(messages_, turnWeb_);
             }
             std::string beta;
             std::string body = requestBody(beta);  // Anthropic's as it was; another provider's translated
@@ -3632,6 +3637,9 @@ namespace playground
                             chatstore::saveChoice({ model_, effort_, fast_, web_, planner_ });
                             dropThinking();
                             historyWeb_ = false;
+                            settleServerCalls(messages_, false);
+                            if (str(messages_.getLast(), "role") == "assistant")   // a paused reply, with nothing left to run
+                                messages_.add(claude::object({ { "role", "user" }, { "content", juce::Array<juce::var>{ text(kWebGoneNote) } } }));
                             addEntry(ChatEntry::Kind::note, "Web search is not open to this request (" + error
                                                                 + "): it is off now, and this turn goes on without it.");
                         }

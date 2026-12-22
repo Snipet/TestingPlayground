@@ -504,53 +504,49 @@ namespace playground::claude
     }
 
     // ---- the message -------------------------------------------------------------------------------------------------
-    namespace
+    bool oneObject(std::string_view t)
     {
-        // Whether `t` is one JSON object, with nothing but white space after it and only JSON's escapes in its strings:
-        // what JUCE's parser lets pass, as it stops after the first value and takes an unknown escape's letter as it is
-        // ("a\.b" as a.b). It takes a value in single quotes, and \' in a string, as they are meant, so both pass here.
-        bool oneObject(std::string_view t)
+        if (const std::size_t last = t.find_last_not_of(" \t\n\r"); last == std::string_view::npos || t[last] != '}')
+            return false;                          // told at once: a call's arguments are asked about as they stream
+        const auto space = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; };
+        const auto hex = [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); };
+        std::size_t i = 0;
+        while (i < t.size() && space(t[i]))
+            ++i;
+        if (i == t.size() || t[i] != '{')
+            return false;
+        int depth = 0;
+        char quote = 0;                        // the string `i` is in, by its quote (0: none)
+        for (; i < t.size(); ++i)
         {
-            const auto space = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; };
-            const auto hex = [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'); };
-            std::size_t i = 0;
-            while (i < t.size() && space(t[i]))
-                ++i;
-            if (i == t.size() || t[i] != '{')
-                return false;
-            int depth = 0;
-            char quote = 0;                        // the string `i` is in, by its quote (0: none)
-            for (; i < t.size(); ++i)
+            const char c = t[i];
+            if (quote != 0)
             {
-                const char c = t[i];
-                if (quote != 0)
+                if (c == quote)
+                    quote = 0;
+                else if (c == '\\')
                 {
-                    if (c == quote)
-                        quote = 0;
-                    else if (c == '\\')
-                    {
-                        if (++i == t.size() || std::string_view("\"\\/bfnrtu'").find(t[i]) == std::string_view::npos)
-                            return false;
-                        if (t[i] == 'u')
-                            for (int k = 0; k < 4; ++k)
-                                if (++i >= t.size() || !hex(t[i]))
-                                    return false;
-                    }
+                    if (++i == t.size() || std::string_view("\"\\/bfnrtu'").find(t[i]) == std::string_view::npos)
+                        return false;
+                    if (t[i] == 'u')
+                        for (int k = 0; k < 4; ++k)
+                            if (++i >= t.size() || !hex(t[i]))
+                                return false;
                 }
-                else if (c == '"' || c == '\'')
-                    quote = c;
-                else if (c == '{' || c == '[')
-                    ++depth;
-                else if ((c == '}' || c == ']') && --depth == 0)
-                    break;
             }
-            if (i == t.size())
-                return false;                      // it ends inside
-            for (++i; i < t.size(); ++i)
-                if (!space(t[i]))
-                    return false;
-            return true;
+            else if (c == '"' || c == '\'')
+                quote = c;
+            else if (c == '{' || c == '[')
+                ++depth;
+            else if ((c == '}' || c == ']') && --depth == 0)
+                break;
         }
+        if (i == t.size())
+            return false;                      // it ends inside
+        for (++i; i < t.size(); ++i)
+            if (!space(t[i]))
+                return false;
+        return true;
     }
 
     // What a usage object says beyond the counts the event reads itself: that it came, the cache writes by lifetime

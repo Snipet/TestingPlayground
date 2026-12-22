@@ -288,8 +288,9 @@
 //            off. A search left without its result (a pause that was stopped or that failed, a reply cut off in it, one
 //            beside a question or a tool the user stopped, one inside a code call that never ended) goes from the history
 //            once words follow it, whatever hangs on it with it; one with tool results alone after it stays, its result
-//            in the next reply, and a summary's state waits for that result; the container a reply names goes with the
-//            turn's later requests, not the next turn's
+//            in the next reply, and a summary's state waits for that result, but not in a request without the web tools
+//            (turned off before a question's answer, or turned away in the turn); the container a reply names goes with
+//            the turn's later requests, not the next turn's
 //   LIBRARY  add_library_file: the library's file as a tab of the editor, its text in the result (and seen: the next
 //            state names it without its text), a what Claude did entry; a name the library has not is an error
 //            result naming its files; the same file again is there already, not added twice
@@ -5988,6 +5989,30 @@ PROBE(plugin, chat)
                                               && says(m[m.size() - 1], "either") ? 1 : 0, 1);
         }
         {
+            // Beside a question answered by a click, whose result goes alone: kept for the API to run while the web tools
+            // are on; gone with them once they are off.
+            const juce::Array<juce::var> options{ input({ { "label", "Mono" } }), input({ { "label", "Poly" } }) };
+            const juce::var ask = input({ { "questions", juce::Array<juce::var>{ input({ { "question", "Mono or poly?" }, { "options", options } }) } } });
+            const auto clicked = [&](const char* id, const char* call, bool web) {
+                script->add(fake::Response::ok(looking(id).tool(call, "ask_user", ask).end("tool_use")));
+                agent.send("a lead?");
+                agent.waitIdle();
+                agent.setWeb(web);
+                script->add(fake::Response::ok(fake::Sse().start().text("Mono it is.").end()));
+                const int p = script->postCount();
+                agent.answer({ "Mono" });
+                agent.waitIdle();
+                const juce::Array<juce::var> m = messagesOf(script->body(p));
+                const juce::Array<juce::var> last = arr(m.isEmpty() ? juce::var() : m[m.size() - 1].getProperty("content", {}));
+                const bool alone = last.size() == 1 && str(last[0], "tool_use_id") == call;
+                return script->postCount() == p + 1 && alone && filled(m) && has(claude::toJson(m), id) == web
+                    && webTool(p, "web_search").isVoid() != web;
+            };
+            P.eq("web.beside_a_clicked_question", clicked("srvtoolu_z1", "toolu_z1", true) ? 1 : 0, 1);
+            P.eq("web.clicked_with_web_off", clicked("srvtoolu_z2", "toolu_z2", false) ? 1 : 0, 1);
+            agent.setWeb(true);
+        }
+        {
             // Beside a tool that ran as the user pressed Stop.
             agent.mcpCall("write_file", input({ { "name", "web.fm" }, { "content", "// web\n" } }));
             agent.setFileWriteHookForTests([&](int) { agent.stop(); });
@@ -6078,6 +6103,25 @@ PROBE(plugin, chat)
                 note = note || (e.kind == pg::ChatEntry::Kind::note && has(e.text, "Web search is not open to this request"));
             P.eq("web.disabled", script->postCount() == at + 2 && webTool(at + 1, "web_search").isVoid() && note
                                      && !agent.chatState().web ? 1 : 0, 1);
+        }
+        {
+            // Turned away while a search waits, beside a tool and in a paused reply: the request without the tools has no
+            // such call, and it never ends in the assistant's message.
+            const auto turnedAway = [&](const fake::Sse& reply, const char* id) {
+                agent.setWeb(true);
+                script->add(fake::Response::ok(reply));
+                script->add(fake::Response::failure(400, "invalid_request_error", "Web search is not enabled for this organization"));
+                script->add(fake::Response::ok(fake::Sse().start().text("Without it.").end()));
+                const int p = script->postCount();
+                agent.send("look and tell");
+                agent.waitIdle();
+                const juce::Array<juce::var> kept = messagesOf(script->body(p + 1)), m = messagesOf(script->body(p + 2));
+                return script->postCount() == p + 3 && has(claude::toJson(kept), id) && gone(m, id) && !m.isEmpty()
+                    && str(m[m.size() - 1], "role") == "user" && webTool(p + 2, "web_search").isVoid();
+            };
+            fake::Sse beside = looking("srvtoolu_z3"), paused = looking("srvtoolu_z4");
+            P.eq("web.disabled_beside_a_tool", turnedAway(beside.tool("toolu_z3", "get_status", input({})).end("tool_use"), "srvtoolu_z3") ? 1 : 0, 1);
+            P.eq("web.disabled_in_a_pause", turnedAway(paused.end("pause_turn"), "srvtoolu_z4") ? 1 : 0, 1);
         }
         agent.newChat();
     }

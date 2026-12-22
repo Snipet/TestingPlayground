@@ -189,4 +189,9 @@ namespace playground::claude
             o->setProperty(k, v);
         return juce::var(o);
     }
+
+    // Whether `t` is one JSON object, with nothing but white space after it and only JSON's escapes in its strings: what
+    // JUCE's parser lets pass, as it stops after the first value and takes an unknown escape's letter as it is ("a\.b" as
+    // a.b). It takes a value in single quotes, and \' in a string, as they are meant, so both pass here.
+    bool oneObject(std::string_view t);
 }

@@ -54,7 +54,8 @@
 // in the container its code ran in (turnContainer_, the last a reply of the turn named). A call left without its result
 // (a pause that was stopped or failed, a reply cut off in it or that called the plugin's tools too) is run with the next
 // request only while nothing but tool results follows it: anything else after it is a 400, so it is taken out of the
-// history before such a request (settleServerCalls), and the state a summary asks for waits for the results after it.
+// history before such a request, or one without the web tools (settleServerCalls), and the state a summary asks for
+// waits for the results after it.
 // What Claude searched and read is shown, and the answer's sources under it (the docs ask for citations). A model that
 // cannot run dynamic filtering (a 400 that names allowed_callers) gets the tools called directly; an organisation that
 // has web search turned off gets the turn without it, and the switch off. The tools a reply was made with bind its

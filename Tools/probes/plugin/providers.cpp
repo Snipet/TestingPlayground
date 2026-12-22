@@ -23,9 +23,9 @@
 //             Responses API alone serves, none that calls no tools); a key refused for its shape
 //   LOCAL     Ollama on this Mac, chosen after a Stop: its list read all the same; the first it lists taken; no key,
 //             no Authorization; the prompt's short form (its context unsaid); calls sent
-//             whole without an index and a "stop" after them still run, and so do two streamed under one index with ids
-//             of their own (a call whose every piece has a new id stays one); a server that read far less than was sent
-//             is noted once
+//             whole without an index and a "stop" after them still run, and so do those streamed under one index, with
+//             ids of their own or none (a call whose every piece has a new id, or its name again, stays one); a server
+//             that read far less than was sent is noted once
 //   PICTURES  a model that refuses a picture: the request made again with a line of text in its place, a note, and
 //             the model takes none from then on
 //   LIMITS    an answer cut at its length: the turn goes on with the plugin's line, naming the server's limit (no
@@ -102,6 +102,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace pg = playground;
@@ -647,7 +648,7 @@ PROBE(plugin, providers)
         std::printf("two calls under one index: %s\n", called.c_str());
         P.eq("local.one_index_two_calls", script->postCount() - parallel == 2 && called == "read_file {\"name\":\"program.fm\"}; get_status {}; "
                                               && toolMessages(parallel + 1) - toolMessages(parallel) == 2 ? 1 : 0, 1);
-        std::string pieces = fake::OpenAiSse("qwen-probe:32b").str();
+        std::string pieces;
         const auto piece = [&pieces](const char* id, const char* name, const char* args) {
             juce::var fn = input({ { "arguments", args } });
             if (name != nullptr)
@@ -656,25 +657,45 @@ PROBE(plugin, providers)
             const juce::var choice = input({ { "index", 0 }, { "delta", input({ { "tool_calls", juce::Array<juce::var>{ tc } } }) } });
             pieces += "data: " + claude::toJson(input({ { "model", "qwen-probe:32b" }, { "choices", juce::Array<juce::var>{ choice } } })) + "\n\n";
         };
+        // The calls those pieces make, each with the input it would run with.
+        const auto callsOf = [&pieces] {
+            claude::MessageBuilder one;
+            const auto translated = pr::streamFor({ "openai", "http://localhost:11434/v1", "" },
+                                                  [&one](const std::string& type, const std::string& data) { one.event(type, data); });
+            claude::SseParser lines;
+            lines.feed(std::exchange(pieces, {}) + fake::OpenAiSse("qwen-probe:32b").finish("tool_calls").done().str(),
+                       [&](const std::string& e, const std::string& data) { translated->event(e, data); });
+            translated->finish();
+            std::string calls = one.finished() && one.invalidToolInputs().empty() ? "" : "broken; ";
+            for (const juce::var& b : arr(one.content()))
+                if (str(b, "type") == "tool_use")
+                    calls += str(b, "name") + " " + claude::toJson(b.getProperty("input", {})) + "; ";
+            return calls;
+        };
         piece("p1", "read_file", "");
         piece("p2", nullptr, "{\"name\": ");
         piece("p3", nullptr, "\"program.fm\"}");
-        int uses = 0;
-        claude::MessageBuilder one;
-        const auto translated = pr::streamFor({ "openai", "http://localhost:11434/v1", "" },
-                                              [&one](const std::string& type, const std::string& data) { one.event(type, data); });
-        claude::SseParser lines;
-        lines.feed(pieces + fake::OpenAiSse("qwen-probe:32b").finish("tool_calls").done().str(),
-                   [&](const std::string& e, const std::string& data) { translated->event(e, data); });
-        translated->finish();
-        std::string name;
-        for (const juce::var& b : arr(one.content()))
-            if (str(b, "type") == "tool_use")
-            {
-                ++uses;
-                name = str(b.getProperty("input", {}), "name");
-            }
-        P.eq("local.ids_apart_one_call", uses == 1 && name == "program.fm" && one.finished() ? 1 : 0, 1);
+        P.eq("local.ids_apart_one_call", callsOf() == "read_file {\"name\":\"program.fm\"}; " ? 1 : 0, 1);
+        // Calls under index 0 with no id to tell them apart: whole ones, one with no arguments, two in pieces.
+        piece("", "read_file", "{\"name\": \"a.fm\"}");
+        piece("", "read_file", "{\"name\": \"b.fm\"}");
+        piece("", "get_status", "");
+        piece("", "read_file", "");
+        piece("", nullptr, "{\"name\": \"c");
+        piece("", nullptr, ".fm\"}");
+        piece("", "read_file", "");
+        piece("", nullptr, "{\"name\": \"d.fm\"}");
+        const std::string apart = callsOf();
+        std::printf("no ids under one index: %s\n", apart.c_str());
+        P.eq("local.no_ids_calls_apart", apart == "read_file {\"name\":\"a.fm\"}; read_file {\"name\":\"b.fm\"}; get_status {}; "
+                                                  "read_file {\"name\":\"c.fm\"}; read_file {\"name\":\"d.fm\"}; " ? 1 : 0, 1);
+        // One call whose name comes with each of its pieces, the last of them empty.
+        piece("", "edit_file", "");
+        piece("", "edit_file", "{\"name\": \"a.fm\", \"edits\": [{\"old_text\": \"}\"");
+        piece("", "edit_file", "}");
+        piece("", "edit_file", "]}");
+        piece("", "edit_file", "");
+        P.eq("local.name_repeated_one_call", callsOf() == "edit_file {\"name\":\"a.fm\",\"edits\":[{\"old_text\":\"}\"}]}; " ? 1 : 0, 1);
     }
 
     // ---- PICTURES ----------------------------------------------------------------------------------------------------------

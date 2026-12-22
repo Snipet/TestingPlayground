@@ -1377,30 +1377,44 @@ namespace playground::providers
                 for (const juce::var& tc : arrayOf(d.getProperty("tool_calls", juce::var())))
                 {
                     // By its index; a server that sends each call whole without one: a new call each. And a new one when
-                    // a chunk brings another id and a name to an index whose call has begun: some servers stream every
-                    // parallel call under index 0. (Another id alone is no new call: some send one with each piece.)
+                    // a chunk brings a name to an index whose call has begun and cannot be a piece of that call: some
+                    // servers stream every parallel call under index 0. It has another id (another id alone is no new
+                    // call: some send one with each piece) or, without an id, another name or that call's arguments
+                    // already whole (some repeat the name on each piece).
                     const juce::var index = tc.getProperty("index", juce::var());
                     const juce::var fn = tc.getProperty("function", juce::var());
                     const std::string id = str(tc, "id"), name = str(fn, "name");
                     const bool indexed = !index.isVoid() && !index.isUndefined();
                     std::size_t at = calls_.size();
+                    bool repeated = false;
                     if (const auto newest = indexed ? newest_.find(static_cast<int>(index)) : newest_.end(); newest != newest_.end())
-                        if (const Call& had = calls_[newest->second]; !had.started || id.empty() || name.empty() || id == had.id)
+                    {
+                        const Call& had = calls_[newest->second];
+                        repeated = id.empty() && name == had.name;
+                        if (!had.started || name.empty() || (id.empty() ? repeated && !claude::oneObject(had.args) : id == had.id))
                             at = newest->second;
+                    }
                     if (at == calls_.size())
                     {
                         calls_.emplace_back();
+                        calls_[at].name = name;
+                        calls_[at].repeated = repeated;
                         if (indexed)
                             newest_[static_cast<int>(index)] = at;
                     }
                     Call& call = calls_[at];
                     if (call.id.empty())
                         call.id = id;
-                    if (call.name.empty())
+                    if (!call.started && !name.empty() && name != call.name)
+                    {
                         call.name = name;
-                    const juce::var args = fn.getProperty("arguments", juce::var());
-                    call.pending += args.isString() ? args.toString().toStdString() : args.isObject() ? claude::toJson(args) : std::string();
-                    if (!call.started && !call.name.empty())
+                        call.repeated = false;
+                    }
+                    const juce::var given = fn.getProperty("arguments", juce::var());
+                    const std::string args = given.isString() ? given.toString().toStdString() : given.isObject() ? claude::toJson(given) : std::string();
+                    call.pending += args;
+                    call.args += args;
+                    if (!call.started && !call.name.empty() && !(call.repeated && call.args.empty()))
                     {
                         closeCurrent(out_, cur_);
                         call.index = out_.open(claude::object({ { "type", "tool_use" },
@@ -1442,9 +1456,10 @@ namespace playground::providers
         private:
             struct Call
             {
-                std::string id, name, pending;           // the server's id: the block's own is made here
+                std::string id, name, args, pending;     // the server's id: the block's own is made here
                 int index = -1;
                 bool started = false;
+                bool repeated = false;                   // known by the last call's name alone: a call once arguments come
             };
             Events out_;
             Current cur_;

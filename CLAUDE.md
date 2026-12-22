@@ -2129,7 +2129,8 @@ place (its `products/<key>.cmake`, and its names in the docs).
   to the next, never kept, since it expires). A server call without its result may have only tool results after it (the
   API runs it with the next request, and its result opens a later reply); with anything else after it every request is a
   400, so `settleServerCalls` takes it out before each request (with the calls made inside it, and the thinking after
-  it), whatever left it: a Stop, a failed continuation, `max_tokens`, a question or a stopped tool beside it. A new user
+  it), whatever left it: a Stop, a failed continuation, `max_tokens`, a question or a stopped tool beside it; and
+  whatever follows it when the request has no web tools (turned off, or a model without them). A new user
   message or text the loop adds needs nothing more; one that should not cost the search waits for its result, as a
   summary's state does. The sources listed under an answer are the citations' pages (the docs ask for
   them).
