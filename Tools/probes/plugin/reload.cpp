@@ -44,17 +44,25 @@
 //           plugin's failure, not the program's; out of memory as such, one with no words or of no std::exception an
 //           unknown error), the program before playing on as its twin, and the next RUN compiles; a check that throws
 //           gives no messages and the next its own; compileNow throws nothing; one past the offer plays, its status
-//           ok with the failure as a note; a shader build that throws is that
-//           shader's note, the program playing; a frozen copy that throws is none and is not tried again
+//           ok with the failure as a note; a shader build that throws is that shader's note, the program playing; a
+//           frozen copy that throws is none and is not tried again; one anywhere else in the freezer's thread leaves it
+//           alive, and a copy is made after it
+//   REFINED a netlist left to the self-test (AutoClipper.h), its panel edited to show another field, then a RUN that does
+//           not compile: the refine that lands then plays by its own taps, and the panel kept, the processor's and the
+//           editor's (before poll() and after), names them, so its displays read (the new field 0.75). A program run
+//           after it that stops as it plays, the netlist's played again and then refined: compare's previous_run stays
+//           the program that stopped
 //   AB      a RUN of the panel's files alone while an A/B is on compiles. Not covered: a held refine, a stopped
 //           program and a .sc that FMinus #includes, which also compile (Compiler::editPanel's first checks)
 #include "Probe.h"
 
 #include "Audio.h"
+#include "AutoClipper.h"
 
 #include "plugin/Processor.h"
 #include "plugin/ProjectStore.h"
 #include "editor/Panel.h"
+#include "fminus/Circuits.h"
 #include "fminus/Failure.h"
 
 #include "Product.h"
@@ -179,6 +187,7 @@ namespace
         pg::Processor p;
         std::vector<float> out;
         std::size_t pos = 0;
+        juce::MidiBuffer next;                       // the next block's events (an instrument's), besides the first note
 
         Host()
         {
@@ -212,6 +221,8 @@ namespace
                 juce::MidiBuffer midi;
                 if (kInstrument && pos == 0)
                     midi.addEvent(juce::MidiMessage::noteOn(1, 69, 0.8f), 0);
+                midi.addEvents(next, 0, kBlock, 0);
+                next.clear();
                 p.processBlock(buffer, midi);
                 for (int i = 0; i < kBlock; ++i)
                     out.push_back(buffer.getSample(0, i));
@@ -817,6 +828,121 @@ PROBE(plugin, reload)
         const int nowFired = pg::failure::fired();
         pg::failure::unplant();
         P.eq("thrown.freeze_now", !frozeNow && nowFired == 1 && h.p.compiler().freezes() == 0 ? 1 : 0, 1);
+
+        // The freezer's thread itself (each processor's, ten passes a second): it lives, and a copy is made after it.
+        pg::failure::plant("freezer", pg::failure::Kind::badAlloc, 10);
+        for (const auto end = std::chrono::steady_clock::now() + probe::kWorkWait;
+             pg::failure::fired() < 10 && std::chrono::steady_clock::now() < end;)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        const int passFired = pg::failure::fired();
+        pg::failure::unplant();
+        h.setDial(0, 1.25f);                             // values not tried
+        h.p.compiler().setFreezing(true, 0.0);
+        for (const auto end = std::chrono::steady_clock::now() + probe::kWorkWait;
+             h.p.compiler().freezes() == 0 && std::chrono::steady_clock::now() < end;)
+        {
+            h.blocks(1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        h.p.compiler().setFreezing(false);
+        P.eq("thrown.freezer_lives", passFired == 10 && h.p.compiler().freezes() >= 1 ? 1 : 0, 1);
+    }
+
+    // ---- REFINED: a refine under a status that failed (a RUN that does not compile, a program that stopped) -----------
+    {
+        pg::circuits::Answers& store = pg::circuits::answers();
+        const auto silent = [](Host& h) {                // the note let go, and every voice ended: a refine may play
+            h.next.addEvent(juce::MidiMessage::allNotesOff(1), 0);
+            for (int k = 0; k < 1000; ++k)
+            {
+                h.blocks(1);
+                if (const pg::Meters m = h.meters(); m.voices == 0 && m.fading == 0 && m.held == 0)
+                    return true;
+            }
+            return false;
+        };
+        // The clipper's program, with fields its displays read (mark: 0.75).
+        const std::string clip = relabelled(relabelled(probe::clipperProgram("clipper.cir", "Clipper", false), "clip.init(rate);\n",
+                                                       "clip.init(rate);\n        mark = 0.75f;\n        level = 0.5f;\n"),
+                                            "    int grid;\n", "    int grid;\n    float mark;\n    float level;\n");
+        const auto clipped = [&](const std::string& code, const std::string& displays) {
+            return pg::Sources{ { pg::kProgramName, code }, { "clipper.cir", probe::kAutoClipper },
+                                { "panel.gui", "panel {\n    row {\n" + displays + "    }\n}\n" } };
+        };
+        const std::string meter = "        meter level min=0 max=1\n";
+        {
+            store.clearForTests();
+            Host h;
+            h.pos = kBlock;                              // no note yet: a refine waits for silence
+            const pg::CompileStatus s0 = h.run(clipped(clip, meter));
+            const pg::CompileStatus e = h.run(clipped(clip, "        number mark\n" + meter));
+            h.blocks(2);
+            const pg::CompileStatus broken = h.run(clipped(clip + "nonsense here\n", "        number mark\n" + meter));
+            pg::EditorPort& port = h.p.editorPort();
+            pg::ui::Panel panel(h.p.ports(), port);
+            funkgui::HeadlessHost host(panel, 0, 1.0f);
+            host.tick(2);
+            const uint64_t table = panel.panelSpec().tapTable;
+            const bool refined = h.p.compiler().selfTestNow();
+            const pg::CompileStatus r = port.status();
+            host.tick(2);
+            std::printf("REFINED taps: ok %d; the edit panelOnly %d, table %llu; broken ok %d; refined %d, ok %d, program %llu\n",
+                        s0.ok ? 1 : 0, e.panelOnly ? 1 : 0, static_cast<unsigned long long>(table), broken.ok ? 1 : 0, refined ? 1 : 0,
+                        r.ok ? 1 : 0, static_cast<unsigned long long>(r.program));
+            if (!s0.ok)
+                std::printf("%s", s0.errors.c_str());
+            P.eq("refined.setup", s0.ok && has(s0.notes, "provisional: ") && e.ok && e.panelOnly && table != 0
+                                      && port.panel().tapTable == table && !broken.ok && refined && !r.ok && r.refined
+                                      && r.program > s0.program ? 1 : 0, 1);
+            const auto reads = [&](const pg::PanelSpec& spec) {
+                h.pos = 0;                               // a note (an instrument's): its fields are the displays'
+                h.blocks(16);                            // past the swaps under way (an effect's crossfade: 20 ms)
+                pg::Meters m = h.meters();
+                pg::ui::TapsShown shown;
+                const int mark = tapOf(spec, "mark");
+                return shown.show(m, r.program, spec.tapTable) && mark >= 0 && m.taps[mark] == 0.75f;
+            };
+            P.eq("refined.editor_panel_reads", reads(panel.panelSpec()) ? 1 : 0, 1);
+            h.p.poll();
+            P.eq("refined.processor_panel_reads", port.program() == r.program && reads(port.panel()) ? 1 : 0, 1);
+        }
+        {
+            store.clearForTests();
+            Host h;
+            h.pos = kBlock;
+            const pg::CompileStatus a = h.run(clipped(clip, meter));
+            // Another program, one that stops once its dial leaves 0 (an index past its array).
+            const pg::Sources stops = pg::singleFile(relabelled(program("    float few[2];\n"), "        mark = 0.75f;\n",
+                                                                "        few[mode[0] * 100] = 1;\n        mark = 0.75f;\n"));
+            const pg::CompileStatus b = h.run(stops);
+            h.pos = 0;
+            h.blocks(4);
+            h.setDial(1, 1.0f);
+            pg::CompileStatus s;
+            for (const auto end = std::chrono::steady_clock::now() + probe::kWorkWait; std::chrono::steady_clock::now() < end;)
+            {
+                h.blocks(1);
+                s = h.p.editorPort().status();
+                if (s.stopped && !s.restored.empty())
+                    break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            h.p.settle();
+            const std::string stopped = previousAgainstPlaying(h.p);
+            const bool quiet = silent(h);
+            const bool refined = h.p.compiler().selfTestNow();
+            const pg::CompileStatus r = h.p.editorPort().status();
+            h.p.poll();
+            const std::string after = previousAgainstPlaying(h.p);
+            std::printf("REFINED previous_run: a %d, b %d, stopped %d (quiet %d), refined %d\n  after the stop: %s\n  after the refine: %s\n",
+                        a.ok ? 1 : 0, b.ok ? 1 : 0, s.stopped ? 1 : 0, quiet ? 1 : 0, refined ? 1 : 0, stopped.c_str(), after.c_str());
+            if (!b.ok)
+                std::printf("%s", b.errors.c_str());
+            P.eq("refined.restored", a.ok && b.ok && s.stopped && s.restored == a.sources && refined && r.refined && r.program > s.program
+                                         && h.p.editorPort().program() == r.program ? 1 : 0, 1);
+            P.eq("refined.previous_run_stays", has(stopped, "program.fm") && after == stopped ? 1 : 0, 1);
+        }
+        store.clearForTests();
     }
 
     return P.finish();

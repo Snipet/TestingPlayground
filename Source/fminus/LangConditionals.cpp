@@ -443,6 +443,7 @@ namespace playground::lang
             std::vector<FileConditionals> out;
             std::vector<bool> visited;
             std::size_t work = 0;
+            int reads = 0;                         // the files the program reads, so far
             // macroAt's place: the table in force when the walk reaches (stopFile, stopLine), kept in `seen`.
             int stopFile = -1, stopLine = -1;
             std::optional<Table> seen;
@@ -485,6 +486,8 @@ namespace playground::lang
                 visited[static_cast<std::size_t>(f)] = true;
                 FileConditionals& fc = out[static_cast<std::size_t>(f)];
                 fc.read = read;
+                if (read)
+                    fc.order = reads++;
                 const std::string_view text = files[static_cast<std::size_t>(f)].text;
                 std::vector<std::pair<int, std::string_view>> lines;
                 directiveLines(text, lines);
@@ -699,6 +702,30 @@ namespace playground::lang
     {
         return name == "if" || name == "ifdef" || name == "ifndef" || name == "elif" || name == "elifdef"
             || name == "elifndef" || name == "else" || name == "endif";
+    }
+
+    std::string textRead(std::string_view text, const std::vector<uint8_t>& skipped)
+    {
+        std::string out;
+        out.reserve(text.size());
+        std::vector<Token> tokens;
+        bool inComment = false;
+        std::size_t line = 0, from = 0;
+        while (from <= text.size())
+        {
+            const std::size_t end = std::min(text.find('\n', from), text.size());
+            const std::string_view l = text.substr(from, end - from);
+            const bool comment = inComment;
+            tokens.clear();
+            lexLine(l, static_cast<int>(line), inComment, tokens);   // (a skipped line's comment runs on past it too)
+            if (!comment && (line >= skipped.size() || skipped[line] == 0))
+                out.append(l);
+            if (end < text.size())
+                out += '\n';
+            from = end + 1;
+            ++line;
+        }
+        return out;
     }
 
     std::vector<FileConditionals> conditionals(const Sources& files, const Defines& defines)

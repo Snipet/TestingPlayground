@@ -968,8 +968,6 @@ namespace playground
         }
         abTrims_.hold.store(live, std::memory_order_relaxed);
         abTrims_.sequence.store(sequence + 2u, std::memory_order_release);
-        // The newest request it made, which a session loaded takes back while it waits (setStateInformation).
-        abQueued_.store(std::max(st.on ? ab_.pendingRequest : uint64_t{ 0 }, abEnding_));
         std::string line;
         if (st.on)
         {

@@ -372,23 +372,32 @@ namespace playground
             const double after = freezeAfter_;
             const uint64_t stopped = stoppedProgram_;
             lock.unlock();
-            DialState d;
-            const bool read = engine_.dials(d);
-            if (engine_.ownCode())
-                triedProgram_ = 0;                     // a recording plays the program's own code: after it, try again
-            else if (on && read && d.program != 0 && d.program != stopped)   // (a stopped program plays no more)
+            try
             {
-                if (d.stillSeconds < after)
-                    triedProgram_ = 0;                 // a dial moved: any values may be tried again
-                else if (!d.frozen && !(triedProgram_ == d.program && tried_ == d.plain))
+                failure::at("freezer");
+                DialState d;
+                const bool read = engine_.dials(d);
+                if (engine_.ownCode())
+                    triedProgram_ = 0;                 // a recording plays the program's own code: after it, try again
+                else if (on && read && d.program != 0 && d.program != stopped)   // (a stopped program plays no more)
                 {
-                    triedProgram_ = d.program;
-                    tried_ = d.plain;
-                    freeze(d);
+                    if (d.stillSeconds < after)
+                        triedProgram_ = 0;             // a dial moved: any values may be tried again
+                    else if (!d.frozen && !(triedProgram_ == d.program && tried_ == d.plain))
+                    {
+                        triedProgram_ = d.program;
+                        tried_ = d.plain;
+                        freeze(d);
+                    }
                 }
+                if (read && d.frozen && d.program != 0)
+                    frozenIr(d);                       // someone looks at a copy whose text is not held
             }
-            if (read && d.frozen && d.program != 0)
-                frozenIr(d);                           // someone looks at a copy whose text is not held
+            catch (...)
+            {
+                // An exception that neither freeze() nor frozenIr() had (fminus/Failure.h): this pass ends, the thread
+                // lives, and the next pass is as any.
+            }
             lock.lock();
         }
     }
@@ -502,18 +511,18 @@ namespace playground
     {
         if (irFrozenTried_ == d.program && irFrozenValues_ == d.plain)
             return;                                    // it did not compile: not again for this copy
-        Patch::Recipe recipe;
-        {
-            const std::lock_guard<std::mutex> lock(mutex_);
-            if (!irWanted_ || recipe_.program != d.program
-                || (ir_.frozen && ir_.frozenProgram == d.program && ir_.frozenValues == d.plain))
-                return;                                // nobody looks, another program, or held
-            recipe = recipe_;
-        }
-        std::string text, why;
         bool made = false;
         try
         {
+            Patch::Recipe recipe;
+            {
+                const std::lock_guard<std::mutex> lock(mutex_);
+                if (!irWanted_ || recipe_.program != d.program
+                    || (ir_.frozen && ir_.frozenProgram == d.program && ir_.frozenValues == d.plain))
+                    return;                            // nobody looks, another program, or held
+                recipe = recipe_;
+            }
+            std::string text, why;
             made = Patch::frozenIr(recipe, d.plain, text, why);
             if (made)
                 setFrozenIr(d, text);
@@ -543,12 +552,12 @@ namespace playground
         return id;
     }
 
-    bool Compiler::withdraw(uint64_t id)
+    bool Compiler::withdraw()
     {
         Sources files;                             // let go of outside the lock
         {
             const std::lock_guard<std::mutex> lock(mutex_);
-            if (id == 0 || !hasQueued_ || queuedId_ != id)
+            if (!hasQueued_)
                 return false;
             hasQueued_ = false;
             files = std::move(queued_);
@@ -575,10 +584,12 @@ namespace playground
                 // One compile offers at a time (above): the thread's (a RUN's, a refine's) ends first, and the thread
                 // starts none while this one compiles, so this program, offered last, is the one that plays.
                 std::unique_lock<std::mutex> lock(mutex_);
+                ++nowWaits_;                       // (the program it waits for is played over at once: answer)
                 idle_.wait(lock, [this] { return !compiling_ || stop_; });
+                --nowWaits_;
                 compiling_ = true;
                 claimed = true;
-                id = ++nextId_;
+                id = nowId_ = ++nextId_;
                 tools = tools_;
                 assets = assets_;
             }
@@ -996,6 +1007,17 @@ namespace playground
         idle_.wait(lock, [this] { return (!hasQueued_ && !compiling_) || stop_; });
     }
 
+    CompileStatus Compiler::answer(uint64_t id)
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        idle_.wait(lock, [this] { return (!hasQueued_ && !compiling_ && nowWaits_ == 0) || stop_; });
+        // By the ids, not by what woke this thread: a request taken back frees it before compileNow's program lands or
+        // after, and compileNow's id is past every request's asked before it.
+        if (status_.request < id || (status_.request != id && nowId_ > id))
+            return {};
+        return status_;
+    }
+
     void Compiler::run()
     {
         std::unique_lock<std::mutex> lock(mutex_);
@@ -1122,8 +1144,9 @@ namespace playground
             bumpIr();
         }
         // A program that stopped as it played (above, "A program that stops"): said, and the one before it played
-        // again.
-        if (!hasQueued_ && !stop_)
+        // again. Never while another thread compiles (compileNow): its program is offered last, and compiling_ is its
+        // own to clear; the stop is looked at on the next pass.
+        if (!hasQueued_ && !compiling_ && !stop_)
             checkStops(lock);
         // The self-test's answer for the program that plays, compiled in when it may be (above), at a pass of its
         // own: never the one whose compile made it due (a RUN's waiter and the processor have that compile's status
@@ -1232,8 +1255,23 @@ namespace playground
             const uint64_t landed = circuits::answers().landed();
             compiling_ = true;
             lock.unlock();
-            std::unique_ptr<Built> b = build(engine_.rate(), std::move(files), id, tools, shaders_, keepIr, nullptr, assets);
-            b->landed = landed;
+            std::unique_ptr<Built> b;
+            try
+            {
+                failure::at("refine");
+                b = build(engine_.rate(), std::move(files), id, tools, shaders_, keepIr, nullptr, assets);
+                b->landed = landed;
+            }
+            catch (...)
+            {
+                // An exception build() did not have (fminus/Failure.h): the refine is dropped, and the compiler is free
+                // for the next compile.
+                lock.lock();
+                compiling_ = false;
+                idle_.notify_all();
+                wake_.notify_all();
+                throw;
+            }
             lock.lock();
             compiling_ = false;
             idle_.notify_all();

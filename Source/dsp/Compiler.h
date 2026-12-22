@@ -71,7 +71,9 @@
 // the refine on the calling thread, as freezeNow does.
 //
 // One compile offers at a time: compileNow waits for the compile the thread runs (a RUN's, a refine's), and the thread
-// starts none while compileNow compiles, so the program offered last is the one compiled last.
+// starts none while compileNow compiles, nor looks at a stop (below), so the program offered last is the one compiled
+// last. A RUN still waiting when compileNow is called compiles after it: a host's state load takes it back first
+// (withdraw()).
 //
 // A program that stops (Patch.h, "The loop budget", "Bounds checks"; Engine.h). A RUN's program is offered
 // `revertible`, and the thread waits for its first blocks before it says how the RUN went: until it has played a block
@@ -267,9 +269,10 @@ namespace playground
         uint64_t request(Sources files, bool panelEdits = true);
         // `carry` false: no carrier asked (a host's state load, whose dials come with it).
         CompileStatus compileNow(Sources files, bool carry = true);
-        // Request `id` taken back while it still waits (true): nothing of it compiles, plays or has a status. One the
-        // thread compiles already, or another, is left as it is (false). Any thread.
-        bool withdraw(uint64_t id);
+        // The request that still waits, if one does (true), taken back: nothing of it compiles, plays or has a status.
+        // One the thread compiles already is left as it is. A host's state load takes back what was asked before it,
+        // which would compile after compileNow's program and play over it. Any thread.
+        bool withdraw();
 
         // The dials' carry (above): asked for on the thread that offers (the compiler's, compileNow's caller; a refine's
         // under the compiler's mutex, so the carrier never calls back into it). Set it before the first compile.
@@ -283,6 +286,10 @@ namespace playground
         uint64_t revision() const noexcept { return revision_.load(std::memory_order_acquire); }
         bool busy() const;                     // a request waits or compiles
         void wait();                           // until none does
+        // What request `id` came to, once none waits or compiles, and no compileNow does: its status, or that of a later
+        // request, which took its place. CompileStatus{} (its request 0) when a program of compileNow's did (a host's
+        // state load): `id` was taken back before it compiled (withdraw), or what it compiled was played over at once.
+        CompileStatus answer(uint64_t id);
 
         // Frozen dials (above): on or off, and after how long still. freezeNow() compiles the copy for the dials as they
         // stand now on the calling thread, still or not, and offers it (false when there is nothing to freeze or it
@@ -392,7 +399,9 @@ namespace playground
         bool queuedPanel_ = true;              // the request waiting may be a panel's edit (request's panelEdits)
         bool compiling_ = false;
         bool stop_ = false;
+        int nowWaits_ = 0;                     // the compileNow calls that wait for the compile under way (answer)
         uint64_t queuedId_ = 0, nextId_ = 0;
+        uint64_t nowId_ = 0;                   // compileNow's last (answer)
         CompileStatus status_;
         std::atomic<uint64_t> revision_{ 0 };
         Sources checkQueued_;                  // the check waiting (mutex_)

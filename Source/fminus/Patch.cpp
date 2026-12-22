@@ -543,8 +543,8 @@ namespace playground
             return out;
         }
 
-        // The files FMinus read (`compiled`, of `files`) as it read them: the lines of a group a conditional skipped
-        // emptied, so that the panel's #pragma lines are read only where FMinus reads the program.
+        // The files FMinus read (`compiled`, of `files`) as it read them: the lines of a group a conditional skipped and
+        // of a block comment emptied, so that the plugin's #pragma lines are read only where FMinus reads the program.
         std::vector<SourceFile> asRead(const std::vector<const SourceFile*>& compiled, const Sources& files)
         {
             const std::vector<lang::FileConditionals> cond = lang::conditionals(files, lang::hostDefines());
@@ -553,22 +553,8 @@ namespace playground
             {
                 SourceFile copy = *f;
                 const std::size_t k = static_cast<std::size_t>(f - files.data());
-                if (k < cond.size() && std::find(cond[k].skipped.begin(), cond[k].skipped.end(), 1) != cond[k].skipped.end())
-                {
-                    std::string text;
-                    std::size_t line = 0, from = 0;
-                    while (from <= f->text.size())
-                    {
-                        const std::size_t end = std::min(f->text.find('\n', from), f->text.size());
-                        if (line >= cond[k].skipped.size() || cond[k].skipped[line] == 0)
-                            text.append(f->text, from, end - from);
-                        if (end < f->text.size())
-                            text += '\n';
-                        from = end + 1;
-                        ++line;
-                    }
-                    copy.text = std::move(text);
-                }
+                if (k < cond.size() && !isCircuitFile(f->name))      // (a netlist is none of FMinus's)
+                    copy.text = lang::textRead(f->text, cond[k].skipped);
                 out.push_back(std::move(copy));
             }
             return out;

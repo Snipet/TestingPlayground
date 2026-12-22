@@ -1159,8 +1159,12 @@ namespace playground
                 controls_ = s.controls;
                 panel_ = s.panel;
                 program_ = s.program;
-                previous_ = running_;
-                previousAssets_ = runningAssets_;
+                // (a refine of the program played again, its status the stop's: what stopped stays what played before)
+                if (!cir::sameProgram(running_, s.restored))
+                {
+                    previous_ = running_;
+                    previousAssets_ = runningAssets_;
+                }
                 running_ = s.restored;
                 runningAssets_ = s.assets;
                 runningSamples_ = s.samples;
@@ -1184,6 +1188,8 @@ namespace playground
                 if (s.program == 0 || s.program == program_)
                     return;
                 program_ = s.program;
+                panel_.tapTable = 0;                             // it compiled the panel's files as they are, so its own
+                                                                 // taps are the panel's, in place of a panel's edit's
                 files = running_;
                 runningPins_ = s.circuits;
                 controls = controls_;
@@ -2097,12 +2103,15 @@ namespace playground
             abKept_ = {};                                        // an A/B's: the session's program plays, as saved
             unloaded_ = {};
         }
+        // A RUN still waiting (the user's, Claude's, a version's, an A/B side's) was of what the session replaced: taken
+        // back, or it would compile after the session's program and play over it. One asked from now on is of the
+        // session's own files, and runs.
+        (void)compiler_.withdraw();
         followRename();
         restoreProjectBase();
-        // An A/B (ProcessorAb.cpp) ends: its compile still waiting is taken back (it would play over the session's
-        // program), the session's program plays untrimmed from its first block, and poll() ends it once that is out.
+        // An A/B (ProcessorAb.cpp) ends: the session's program plays untrimmed from its first block, and poll() ends it
+        // once that is out.
         abLoading_.store(true);
-        (void)compiler_.withdraw(abQueued_.load());
         // The self-test's answers it kept (each read back as this FMinus's answer for its key, or left out), stored
         // before it compiles: the program plays its refined configuration from the first block.
         const juce::ValueTree kept = program.getChildWithName(kCircuitsTag);
@@ -3941,18 +3950,16 @@ namespace playground
             const std::lock_guard<std::mutex> lock(programMutex_);
             listening = abKept_.on;
         }
-        const uint64_t id = compiler_.request(files, panelEdits());
-        compiler_.wait();
-        const CompileStatus s = compiler_.status();
+        const CompileStatus s = compiler_.answer(compiler_.request(files, panelEdits()));
         // A run that ends the user's A/B takes that one's dials when poll() takes it (abOver), not its carry's: the run's
         // result, its checks and the next tool read them after that (asked as chatProjects asks for an open's).
-        for (int k = 0; k < 5 && listening && s.ok && !chat_.stopping(); ++k)
+        for (int k = 0; k < 5 && listening && s.request != 0 && s.ok && !chat_.stopping(); ++k)
         {
             bool taken = false;
             if (!onMessageThread([&] { taken = program() == s.program; }) || taken)
                 break;
         }
-        if (!chat_.mcpWorking() && s.request >= id)
+        if (!chat_.mcpWorking() && s.request != 0)               // (0: a state the host loaded took its place)
         {
             if (s.stopped)
                 chatStopJournaled_.store(s.stoppedProgram);     // said with the run: poll() says it no more
@@ -3961,7 +3968,7 @@ namespace playground
             else
                 journal_.runNote(Journal::Who::chat, runWords(s));
         }
-        return s.request >= id ? s : CompileStatus{};
+        return s;
     }
 
     CompileStatus Processor::chatLastStatus() const { return compiler_.status(); }

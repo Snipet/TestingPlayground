@@ -4,7 +4,8 @@
 // row says otherwise, with programs written for each row, whose Shared logs the hooks and the voices' calls. An
 // instrument:
 //   DECLARE  #pragma mono makes a program mono, with no dial; #pragma mono <bool> names its switch; a real dial, a name no
-//            dial has and a second line are notes (mono always); a line in an #if 0 is none; Voice::legato declared
+//            dial has and a second line are notes (mono always); a line in an #if 0 or a block comment is none (a /* in a
+//            string literal opens none); Voice::legato declared
 //            otherwise, or in a program that is not mono, is the program's own (a note at its place, never called); one
 //            that could allocate is refused with the audio thread's words
 //   LEGATO   a key pressed while another is held goes to the voice that sounds (legato, no start, no stop), one voice
@@ -442,6 +443,11 @@ PROBE(dsp, mono)
                                         ? 1 : 0, 1);
         const Said hidden = said(with(kLog, "#pragma mono\n", "#if 0\n#pragma mono\n#endif\n"));
         P.eq("declare.skipped_group", hidden.ok && !hidden.mono ? 1 : 0, 1);
+        const Said commented = said(with(kLog, "#pragma mono\n", "/* tried:\n#pragma mono\n*/\n"));
+        P.eq("declare.commented_out", commented.ok && !commented.mono && !has(commented.words, "#pragma mono:") ? 1 : 0, 1);
+        const Said quoted = said(with(with(kLog, "#pragma mono\n", ""), "module Voice\n{\n",
+                                      "module Voice\n{\n    float shown [[ui::unit(\"/*\")]];\n#pragma mono\n"));
+        P.eq("declare.comment_in_a_string", quoted.ok && quoted.mono ? 1 : 0, 1);
         // Voice::legato declared otherwise: the program's own, a note at its place.
         const std::string otherwise = with(with(kLog, "void legato(float note, float v)", "void legato(float note)"),
                                            "        shared->velocity = v;\n        shared->legatos", "        shared->legatos");

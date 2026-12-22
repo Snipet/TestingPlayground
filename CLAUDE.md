@@ -618,8 +618,9 @@ place (its `products/<key>.cmake`, and its names in the docs).
   program going out is silent (`Engine::outgoing`); Close's and Keep's compile keeps the trims until it lands (that
   program at 1). The loudness is measured again once the dials moved and rested 0.5 s (`abFollowDials`; meanwhile it
   says it is measuring). A program that lands from anything else (a request past the newest known when it began, none
-  of its own, refined or not) ends it, that program playing on, and so does a session loaded (`setStateInformation`: the
-  A/B's waiting request taken back, `Compiler::withdraw`; its program untrimmed at once; poll() ends it); `endAb` puts back
+  of its own, refined or not) ends it, that program playing on, and so does a session loaded (`setStateInformation`:
+  a request that still waits, the A/B's or any other, taken back, `Compiler::withdraw`: it would play over the session's
+  program; its program untrimmed at once; poll() ends it); `endAb` puts back
   what played before. A side that stops as it plays (`abStopped`, after its first blocks: the compiler's status keeps
   the request before it, so it is told by `CompileStatus::stoppedProgram`) is said in `AbState::why`: the program the
   compiler plays again is the other side's, which then plays under its new id at its own trim (and its own dials), or
@@ -1245,7 +1246,8 @@ place (its `products/<key>.cmake`, and its names in the docs).
   symbol), the highlighter (`CodeHighlighter` dims a skipped group: its state counts the file's conditional
   directives, which index `ui::Conditionals`, a snapshot CodeAssist makes again when the files' change, setting the
   highlighter of each tab whose directives read otherwise), the formatter (a skipped group as it is) and the panel's
-  `#pragma` lines (Patch reads them from the files as FMinus read them). FMinus's warnings (-Wswitch) are a compile's
+  `#pragma` lines (Patch, and the Projects card's preview, read them from the files as FMinus read them: `lang::textRead`,
+  a skipped group's lines and a block comment's emptied). FMinus's warnings (-Wswitch) are a compile's
   notes and the check's messages, `warning:` lines the editor shows in amber; run_program says them on one line.
 - **The formatter never changes what a program means**: it re-indents, re-spaces and breaks lines (before a `{` that
   opens a block, around a `}` after code, and an initialiser's list longer than `lang::kWidth`, 120 columns, after its
@@ -2224,8 +2226,10 @@ place (its `products/<key>.cmake`, and its names in the docs).
   compile (the main module's: init run at the host's rate, the dials set by name as they are, Shared's dial params and
   the circuits' set() too, as the Engine's first calls set them), on Shared's, on a field
   the main module holds by value, by its path (`filter.tick`, `osc[2].env.next`, `shared->x.f`), or on an instance of
-  its own (`Svf::tick`: zeroed, its params at their defaults). `on: playing` compiles the program that plays with its
-  pins (`CompileStatus::circuits`, of one status read: its `program`, and its `revision` read again after the files)
+  its own (`Svf::tick`: zeroed, its params at their defaults; refused when the module, or one it holds, has a pointer:
+  nothing has set it there, and no check covers one). The main module's `end` and Shared's are refused: the tool's Patch
+  calls each itself as it goes, and a second would free a block twice. `on: playing` compiles the program that plays with
+  its pins (`CompileStatus::circuits`, of one status read: its `program`, and its `revision` read again after the files)
   and, once `Patch::call` has checked the call and only when it runs on the state (its `onState`: a method of instance
   0, Shared, Host or a field of theirs; a function or an instance of its own asks nothing), asks the audio thread for a
   copy of its state (`ChatHost::chatSnapshot`, `Engine::askSnapshot`: one `Snapshot` at a time, into buffers the asker
@@ -2284,7 +2288,8 @@ place (its `products/<key>.cmake`, and its names in the docs).
   at once when the caller is the message thread; a job not taken in `kClaudeJobSeconds`, or by the chat's stop (the
   message thread may be the one joining the turn: "The chats" above), withdrawn, nothing done:
   `setClaudeJobWaitForTests`, `claudeJobWaiting` for the probes) and waits in slices; an open then waits for its
-  compile and for a poll() that set its dials (not past a stop either), so the next tool measures the version. An open
+  compile and for a poll() that set its dials (not past a stop either), so the next tool measures the version, or says
+  that a state the host loaded meanwhile took its place, as run_program does (`Compiler::answer`). An open
   of the plugin's own chat carries the conversation to the project opened (above, "The chats"). A list reads the store
   on the caller's thread (never a file whole on the message thread), the project open's state from a job. A version's
   note is Claude's ("Claude: <note> (<the change>)": `projectstore::saveVersion`'s `lead`, `noteLead`); its `category`

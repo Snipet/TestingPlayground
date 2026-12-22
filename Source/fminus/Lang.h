@@ -22,7 +22,8 @@
 //                      identifiers (nodes, pots, models, keys). Never FMinus's lexer: a netlist is no FMinus.
 //   conditionals()     the groups of lines a compile reads (#if, #ifdef, ... on the plugin's macros, kDefines, and the
 //                      program's #define's; LangConditionals.cpp), which the index, the editor's highlighter and
-//                      formatter and the panel's #pragma lines follow; macroAt(), the macro a name is at a place
+//                      formatter and the panel's #pragma lines follow (textRead(): a file less the lines skipped and
+//                      those in a block comment); macroAt(), the macro a name is at a place
 //   Service            an index of the program's files, host.fm (the plugin's own file, Patch::hostSource) and the
 //                      library's (Library.h, offered by name), rebuilt when a file changes; a group a conditional skips
 //                      is no part of it. A conditional's line hovers (the directive, `defined`, a macro: the plugin's
@@ -205,6 +206,7 @@ namespace playground::lang
         std::vector<Conditional> directives;
         std::vector<uint8_t> skipped;            // a line a skipped group holds 1 (an inert directive's too), else 0
         bool read = false;                       // the program reads the file: the first, or an #include in a group read
+        int order = -1;                          // a file read: its place in the order they are first read (0 the first)
     };
 
     // The conditionals of `files` (the first the program) as a compile reads them on `defines`: the first file from its
@@ -228,6 +230,11 @@ namespace playground::lang
     // follows it starts; "" for a line that is no directive.
     std::string_view directiveName(std::string_view line, std::size_t* end = nullptr);
     bool isConditional(std::string_view name) noexcept;      // if ifdef ifndef elif elifdef elifndef else endif
+    // An FMinus file's text for what reads its #pragma lines itself (Patch's mono, sample and panel lines, the preview's
+    // panel lines): each line a conditional skips (`skipped`: its FileConditionals') and each that starts inside a block
+    // comment emptied, its line break kept, so that every line keeps its number and a #pragma line left is one FMinus
+    // read as a directive.
+    std::string textRead(std::string_view text, const std::vector<uint8_t>& skipped);
 
     // A netlist's line's tokens appended to `out` (no line break in `line`; a netlist has no state across lines: a
     // continuation line's leading + is punctuation), and every line's, in order.

@@ -37,6 +37,11 @@
 //           moved, an A/B listened to and closed, and one whose Current, the session's draft, was kept), the session
 //           is still the one loaded, its program and its values (the host's and the panel's own), so where it compiles
 //           it plays as it was saved; once another program runs, a session keeps that one
+//   QUEUED  a RUN still waiting (behind the editor's check) as the host loads a state is of what was open before: taken
+//           back, so the session's program plays once all is done, its files running, its dials its own; one asked after
+//           the load runs. What a request came to (Compiler::answer): its own status, a later request's that replaced it,
+//           none once a state loaded after it, whether it was taken back or had compiled; and run_program, waiting on
+//           its own thread as the state loads, says that its program did not stay, never the session's status as its own
 //   EMPTY   a session saved without a program (an older version's) plays the first example
 //   NAN     a dial saved as NaN loads as 0.5
 //   CIRCUITS a program with a netlist whose configuration is the self-test's (AutoClipper.h), refined (the tests off,
@@ -78,6 +83,7 @@
 #include <funkgui/panel/HeadlessGuiScope.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -785,6 +791,105 @@ PROBE(plugin, state)
         P.eq("broken.then_a_run", d.editorPort().running() == twoFiles() ? 1 : 0, 1);
         pg::projectstore::setDirectoryForTests({});
         dir.deleteRecursively();
+    }
+
+    // QUEUED
+    {
+        const pg::Sources session = carryFloats(10, 3000, false), older = carryFloats(30, 50000, true);
+        juce::MemoryBlock saved;
+        {
+            pg::Processor a;
+            a.editorPort().setDraft({ session, 0 });
+            runAndSettle(a, session);
+            a.getParameters()[0]->setValueNotifyingHost(0.75f);
+            a.getStateInformation(saved);
+        }
+        // A check long enough for the RUN to be waiting still as the state loads (when it is not, the RUN has compiled
+        // before the session's program, and the row says nothing): a few tries, all of which must hold.
+        std::string functions;
+        for (int k = 0; k < 400; ++k)
+            functions += "float f" + std::to_string(k) + "(float x) { return x * " + std::to_string(k) + ".5f + sinf(x); }\n";
+        const std::string checked = pg::kExamples[1].source + functions;
+        constexpr int kTries = 4;
+        int plays = 0, dials = 0;
+        bool later = false;
+        for (int k = 0; k < kTries; ++k)
+        {
+            pg::Processor p;
+            p.editorPort().check(pg::singleFile(checked));
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));       // the compiler's thread takes the check
+            p.editorPort().run(older);
+            p.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+            p.settle();
+            const pg::CompileStatus s = p.editorPort().status();
+            plays += s.ok && s.sources == session && p.editorPort().running() == session ? 1 : 0;
+            dials += p.getParameters()[0]->getValue() == 0.75f ? 1 : 0;
+            if (k == kTries - 1)
+            {
+                runAndSettle(p, older);
+                later = p.editorPort().status().ok && p.editorPort().running() == older;
+            }
+        }
+        P.eq("queued.session_plays", plays, kTries);
+        P.eq("queued.session_dials", dials, kTries);
+        P.eq("queued.later_run_runs", later ? 1 : 0, 1);
+
+        // What each request came to.
+        {
+            pg::Processor p;
+            pg::Compiler& c = p.compiler();
+            const uint64_t ran = c.request(older);
+            const pg::CompileStatus own = c.answer(ran);
+            const uint64_t replaced = c.request(session), last = c.request(older);
+            const pg::CompileStatus newer = c.answer(replaced);
+            (void)c.compileNow(session, false);
+            P.eq("queued.answer_own", own.ok && own.request == ran && own.sources == older ? 1 : 0, 1);
+            P.eq("queued.answer_later", newer.ok && newer.request >= replaced && newer.request <= last ? 1 : 0, 1);
+            P.eq("queued.answer_played_over", static_cast<int64_t>(c.answer(last).request), 0);
+            c.check(pg::singleFile(checked));
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            const uint64_t back = c.request(older);
+            const bool took = c.withdraw();
+            const pg::CompileStatus loaded = c.compileNow(session, false);
+            std::printf("a request %s, then compileNow's %llu: its answer is request %llu's\n", took ? "taken back" : "compiled already",
+                        static_cast<unsigned long long>(loaded.request), static_cast<unsigned long long>(c.answer(back).request));
+            P.eq("queued.answer_taken_back", loaded.ok && c.status().request == loaded.request ? static_cast<int64_t>(c.answer(back).request) : -1, 0);
+        }
+
+        // Claude's run_program waits (behind a check again, its program as long, so that it is still on its way when the
+        // load comes to its own compile) on a thread of its own as the state loads. A try whose run had ended before the
+        // load says nothing and is made again.
+        pg::Sources slow = older;
+        slow.front().text += functions;
+        int waited = 0, saysSo = 0;
+        for (int k = 0; k < 20 && waited < 2; ++k)
+        {
+            pg::Processor p;
+            p.editorPort().setDraft({ slow, 0 });
+            p.editorPort().check(pg::singleFile(checked));
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            std::string told;
+            std::atomic<bool> done{ false };
+            std::thread worker([&] {
+                const pg::ChatAgent::McpResult r = p.chatAgent().mcpCall("run_program", object({}));
+                told = (r.isError ? "error: " : "") + textOf(r);
+                done.store(true);
+            });
+            while (!p.compiler().busy() && !done.load())
+                std::this_thread::sleep_for(std::chrono::microseconds(100));
+            const bool ended = done.load();
+            p.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+            worker.join();
+            p.settle();
+            std::printf("run_program as a state loads%s: %s\n", ended ? " (it had ended)" : "", told.substr(0, 120).c_str());
+            if (ended)
+                continue;
+            ++waited;
+            saysSo += told.rfind("error: ", 0) == 0 && told.find("It did not stay: the host loaded a saved state") != std::string::npos
+                              && p.editorPort().running() == session ? 1 : 0;
+        }
+        P.eq("queued.run_program_waited", waited, 2);
+        P.eq("queued.run_program_says", saysSo, waited);
     }
 
     // OLD

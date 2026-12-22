@@ -261,6 +261,13 @@ namespace playground::circuits
     std::string withOutcomes(const std::string& notes, const std::vector<Job>& jobs)
     {
         std::string out = notes;
+        // Where a line of the notes begins with `words`, or npos: one netlist's name may end another's (amp.cir, preamp.cir).
+        const auto lineOf = [&out](const std::string& words) {
+            std::size_t at = out.find(words);
+            while (at != std::string::npos && at != 0 && out[at - 1] != '\n')
+                at = out.find(words, at + 1);
+            return at;
+        };
         for (const Job& job : jobs)
         {
             const std::optional<Answers::Outcome> o = answers().outcome(job.key);
@@ -268,8 +275,7 @@ namespace playground::circuits
                 continue;
             // the job's provisional note, in its file's words: what a compile of it said
             const std::string says = job.file + ": note: the self-test chooses this circuit's configuration; provisional: ";
-            const std::size_t at = out.find(says);
-            if (at != std::string::npos && (at == 0 || out[at - 1] == '\n'))
+            if (const std::size_t at = lineOf(says); at != std::string::npos)
             {
                 const std::size_t end = out.find('\n', at);
                 const std::size_t stop = end == std::string::npos ? out.size() : end + 1;
@@ -277,7 +283,7 @@ namespace playground::circuits
                 continue;
             }
             const std::string gave = job.file + ": note: the self-test found no configuration for this circuit";
-            if (out.find(gave) != std::string::npos)
+            if (lineOf(gave) != std::string::npos)
                 continue;                                    // said already (the compile read the outcome)
             if (!out.empty() && out.back() != '\n')
                 out += '\n';

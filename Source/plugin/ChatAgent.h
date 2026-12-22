@@ -255,7 +255,8 @@ namespace playground
         virtual bool chatSetDraftIf(const Draft& draft, const Sources& read) = 0;
         // A netlist's session pins (EditorPort::schematicPins: *@ part, input and output lines, "" for none).
         virtual std::string chatSchematicPins(const std::string& file) const = 0;
-        virtual CompileStatus chatRun(const Sources& files) = 0;    // RUN, then the compile's outcome
+        virtual CompileStatus chatRun(const Sources& files) = 0;    // RUN, then the compile's outcome (request 0: a state
+                                                                   // the host loaded took its place, Compiler::answer)
         virtual CompileStatus chatLastStatus() const = 0;
         virtual Sources chatRunning() const = 0;
         // The same files, and in `samples` the samples that program compiled with (CompileStatus::assets) and in `pins`

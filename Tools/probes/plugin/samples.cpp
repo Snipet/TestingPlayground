@@ -6,7 +6,8 @@
 //   PLAY      a #pragma sample field holds the file at its rate (frames, channels, rate), and a program that plays it
 //             through the Engine gives its floats back bit for bit; the frozen copy, taken, plays it (within 10^-6)
 //   NOTES     a sample the set lacks, a field that is not there, one of another type and a module whose data is a
-//             float* (the sound is shared, read only): notes, the program plays (frames 0)
+//             float* (the sound is shared, read only): notes, the program plays (frames 0); a line in a block comment
+//             is none: no note, no field filled
 //   RESAMPLE  44.1 kHz to 48: a 1 kHz sine within -115 dB of the ideal one, a 15 kHz one within -110 dB, its length the
 //             same in seconds; 96 kHz to 48: a 30 kHz sine (past the new Nyquist) 105 dB down, a 1 kHz one within
 //             -115 dB (away from the ends, which the kernel reaches past); a Patch reset at another rate holds that
@@ -465,6 +466,13 @@ PROBE(plugin, samples)
         const pg::Patch::Result bare = pg::Patch::compile(withLibrary(player("kick.wav", "#pragma sample\n")), 48000.0f,
                                                           false, nullptr, true, true, kit);
         P.eq("notes.bare", bare.patch != nullptr && has(bare.notes, "it names a field and a sample") ? 1 : 0, 1);
+        std::string off = player("kick.wav");
+        const std::string line = "#pragma sample s \"kick.wav\"\n";
+        if (const std::size_t at = off.find(line); at != std::string::npos)
+            off.replace(at, line.size(), "/*\n" + line + "*/\n");
+        const pg::Patch::Result commented = pg::Patch::compile(withLibrary(off), 48000.0f, false, nullptr, true, true, kit);
+        P.eq("notes.commented_out", has(off, "/*\n#pragma sample") && commented.patch != nullptr && commented.patch->sample("s") == nullptr
+                                        && !has(commented.notes, "#pragma sample") ? 1 : 0, 1);
     }
 
     // ---- RESAMPLE --------------------------------------------------------------------------------------------------
