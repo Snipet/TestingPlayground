@@ -1964,6 +1964,15 @@ namespace playground::cir
             return t;
         }
 
+        // Where `t` ends (its last piece's end, on a + line or not), to append after it.
+        Token tokenEnd(const Token& t)
+        {
+            Token end;
+            end.at = t.more.empty() ? t.at : t.more.back().first;
+            end.at.col += t.more.empty() ? t.len : t.more.back().second;
+            return end;
+        }
+
         struct Work
         {
             std::string text;
@@ -1975,13 +1984,9 @@ namespace playground::cir
             {
                 nl = read(text);
                 d = reconcile(nl, layout);
-                keepLayout();
-            }
-
-            // The drawing's lines, a net with no route left untagged: between two ops the next drawing tries it again,
-            // and only the block written at the end says `flag`.
-            void keepLayout()
-            {
+                // A net this op left with no route goes untagged into the next op's drawing, which tries it again: only
+                // the block written at the end says `flag`. (One without a route in the drawing apply() was given is
+                // `flag` from the start: its tags are where the user sees them, and no op routes it in vain.)
                 layout = layoutOf(nl, d);
                 for (const Net& n : d.nets)
                     if (n.unroutable && n.style != Style::flag)
@@ -2667,12 +2672,7 @@ namespace playground::cir
                 if (at.len > 0)
                     repl.emplace_back(at, "scale=" + v);
                 else
-                {
-                    Token end = t.tokens.back();
-                    end.at.col += end.len;
-                    end.len = 0;
-                    repl.emplace_back(end, " scale=" + v);
-                }
+                    repl.emplace_back(tokenEnd(t.tokens.back()), " scale=" + v);
                 w.text = patched(w.text, std::move(repl));
                 w.redraw();
                 out.said.push_back("set " + t.name + "'s scale to " + v);
@@ -2693,10 +2693,7 @@ namespace playground::cir
                 }
                 if (i == static_cast<int>(e.tokens.size()))
                 {
-                    Token end = e.tokens.back();
-                    end.at.col += end.len;
-                    end.len = 0;
-                    repl.emplace_back(end, " " + text);
+                    repl.emplace_back(tokenEnd(e.tokens.back()), " " + text);
                     return {};
                 }
                 return e.name + "'s line is too short to set";
@@ -2815,12 +2812,7 @@ namespace playground::cir
                         repl.emplace_back(own, "taper=" + v);
                     const std::string alone = potAlone(w.nl, e);
                     if (alone.empty() && own.len == 0)
-                    {
-                        Token end = e.tokens.back();
-                        end.at.col += end.len;
-                        end.len = 0;
-                        repl.emplace_back(end, " taper=" + v);
-                    }
+                        repl.emplace_back(tokenEnd(e.tokens.back()), " taper=" + v);
                     for (const PotLine& p : w.nl.pots)
                         if (!alone.empty() && folded(p.name) == folded(alone))
                         {
@@ -2831,12 +2823,7 @@ namespace playground::cir
                             if (at.len > 0)
                                 repl.emplace_back(at, v);
                             else
-                            {
-                                Token end = p.tokens.back();
-                                end.at.col += end.len;
-                                end.len = 0;
-                                repl.emplace_back(end, (p.tokens.size() == 2 ? " 0.5 " : " ") + v);
-                            }
+                                repl.emplace_back(tokenEnd(p.tokens.back()), (p.tokens.size() == 2 ? " 0.5 " : " ") + v);
                         }
                     said = e.name + "'s taper";
                 }
@@ -3361,7 +3348,7 @@ namespace playground::cir
         w.text = std::string(text);
         w.nl = read(text);
         w.d = d;
-        w.keepLayout();
+        w.layout = layoutOf(w.nl, d);
         std::vector<std::string> placedNames;           // the parts an add, a place or a paste put down ...
         std::vector<std::size_t> placedBy;               // ... and the op that did
         std::vector<std::pair<std::string, std::size_t>> tagged;   // the nets a style op shows as name tags, and the op

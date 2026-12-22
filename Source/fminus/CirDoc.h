@@ -375,9 +375,10 @@ namespace playground::cir
     // whose add, place or paste puts a part onto another body, terminal or flag (as a drop is), or whose style shows a
     // net as name tags that meet another net's tag or a body (two tags of one net may touch: they carry one name).
     // A run of place ops is one step, drawn once at its end: the parts move together, never past each other, and a net
-    // whose pins all move by one offset keeps the shape of its wires and its name tags, moved with them. A net with no
-    // route between two ops is tried again after the next one: only what the last op leaves is written `flag`. A name
-    // the input and the output both have is refused where an op takes a part.
+    // whose pins all move by one offset keeps the shape of its wires and its name tags, moved with them. A net an op
+    // leaves with no route is tried again after the next one, and only what the last op leaves is written `flag`; one `d`
+    // shows as name tags for want of a route stays so. A name the input and the output both have is refused where an op
+    // takes a part.
     Applied apply(std::string_view text, const Drawing& d, std::span<const Op> ops, const SessionPins& pins = {});
     // The smallest line patches that make `to` of `from` (apply's own: the lines both keep are untouched), sorted, none
     // overlapping or touching: what the view applies when one gesture takes several applies (a delete of wires on

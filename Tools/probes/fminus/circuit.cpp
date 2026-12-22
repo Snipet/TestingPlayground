@@ -53,7 +53,8 @@
 //   TEMPLATE     Play this circuit's program (fminus/CirTemplates.h) for each library netlist compiles with no message,
 //                plays finitely, calls no set() (its pots dials of their own) and is in the house style; a two-channel
 //                netlist's too; a law input named as one of the template's words (rate, i) gets a param <law>_in; one's
-//                RANGE= and SCALE= read in any case; a netlist whose module is named by a word the program uses refused
+//                RANGE= and SCALE= read in any case; a netlist whose module is named by a word the program uses refused (one
+//                its params' attributes alone say plays)
 //   SWITCH       a netlist with a switch (FMinus's switch.cir, open by default): its dial an int 0 to 1; still, no call;
 //                flipped to 1, exactly ceil(0.02 rate / 16) + 1 calls at 48 kHz, and its ramp at 1; an instrument's note
 //                from silence on that instance (its start's clear()) leaves it at 1 with no call; a fresh instance with
@@ -980,6 +981,19 @@ namespace
                 played += titled(t).why.empty() && !titled(t).text.empty() ? 1 : 0;
             P.eq("template.own_words_refused", refused, static_cast<int64_t>((kInstrument ? instrument : effect).size() + 1));
             P.eq("template.other_words_play", played, static_cast<int64_t>((kInstrument ? effect : instrument).size()));
+            // ... and so do the words a law's param says in its attributes alone ([[fminus::range(0, 1)]]): they compile
+            int attributes = 0;
+            for (const char* t : { "range", "fminus" })
+            {
+                const std::string netlist = replaced(libraryText("otalp.cir"), ".title OtaLp", std::string(".title ") + t);
+                const pg::cir::HostProgram hp = pg::cir::hostProgram("ota.cir", netlist, kInstrument);
+                std::string messages;
+                probe::Rig rig(kFs, 512);
+                const bool loaded = !hp.text.empty() && rig.load(pg::withLibraryIncludes({ { pg::kProgramName, hp.text }, { "ota.cir", netlist } }), &messages);
+                std::printf("Play a netlist whose module is named %s: %s%s\n", t, loaded ? "plays" : "does not: ", (hp.why + messages).c_str());
+                attributes += loaded && messages.empty() && hp.module == t && has(hp.text, "[[fminus::range(0, 1)]]") ? 1 : 0;
+            }
+            P.eq("template.attribute_words_play", attributes, 2);
         }
 
         // ---- SWITCH: a switch dial keeps its position through clear() --------------------------------------------------

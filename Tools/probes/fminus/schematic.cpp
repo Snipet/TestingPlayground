@@ -26,8 +26,9 @@
 //              apart, and make the text the result says (on a text of 2,500 lines too); a failing op in a list changes
 //              nothing and names that op; places in a row are one step (the order they are named in, and where another
 //              part stood, change nothing; a drawing moved whole keeps its wires and name tags), a net with no route
-//              between two ops wired after them; a value that goes on on a + line is replaced whole; an input and an
-//              output of one name refused; parseOp reads edit_circuit's grammar (a line break refused); a directive
+//              between two ops wired after them, one with none in the drawing given left as name tags; a value that goes
+//              on on a + line is replaced whole, and what is added after one goes after its end; an input and an output of
+//              one name refused; parseOp reads edit_circuit's grammar (a line break refused); a directive
 //              added after another's + lines, a part deleted with its .pot's; a cut's name tag goes with its piece, a
 //              tag on no wire of its net dropped
 //   PINS       placing each of the 13 kinds writes its placement line; `connect R4.2 XU1.inn` rewrites XU1's token 2;
@@ -45,7 +46,8 @@
 //              wire their own nets; an op that would spread the parts so is refused, as is a point past reach (place,
 //              add, paste); a stray route far out is dropped and the net routed again; a drawing at the edge of reach
 //              places a new part within it and writes only what reads back; stored routes of tens of thousands of units
-//              in a short *@ net line cost a bounded time (the thread's own), one past what the router holds dropped
+//              in a short *@ net line cost a bounded time (the thread's own), one past what the router holds dropped;
+//              twenty ops on a drawing that spent the whole budget cost no more than drawing it
 //   CLIP       copied(): parts as text (their lines, no terminal, part lines from the selection's top-left), pasted at a
 //              point (new names, fresh nodes, the top-left there), text no netlist's refused (prose of any first letter:
 //              a value no number, a model or a switch never declared), a paste onto parts refused, a .model's + lines
@@ -69,6 +71,7 @@
 #include <cstdlib>
 #include <map>
 #include <optional>
+#include <random>
 #include <set>
 #include <span>
 #include <string>
@@ -1009,12 +1012,20 @@ PROBE(fminus, schematic)
             const cir::Applied between = run(two, { "place y 20,0", "place R1 5,0", "set R2 2k", "place R2 12,0" });
             P.eq("edits.routed_again", between.error.empty() && between.text.find(" flag") == std::string::npos
                                            && !cir::reconcile(between.text).nets.empty() ? 1 : 0, 1);
+            // one with no route in the drawing given stays name tags, where the view shows (and tests a drop against) them
+            const std::string tagged = ".input u a1\n.output y a2\nR1 a1 a2 1k\nR2 a2 a3 1k\nR3 a3 a1 1k\nR4 a2 a3 1k\n.end\n";
+            const cir::Drawing opened = cir::reconcile(tagged);
+            const cir::Applied away = run(tagged, { "place R1 " + ptText(partOf(opened, "R1")->origin + cir::Pt{ 0, 40 }) });
+            P.eq("edits.tags_as_opened", opened.nets[static_cast<std::size_t>(opened.net("a2"))].unroutable && away.error.empty()
+                                             && away.text.find("*@ net a2 flag\n") != std::string::npos ? 1 : 0, 1);
         }
         // a value that goes on on a + line is replaced, or goes, whole
         {
             const std::string t = ".input u in\n.output y out scale =\n+ 2\nR1 in out 1k\n.end\n";
             same(P, "edits.delete_continued", cir::stripLayout(run(t, { "delete y" }).text), ".input u in\nR1 in out 1k\n.end\n");
             same(P, "edits.set_scale_continued", cir::stripLayout(run(t, { "set y 3" }).text), ".input u in\n.output y out scale=3\nR1 in out 1k\n.end\n");
+            same(P, "edits.set_after_continued", cir::stripLayout(run(".input u in kind =\n+ voltage\n.output y out\nR1 in out 1k\n.end\n", { "set u 2" }).text),
+                 ".input u in kind =\n+ voltage scale=2\n.output y out\nR1 in out 1k\n.end\n");
             const std::string sw = ".input u in\n.output y out\n.switch sw 3 0\nS1 in out sw 0,\n+ 1\n.end\n";
             const cir::Netlist nl = cir::read(run(sw, { "set S1 positions=2" }).text);
             std::string positions;
@@ -1509,6 +1520,39 @@ PROBE(fminus, schematic)
             P.le(std::string(key) + ".ms", ms, most);
         }
         P.eq("budget.stored_long_noted", !cir::reconcile(back + "\n.end\n").notes.empty() ? 1 : 0, 1);
+    }
+
+    // The nets a drawing that spent the router's whole budget left as name tags are not routed again by each op: twenty
+    // cost no more than drawing it did (the same thread's own time).
+    {
+        std::string text = ".input u n1\n.output y n2\n";
+        std::mt19937 rnd(7);
+        const auto node = [&rnd] { return " n" + std::to_string(1 + rnd() % 100); };
+        std::vector<std::string> sets;
+        for (int k = 1; k <= 200; ++k)
+        {
+            const std::string r = "R" + std::to_string(k), a = node(), b = node();
+            text += r + a + b + " 1k\n";
+            if (k <= 20)
+                sets.push_back("set " + r + " 2k");
+        }
+        text += ".end\n";
+        double t0 = probe::threadMs();
+        const cir::Drawing d = cir::reconcile(text);
+        const double drawn = probe::threadMs() - t0;
+        std::vector<cir::Op> ops;
+        std::string why;
+        for (const std::string& s : sets)
+            if (const std::optional<cir::Op> op = cir::parseOp(s, why))
+                ops.push_back(*op);
+        t0 = probe::threadMs();
+        const cir::Applied a = cir::apply(text, d, ops);
+        const double applied = probe::threadMs() - t0;
+        const auto tags = std::count_if(d.nets.begin(), d.nets.end(), [](const cir::Net& n) { return n.unroutable; });
+        std::printf("budget: 200 parts: %lld pops, %lld nets with no route, drawn in %.0f ms; %zu sets in %.0f ms\n",
+                    static_cast<long long>(d.budget.pops), static_cast<long long>(tags), drawn, ops.size(), applied);
+        P.eq("budget.sets_made", tags > 0 && ops.size() == 20 && a.error.empty() && a.said.size() == 20 ? 1 : 0, 1);
+        P.le("budget.sets_share", applied / drawn, 1.5);
     }
 
     // ---- CLIP: the view's clipboard and its value fields' helpers -----------------------------------------------------

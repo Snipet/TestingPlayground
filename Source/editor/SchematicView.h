@@ -612,6 +612,7 @@ namespace playground::ui
             uint32_t rev = 0;
             funkgui::Point world{};
         } press_;
+        bool onProbes_ = false;                          // the last single press was on the probes' card or a lane
         cir::Pt moveBy_{};                               // moving: the selection's offset
         bool moveRefused_ = false;                       // ... it would overlap
         cir::Pt wireFrom_{}, wireTo_{};

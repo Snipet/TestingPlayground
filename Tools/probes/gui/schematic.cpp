@@ -31,8 +31,9 @@
 //             closed by the drawing (switched to, or its tab shown)
 //   GESTURES  each gives the exact text as one undo step: placing every kind (by click), a wire from pin to pin, a
 //             wire into a mid-wire T, a wire dragged from a wire point, the Ground tool, a move, a refused overlap (no
-//             change), rotate, mirror (two parts twice: their places again), several parts dragged or nudged as one (none
-//             refused for where another stood, no wire made tags, the whole drawing's wires moved with it), delete (its
+//             change), rotate, mirror (a group turned four times, or back, or mirrored twice: its places again), several
+//             parts dragged or nudged as one (none refused for where another stood, no wire made tags, the whole
+//             drawing's wires moved with it), delete (its
 //             stubs pruned), a deleted wire splitting a net, Start a circuit; the
 //             info strip's notices (a placement says nothing, a merge is said until the text moves; one that runs out
 //             at the idle rate, with no input, asks for that frame: Panel.h "Unchanged frames"); a netlist of parts
@@ -110,7 +111,8 @@
 //             the Netlist view clears the set and the Schematic view arms the pins again (the session keeps them), a
 //             RUN arms them on the new program; in host blocks of 2048 an effect's scope shows each block's newest
 //             1,024, triggered inside them (never two blocks joined), a synth's whole windows; and the Panel's going
-//             clears them; a double-click on the card acts on nothing under it; scrolled lanes follow the room they have
+//             clears them; a double-click on the card acts on nothing under it, one on a wire that the card its first
+//             click brings up covers is the wire's; scrolled lanes follow the room they have
 //   EDIT      each kind's field (all 13 kinds and both terminals) writing the exact tokens as one undo step, its rows,
 //             the taper FMinus plays (a line's taper= before its .pot's word), a row past 64 characters left alone;
 //             E12 steps; refusals; 1M's warning; the Label tool; Show as labels (its tags overlapping nothing new);
@@ -1179,6 +1181,48 @@ PROBE(gui, schematic)
         P.eq("gestures.mirror_twice", (was.x1 - was.x0) % 2 == 1 && once.x0 == was.x0 && once.x1 == was.x1 && !(r1 == cir::Pt{ 10, 0 })
                                           && partOf(v.drawing(), "R1")->origin == cir::Pt{ 10, 0 }
                                           && partOf(v.drawing(), "R2")->origin == cir::Pt{ 22, 9 } ? 1 : 0, 1);
+    }
+    {
+        // everything turned four times, turned and turned back, mirrored twice: the places again, whether the box's middle
+        // is on the grid or half a unit off it, and with a terminal at its edge (its body does not turn)
+        int four = 0, back = 0, twice = 0, boxes = 0, moved = 0;
+        for (const char* r2 : { "22,9", "22,8", "23,9", "23,8" })
+            for (const char* vout : { "60,0", "14,30" })
+            {
+                const std::string text = std::string("* g.cir: two parts\n.input u in\n.output vout out\nR1 in a 1k\nR2 a out 1k\n*@ schematic 1\n"
+                                                     "*@ input u -20,0\n*@ output vout ") + vout + "\n*@ part R1 10,0\n*@ part R2 " + r2 + " r90\n.end\n";
+                Rig r(draftWith(dialsProgram("g.cir", 1), { { "g.cir", text } }, 1));
+                r.panel->setSchematic(true);
+                r.host->settle();
+                SV& v = r.view();
+                r.host->keys("cmd+a");
+                const auto places = [&] {
+                    std::vector<std::pair<cir::Pt, cir::Orient>> at;
+                    for (const cir::Part& p : v.drawing().parts)
+                        at.emplace_back(p.origin, p.orient);
+                    return at;
+                };
+                const auto comesBack = [&](const std::vector<const char*>& keys) {
+                    const auto from = places();
+                    bool each = true;                    // no gesture refused
+                    for (const char* k : keys)
+                    {
+                        const auto was = places();
+                        r.host->keys(k);
+                        each = each && places() != was;
+                    }
+                    moved += each ? 1 : 0;
+                    return places() == from ? 1 : 0;
+                };
+                ++boxes;
+                four += comesBack({ "cmd+r", "cmd+r", "cmd+r", "cmd+r" });
+                back += comesBack({ "cmd+r", "cmd+shift+r" });
+                twice += comesBack({ "cmd+e", "cmd+e" });
+            }
+        std::printf("gestures: of %d groups, %d back after four turns, %d after one and one back, %d after two mirrors (%d of %d moved each time)\n",
+                    boxes, four, back, twice, moved, 3 * boxes);
+        P.eq("gestures.turns_come_back", four == boxes && back == boxes && moved == 3 * boxes ? 1 : 0, 1);
+        P.eq("gestures.mirrors_come_back", twice, boxes);
     }
 
     // ---- UNDO, OVERTAKEN ---------------------------------------------------------------------------------------------------
@@ -3163,6 +3207,47 @@ PROBE(gui, schematic)
         host.tick(1);
         std::printf("probes: a double-click on the card: the dial under it %.2f, a field %s\n", static_cast<double>(dial), v.editing() ? "open" : "closed");
         P.eq("probes.card_double_click", under && dial == 0.9f && !v.editing() && v.selection().empty() && v.probeNet(0) == "a" ? 1 : 0, 1);
+    }
+    // ... one on a wire low on the canvas is the wire's, though its first click brings the card (its Pin) up over it
+    {
+        const std::string text = libraryText("diodetone.cir");
+        pg::Draft d = draftWith(pg::cir::hostProgram("diodetone.cir", text, pg::product::kIsInstrument).text, { { "diodetone.cir", text } }, 1);
+        d.files = pg::withLibraryIncludes(d.files);
+        Rig r(d);
+        funkgui::HeadlessHost& host = *r.host;
+        r.run();
+        r.panel->setSchematic(true);
+        host.settle();
+        SV& v = r.view();
+        frame(v, host);
+        const std::optional<cir::Pt> wire = midWire(v.drawing(), "a");
+        const auto at = [&] { return wire ? v.screenOf(*wire) : funkgui::Point{ -1.0e4f, -1.0e4f }; };
+        host.doubleClick(at().x, at().y);
+        const int whole = v.selectedRuns();
+        host.tick(2);
+        const funkgui::Point pin = v.centreOfPin().value_or(funkgui::Point{});
+        host.keys("escape");
+        host.tick(2);
+        const bool gone = v.probeCard().h == 0.0f && v.selectedRuns() == 0;
+        v.panBy(pin.x - at().x, pin.y - at().y);
+        host.tick(1);
+        funkgui::PointerEvent e;
+        e.x = at().x;
+        e.y = at().y;
+        funkgui::Panel& panel = *r.panel;
+        panel.pointerMove(e);
+        panel.pointerDown(e);
+        panel.pointerUp(e);
+        host.tick(2);
+        const int one = v.selectedRuns();
+        const bool over = v.probeCard().contains({ e.x, e.y });
+        e.clicks = 2;
+        panel.pointerDown(e);
+        panel.doubleClick(e);
+        panel.pointerUp(e);
+        host.tick(1);
+        std::printf("probes: a double-click on a wire under the card its first click brings up: %d run, then %d of %d\n", one, v.selectedRuns(), whole);
+        P.eq("probes.wire_double_click", gone && over && whole > 1 && one == 1 && v.selectedRuns() == whole && v.pinnedProbes().empty() ? 1 : 0, 1);
     }
     // ... the lanes scrolled to their end at the least window: with the card gone they end where their area does
     {

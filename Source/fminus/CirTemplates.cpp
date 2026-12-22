@@ -143,10 +143,10 @@ namespace playground::cir
         const std::string& m = out.module;
         std::string params, values, args;
         // the words the template uses (below), which no law's param may take, nor the module (case and all: a module's
-        // name is a type's, as C has it)
+        // name is a type's, as C has it), but for the two its params' attributes alone say
         std::vector<std::string> taken = { "i", "n", "x", "y", "left", "right", "rate", "init", "process", "expf", "float2",
                                            "float", "int", "bool", "void", "const", "if", "else", "for", "while", "return",
-                                           "true", "false", "param", "module", "restrict", "fminus", "range", "default" };
+                                           "true", "false", "param", "module", "restrict", "default" };
         for (const char* w : instrument ? std::initializer_list<const char*>{ "Voice", "Osc", "Adsr", "osc", "env", "circuit", "step",
                                                                               "velocity", "vel", "note", "sampleRate", "start",
                                                                               "stop", "reset", "clear", "gate", "active", "tick",
@@ -158,7 +158,7 @@ namespace playground::cir
             out.why = name + "'s module is named " + m + ", a word the program that plays it uses: give it another name with .title";
             return out;
         }
-        taken.push_back(m);
+        taken.insert(taken.end(), { m, "fminus", "range" });
         lawLines(laws, taken, params, values, args, "            ");
         std::string& s = out.text;
         if (instrument)

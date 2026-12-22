@@ -1254,8 +1254,9 @@ namespace playground::ui
         for (const std::string& s : st_->selected)
             if (const int i = d_.part(s); i >= 0)
             {
+                const cir::Part& p = d_.parts[static_cast<std::size_t>(i)];
                 parts.push_back(i);
-                box = box.joined(d_.parts[static_cast<std::size_t>(i)].body);
+                box = box.joined(isTerminal(p) ? cir::Box::of(p.origin, p.origin) : p.body);   // (a terminal's body does not turn)
             }
         if (parts.empty())
             return false;
@@ -1277,16 +1278,19 @@ namespace playground::ui
         }
         else
         {
-            // as a group about the selection's centre, on the grid
-            const cir::Pt c{ (box.x0 + box.x1) / 2, (box.y0 + box.y1) / 2 };
+            // as a group about its box's own middle, whose doubled coordinates are x and y. A box an odd number of units
+            // wider than it is high turns about a point off the grid: half a unit is rounded one way when x is odd and
+            // the other when y is, which alternate, so four turns, or one and one back, give the places back.
+            const int x = box.x0 + box.x1, y = box.y0 + box.y1;
+            const int half = (x + y) % 2 == 0 ? 0 : (x % 2 != 0) == clockwise ? 1 : -1;
             for (const int i : parts)
             {
                 const cir::Part& p = d_.parts[static_cast<std::size_t>(i)];
-                const cir::Pt r = p.origin - c;
                 cir::Op op;
                 op.type = cir::Op::Type::place;
                 op.name = p.name;
-                op.at = c + (clockwise ? cir::Pt{ -r.y, r.x } : cir::Pt{ r.y, -r.x });
+                op.at = clockwise ? cir::Pt{ (x + y - half) / 2 - p.origin.y, (y - x + half) / 2 + p.origin.x }
+                                  : cir::Pt{ (x - y + half) / 2 + p.origin.y, (x + y - half) / 2 - p.origin.x };
                 if (!isTerminal(p))
                     op.orient = clockwise ? cir::rotatedCw(p.orient) : cir::rotatedCcw(p.orient);
                 ops.push_back(op);
@@ -1310,8 +1314,9 @@ namespace playground::ui
         for (const std::string& s : st_->selected)
             if (const int i = d_.part(s); i >= 0)
             {
+                const cir::Part& p = d_.parts[static_cast<std::size_t>(i)];
                 parts.push_back(i);
-                box = box.joined(d_.parts[static_cast<std::size_t>(i)].body);
+                box = box.joined(isTerminal(p) ? cir::Box::of(p.origin, p.origin) : p.body);   // (a terminal's body does not turn)
             }
         if (parts.empty())
             return false;
@@ -2167,8 +2172,13 @@ namespace playground::ui
         if (!canvas_.contains(p))
             return;
         // The probes' card and lanes (drawn over the canvas): Pin, the chip's menu, a lane's unpin; a press anywhere
-        // else on them selects nothing under them.
-        if (const funkgui::Rect card = probeCard(); card.contains(p))
+        // else on them selects nothing under them. A double-click is where its first press went: one on a wire brings the
+        // card up, over the pointer where the wire is low, and its second press is the wire's all the same.
+        const funkgui::Rect card = probeCard();
+        const int lane = laneAt(p);
+        if (e.clicks < 2)
+            onProbes_ = card.contains(p) || lane >= 0;
+        if (onProbes_ && card.contains(p))
         {
             drag_ = Drag::none;
             if (e.popup)
@@ -2180,7 +2190,7 @@ namespace playground::ui
                 openChipMenu();
             return;
         }
-        if (const int lane = laneAt(p); lane >= 0)
+        if (onProbes_ && lane >= 0)
         {
             drag_ = Drag::none;
             const funkgui::Rect r = probeLane(lane);
@@ -2635,8 +2645,9 @@ namespace playground::ui
         if (drag_ == Drag::knob && gestures_ != nullptr)
             gestures_->endDrag();
         drag_ = Drag::none;
-        // The probes' card and lanes, the toolbar and the strip took both presses: nothing of the drawing under them.
-        if (const funkgui::Point p{ e.x, e.y }; e.popup || !canvas_.contains(p) || probeCard().contains(p) || laneAt(p) >= 0)
+        // On the toolbar, the strip, or the probes' card or a lane (which took the first press): nothing of the drawing
+        // under them.
+        if (e.popup || onProbes_ || !canvas_.contains({ e.x, e.y }))
             return;
         // A knob's double-click: its dial's default (a chip's second click stepped it already).
         if (tool_ == Tool::select)
