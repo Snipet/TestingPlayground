@@ -21,7 +21,8 @@
 //   OUTSIDE  files no export writes: a zip whose manifest lists a file or a sample that is no object (refused; read
 //            without the sample), a package nested 200,000 deep (refused), a zip of a few KB whose one entry, named four
 //            times, comes to more than a project can hold (refused as it is read, and one of a bundle's the same, the
-//            bundle's other project taken)
+//            bundle's other project taken), one whose text does only as JSON (quotes), one whose version lists 17 files
+//            (refused), a bundle that lists one export three times (one project comes in, the rest refused by name)
 //   HELD     a source .zip and a package whose files hold a comment outside ASCII and CR LF: imported as the editor
 //            holds them, and Imported::held says which file and how many characters
 //   XZ       packages in xz (Tools/probes/fixtures/fmpack-xz: made by XZ Utils, each check type) read on every
@@ -439,10 +440,34 @@ PROBE(plugin, export)
                 { "bundle.json", "{\"format\": \"funk-playground-bundle\", \"version\": 1, \"projects\": [{\"name\": \"Big\", \"file\": "
                                  "\"Big.zip\"}, {\"name\": \"Good\", \"file\": \"Good.fmpack\"}]}" },
                 { "Big.zip", std::string(inner.begin(), inner.end()) }, { "Good.fmpack", std::string(good.begin(), good.end()) } });
-            const std::optional<std::vector<px::Item>> items = px::readAll(bundle, &why);
-            P.eq("outside.big_in_bundle", items && items->size() == 2 && !(*items)[0].project
-                                              && (*items)[0].why.find("holds more than a project can") != std::string::npos
-                                              && (*items)[1].project && sameVersions(*(*items)[1].project, *original) ? 1 : 0, 1);
+            std::vector<px::Item> items;
+            const bool any = px::readAll(bundle, [&](px::Item& item) { items.push_back(std::move(item)); }, &why);
+            P.eq("outside.big_in_bundle", any && items.size() == 2 && !items[0].project
+                                              && items[0].why.find("holds more than a project can") != std::string::npos
+                                              && items[1].project && sameVersions(*items[1].project, *original) ? 1 : 0, 1);
+            const juce::File thrice = zipOf("Thrice.zip", {
+                { "bundle.json", "{\"format\": \"funk-playground-bundle\", \"version\": 1, \"projects\": [{\"name\": \"One\", \"file\": "
+                                 "\"Good.fmpack\"}, {\"name\": \"Two\", \"file\": \"Good.fmpack\"}, {\"name\": \"Three\", \"file\": \"Good.fmpack\"}]}" },
+                { "Good.fmpack", std::string(good.begin(), good.end()) } });
+            pg::Imported in;
+            const bool came = pa.importProjects(thrice.getFullPathName().toStdString(), in, why);
+            std::printf("outside: listed three times: %zu in, %s\n", in.names.size(), in.refused.empty() ? "none refused" : in.refused[0].c_str());
+            P.eq("outside.listed_again", came && in.names.size() == 1 && in.refused.size() == 2
+                                             && in.refused[0] == "Two: Thrice.zip lists Good.fmpack more than once"
+                                             && in.refused[1].rfind("Three: ", 0) == 0 ? 1 : 0, 1);
+        }
+        // A quote is two bytes in a project's JSON: 33 MB of them named twice is within 128 MB as text, and past it there.
+        why.clear();
+        const bool refusedQuotes = !px::read(zipOf("Quotes.zip", { { "Outside/q.fm", std::string(33u << 20, '"') },
+                                                                   { "Outside/project.json", manifest("[{\"name\": \"q.fm\"}, {\"name\": \"q.fm\"}]", "") } }), &why);
+        P.eq("outside.quotes_refused", refusedQuotes && why.find("holds more than a project can") != std::string::npos ? 1 : 0, 1);
+        {
+            std::string many = one.substr(0, one.size() - 1);
+            for (std::size_t i = 1; i <= pg::kMaxFiles; ++i)
+                many += ", {\"name\": \"program.fm\"}";
+            why.clear();
+            const bool refusedMany = !px::read(zipOf("Many.zip", { { "Outside/program.fm", program }, { "Outside/project.json", manifest(many + "]", "") } }), &why);
+            P.eq("outside.many_files_refused", refusedMany && why.find("lists more files than a project has") != std::string::npos ? 1 : 0, 1);
         }
 
         // HELD: two characters outside ASCII and a CR LF.

@@ -437,6 +437,8 @@ namespace playground::projectexport
             }
             const auto* b = static_cast<const uint8_t*>(bytes.getData());
             const auto named = [&](const std::string& json) -> std::optional<projectstore::Project> {
+                if (static_cast<juce::int64>(json.size()) > kMaxFile)
+                    return tooMuch();
                 const std::string name = json::parse(str(json))["name"].toString().toStdString();
                 std::optional<projectstore::Project> p = projectstore::fromJson(json, name.empty() ? stem : name, why);
                 // Its files as the editor holds them (ChatAgent.h), so that the versions, the draft and the tabs are one
@@ -533,13 +535,25 @@ namespace playground::projectexport
                 fail(why, label + " is from a newer version of the plugin");
                 return std::nullopt;
             }
+            // What it lists, at most what a project keeps: a name costs a few bytes here and an entry each time.
+            constexpr std::size_t kMaxListed = static_cast<std::size_t>(projectstore::kMaxVersions) * kMaxFiles;
+            const auto tooMany = [&] {
+                fail(why, label + "'s project.json lists more files than a project has");
+                return std::nullopt;
+            };
+            std::size_t listed = 0;
             if (juce::Array<juce::var>* versions = manifest["versions"].getArray())
                 for (juce::var& v : *versions)
                 {
                     juce::String place = v["folder"].toString();
                     if (place.isNotEmpty() && !place.endsWithChar('/'))
                         place += "/";
+                    std::string changed;
                     if (juce::Array<juce::var>* files = v["files"].getArray())
+                    {
+                        listed += static_cast<std::size_t>(files->size());
+                        if (files->size() > static_cast<int>(kMaxFiles) || listed > kMaxListed)
+                            return tooMany();
                         for (juce::var& f : *files)
                         {
                             if (!f.isObject())
@@ -547,7 +561,7 @@ namespace playground::projectexport
                                 fail(why, label + "'s project.json is damaged (it lists a file that is none)");
                                 return std::nullopt;
                             }
-                            const std::optional<std::string> t = text(folder + place + f["name"].toString());
+                            std::optional<std::string> t = text(folder + place + f["name"].toString());
                             if (room < 0)
                                 return tooMuch();
                             if (!t)
@@ -555,12 +569,27 @@ namespace playground::projectexport
                                 fail(why, label + " lacks " + (folder + place + f["name"].toString()).toStdString());
                                 return std::nullopt;
                             }
-                            f.getDynamicObject()->setProperty("text", str(*t));
+                            // As the editor holds it from here on: in the JSON a control character would be six bytes. A
+                            // quote, a backslash, a tab and a line end are two there, the second counted here.
+                            Sources one{ { f["name"].toString().toStdString(), std::move(*t) } };
+                            if (const std::string what = asEditorHolds(one); !what.empty())
+                                changed += (changed.empty() ? "" : "; ") + what;
+                            const std::string& kept = one[0].text;
+                            room -= std::count_if(kept.begin(), kept.end(), [](char c) { return c == '"' || c == '\\' || c == '\t' || c == '\n'; });
+                            if (room < 0)
+                                return tooMuch();
+                            f.getDynamicObject()->setProperty("text", str(kept));
                         }
+                    }
+                    if (!changed.empty())
+                        held = changed;                  // the newest version's to have any: they are listed oldest first
                 }
             // Its sample files, each from the file the manifest names (one it lacks, or damaged, is left out: the versions
             // naming it then say so when opened).
             if (juce::Array<juce::var>* files = manifest["sampleFiles"].getArray())
+            {
+                if (static_cast<std::size_t>(files->size()) > kMaxListed)
+                    return tooMany();
                 for (juce::var& f : *files)
                 {
                     if (!f.isObject())
@@ -573,9 +602,12 @@ namespace playground::projectexport
                     f.getDynamicObject()->setProperty("data", juce::Base64::toBase64(data.getData(), data.getSize()));
                     f.getDynamicObject()->removeProperty("file");
                 }
+            }
             manifest.getDynamicObject()->setProperty("format", kProjectFormat);
             manifest.getDynamicObject()->setProperty("version", 1);
-            return named((juce::JSON::toString(manifest, false) + "\n").toStdString());
+            const std::string json = (juce::JSON::toString(manifest, false) + "\n").toStdString();
+            manifest = juce::var();                      // the texts are in `json` now
+            return named(json);
         }
     }
 
@@ -875,24 +907,24 @@ namespace playground::projectexport
         return zip.getIndexOfFileName(kBundleManifest) >= 0;
     }
 
-    std::optional<std::vector<Item>> readAll(const juce::File& from, std::string* why)
+    bool readAll(const juce::File& from, const std::function<void(Item&)>& take, std::string* why)
     {
         const std::string label = from.getFileName().toStdString();
         if (!from.existsAsFile())
         {
             fail(why, "there is no file " + from.getFullPathName().toStdString());
-            return std::nullopt;
+            return false;
         }
         if (!isBundle(from))
         {
-            std::vector<Item> one(1);
-            std::optional<projectstore::Project> p = read(from, why, &one[0].held);
-            if (!p)
-                return std::nullopt;
-            one[0].name = p->name;
-            one[0].file = label;
-            one[0].project = std::move(p);
-            return one;
+            Item one;
+            one.project = read(from, why, &one.held);
+            if (!one.project)
+                return false;
+            one.name = one.project->name;
+            one.file = label;
+            take(one);
+            return true;
         }
         juce::ZipFile zip(from);
         juce::MemoryBlock manifestBytes;
@@ -900,20 +932,19 @@ namespace playground::projectexport
         if (!readEntry(zip, zip.getIndexOfFileName(kBundleManifest), manifestRoom, manifestBytes))
         {
             fail(why, label + "'s bundle.json cannot be read");
-            return std::nullopt;
+            return false;
         }
         const juce::var m = json::parse(manifestBytes.toString());
         if (!m.isObject() || m["format"].toString() != kBundleFormat)
         {
             fail(why, label + "'s bundle.json is not a bundle's (or it is damaged)");
-            return std::nullopt;
+            return false;
         }
         if (static_cast<int>(m["version"]) > kBundleVersion)
         {
             fail(why, label + " is from a newer version of the plugin");
-            return std::nullopt;
+            return false;
         }
-        std::vector<Item> items;
         // What its exports and what they hold may come to, each at most the project files'; `reading` gets a project's
         // room of it at most, and is false past that.
         juce::int64 room = 2 * kMaxBundleBytes;
@@ -924,10 +955,12 @@ namespace playground::projectexport
             room -= most - left;
             return left >= 0;
         };
+        std::vector<int> entries;                        // the exports read, one an item (writeBundle's names are unique)
+        int items = 0;
         if (const juce::Array<juce::var>* projects = m["projects"].getArray())
             for (const juce::var& v : *projects)
             {
-                if (static_cast<int>(items.size()) >= kMaxBundleProjects)
+                if (++items > kMaxBundleProjects)
                     break;
                 Item item;
                 item.file = v["file"].toString().toStdString();
@@ -939,6 +972,8 @@ namespace playground::projectexport
                 bool whole = false;
                 if (i < 0)
                     item.why = label + " lacks " + item.file;
+                else if (std::find(entries.begin(), entries.end(), i) != entries.end())
+                    item.why = label + " lists " + item.file + " more than once";
                 else if (zip.getEntry(i)->uncompressedSize > kMaxFile
                          || !within([&](juce::int64& left) { whole = readEntry(zip, i, left, data); }))
                     item.why = item.file + " is too large to be a project";
@@ -946,13 +981,16 @@ namespace playground::projectexport
                     item.why = "cannot read " + item.file;
                 else
                     within([&](juce::int64& left) { item.project = readBytes(data, item.file, item.name, left, item.held, &item.why); });
-                items.push_back(std::move(item));
+                if (i >= 0)
+                    entries.push_back(i);
+                data.reset();                            // the project alone in memory while it is taken
+                take(item);
             }
-        if (items.empty())
+        if (items == 0)
         {
             fail(why, label + " holds no project");
-            return std::nullopt;
+            return false;
         }
-        return items;
+        return true;
     }
 }

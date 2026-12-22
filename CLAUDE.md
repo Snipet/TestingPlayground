@@ -281,7 +281,8 @@ place (its `products/<key>.cmake`, and its names in the docs).
   several
   projects as a bundle (`funk-playground-bundle`: a .zip of stored
   entries, `bundle.json` and each project's own export under its own name, unique case aside; `writeBundle`,
-  `readAll`, which `importProjects` takes, the other kind's refused one by one), and reads them back; the same rule
+  `readAll`, which gives `importProjects` one project at a time to add, the other kind's refused one by one, an export
+  listed again too), and reads them back; the same rule
   holds for every format. A file read back is bounded by what comes out of it as it is read (`readEntry`), never by the
   sizes it declares, and its program's files come in as the editor holds them (`asEditorHolds`, `Item::held` saying
   what changed), as a git tree's do (`projecttree::read`, `Tree::held`; `write` leaves a file in the repository that

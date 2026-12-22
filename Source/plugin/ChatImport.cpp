@@ -117,14 +117,21 @@ namespace playground
         }
 
         // The characters the editor does not hold (TextEditor's rule: printable ASCII, tabs and line ends): what its
-        // sanitise makes '?'.
+        // sanitise makes '?'. A character of UTF-8 is one, and so is a byte that begins or continues none (a file in
+        // Latin-1 or Windows-1252).
         int outsideAscii(std::string_view t)
         {
-            int n = 0;
+            int n = 0, more = 0;                       // more: what the character under way still takes
             for (const char ch : t)
             {
                 const auto c = static_cast<unsigned char>(ch);
-                if ((c < 32 && c != '\t' && c != '\n' && c != '\r') || c == 127 || (c >= 0xC0))
+                if (more > 0 && (c & 0xC0) == 0x80)
+                {
+                    --more;
+                    continue;
+                }
+                more = (c & 0xE0) == 0xC0 ? 1 : (c & 0xF0) == 0xE0 ? 2 : (c & 0xF8) == 0xF0 ? 3 : 0;
+                if ((c < 32 && c != '\t' && c != '\n' && c != '\r') || c >= 127)
                     ++n;
             }
             return n;
