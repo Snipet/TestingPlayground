@@ -452,8 +452,10 @@ namespace playground
         // changed meanwhile (another instance with it open) is kept under a new id, nothing lost; a project's chat
         // whose folder is gone since it was kept (the project deleted, with its chats, in another instance) is not
         // written back. A write that fails (or is held back so) says so in the chat once, is tried again at each keep,
-        // and says so again when it is kept. keepIdle: keep, unless a turn or a call of Claude Desktop's runs (its
-        // end, or the next keep, writes it): getStateInformation's, which a host may call at every change.
+        // and says so again when it is kept. `busy`: what it does while another process holds the chats' lock
+        // (ChatStore.h's IfBusy); a chat's last keep, before another shows or as the agent goes, writes. keepIdle:
+        // keep, unless a turn or a call of Claude Desktop's runs (its end, or the next keep, writes it):
+        // getStateInformation's, which a host may call at every change.
         enum class OwnerChange : uint8_t { open, carry, move };
         bool setOwner(const std::string& owner, const std::string& label, OwnerChange how);
         // A thread acting for the turn that runs (the message thread, while it runs a job a tool of the turn waits for:
@@ -469,7 +471,7 @@ namespace playground
             std::string owner, id;                                  // id "" while the chat holds nothing to keep
         };
         ChatRef chatRef() const;
-        void keep();
+        void keep(chatstore::IfBusy busy = chatstore::IfBusy::fail);
         void keepIdle();
         void pollChoices();                                         // the processor's poll(): chat.json's choices taken
                                                                     // once they can be read (settleChoices, below)
@@ -778,7 +780,7 @@ namespace playground
         // held). worthKeeping, titleNow: mutex held. applyPendingOwner: a change of owner asked from the turn's thread,
         // at its end (an MCP call's: before it frees the chat), unless another was asked meanwhile (setOwner, a session's
         // restoreChat or adoptChat drop it).
-        void keepLocked();
+        void keepLocked(chatstore::IfBusy busy = chatstore::IfBusy::fail);
         void showChat(const chatstore::Loaded& chat, const std::string& owner, const std::string& label);
         void showCopy(const chatstore::Loaded& chat, const std::string& owner, const std::string& label);
         void showNewest(const std::string& owner, const std::string& label);

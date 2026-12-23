@@ -11,7 +11,9 @@
 //            here (a chat and its .meta, a chat alone) are not listed, a chat sealed here without its .meta is, titled
 //            "Chat"; an owner or an id that is no folder's name (../, upper case, a slash) is refused before it
 //            reaches a path; another process holding the chats' lock: a save waits for it, then is refused, saying why,
-//            nothing written; one that writes the chat meanwhile and lets go: a conflict, theirs as it was
+//            nothing written, but a chat's last save (IfBusy::write), which compares the file all the same (a stale
+//            stamp: a conflict), and a new chat's first are written; one that writes the chat meanwhile and lets go: a
+//            conflict, theirs as it was
 //   ID       a project gets a UUID when it is first saved, kept by its next save; renamed in the Finder it keeps it
 //            (load, idOf), and nameOfId finds it by it; a copy made in the Finder gets an id of its own when opened,
 //            the original keeping its, renamed since the copy too; a project from before ids gets one when opened,
@@ -64,8 +66,12 @@
 //            under way: a message is not taken, at once; New chat while a load waits for the turn to end:
 //            both come back; forty loads beside sends and opens: no message lost, none in another project's chat, the
 //            chat shown the project's; a project the user opens again while Claude Desktop's open is showing the other's
-//            chat: the user's stands
+//            chat: the user's stands; the program saved as that other project meanwhile: its chat is not copied beside
+//            itself
 //   CLOSE    a change not kept yet (Claude Desktop's work) is kept when the processor goes
+//   HELD     another process holding the chats' lock throughout: a turn's save is refused and the chat says so; a change
+//            not kept yet is in the store once another project is opened, another chat or a new one, a session loaded, the
+//            program saved as another project (the copy that goes on with it too), and when the processor goes
 #include "Probe.h"
 
 #include "FakeClaude.h"
@@ -383,6 +389,18 @@ PROBE(plugin, chats)
             why.clear();
             P.eq("store.lock_held_refused", cs::saveChat(owner, meta, state + "    ", mine, &why) == cs::SaveResult::failed && !why.empty()
                                                 && bytesOf(chatFile) == theirs ? 1 : 0, 1);
+            cs::Stamp stale = mine;
+            stale.modified -= 1000;
+            P.eq("store.lock_held_last_conflict", cs::saveChat(owner, meta, state + "    ", stale, nullptr, cs::IfBusy::write) == cs::SaveResult::conflict
+                                                      && bytesOf(chatFile) == theirs ? 1 : 0, 1);
+            cs::Stamp last = mine;
+            P.eq("store.lock_held_last_written", cs::saveChat(owner, meta, state + "     ", last, nullptr, cs::IfBusy::write) == cs::SaveResult::ok
+                                                     && cs::loadChat(owner, meta.id)->state == state + "     " ? 1 : 0, 1);
+            mine = last;
+            const cs::ChatMeta first{ cs::newId(), "First", false, 1000, 2000 };
+            cs::Stamp none;
+            P.eq("store.lock_held_new_written", cs::saveChat(owner, first, state, none) == cs::SaveResult::ok && !none.none() ? 1 : 0, 1);
+            cs::removeChat(owner, first.id);
             std::thread other([&] {
                 std::this_thread::sleep_for(std::chrono::milliseconds(60));
                 const juce::File beside = dir.getChildFile("theirs");
@@ -1204,6 +1222,55 @@ PROBE(plugin, chats)
                                                   && has(said(talk.chatState()), "PHRASE-LE") ? 1 : 0, 1);
             }
 
+            // The same, but the user saves the program as B while B's chat is being put in place: the save finds B's chat
+            // shown, and makes no copy of it.
+            {
+                P.eq("load.saving_opened_b", ed.openProject("Load B", 0, why) ? 1 : 0, 1);
+                l.settle();
+                turn(l, *w, "PHRASE-LG in B", "Plan LG.", "sig-lg", "Answer LG.");
+                P.eq("load.saving_opened_a", ed.openProject("Load A", 0, why) ? 1 : 0, 1);
+                l.settle();
+                std::atomic<bool> back{ false };
+                auto lock = std::make_unique<pg::files::FileLock>(pg::files::pathOf(chats.getChildFile(".chats-lock").getFullPathName().toStdString()), 0);
+                std::thread desktop([&] {
+                    (void)talk.mcpCall("projects", fake::claude::object({ { "action", "open" }, { "name", "Load B" }, { "discard", true } }));
+                    back.store(true);
+                });
+                const auto polled = [&](int ms) {
+                    for (int k = 0; k < ms; ++k)
+                    {
+                        l.poll();
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    }
+                };
+                for (int k = 0; k < 5000 && ed.project().name != "Load B"; ++k)
+                    polled(1);
+                l.settle();                                    // the call waits for B's compile, then shows B's chat
+                polled(100);
+                pg::Draft d = ed.draft();
+                d.files.front().text += "// edited meanwhile\n";
+                ed.setDraft(d);
+                std::thread release([&] {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+                    lock.reset();
+                });
+                pg::SavedVersion s;
+                P.eq("load.saved_meanwhile", ed.saveVersion("Load B", s, why) ? 1 : 0, 1);
+                release.join();
+                while (!back.load())
+                    polled(1);
+                desktop.join();
+                l.settle();
+                (void)stateOf(l);                              // what shows, kept
+                int holding = 0;
+                for (const cs::ChatMeta& m : cs::chatsOf(idLb))
+                    if (const auto c = cs::loadChat(idLb, m.id); c && has(c->state, "PHRASE-LG"))
+                        ++holding;
+                P.eq("load.saved_no_copy", holding == 1 && talk.chatOwner() == idLb ? 1 : 0, 1);
+                P.eq("load.saving_back_to_a", ed.openProject("Load A", 0, why) ? 1 : 0, 1);
+                l.settle();
+            }
+
             // While a load puts its chat in place a message is not taken, at once: the box keeps it.
             {
                 std::atomic<bool> inside{ false }, go{ false };
@@ -1254,6 +1321,58 @@ PROBE(plugin, chats)
                                                        && !storeHolds(owner, "Claude Desktop is working") ? 1 : 0, 1);
             }
             P.eq("close.kept_when_closed", storeHolds(owner, "Claude Desktop is working") && storeHolds(owner, "PHRASE-Z") ? 1 : 0, 1);
+        }
+
+        // ---- HELD (another process has the chats' lock as a chat is left: its words are kept all the same) ----------
+        {
+            P.eq("held.saved", ps::saveVersion("Held A", program("held a"), 0, {}) && ps::saveVersion("Held B", program("held b"), 0, {}) ? 1 : 0, 1);
+            const auto lockNow = [&] {
+                return std::make_unique<pg::files::FileLock>(pg::files::pathOf(chats.getChildFile(".chats-lock").getFullPathName().toStdString()), 0);
+            };
+            const auto opened = [&](const char* project) {
+                auto p = std::make_unique<pg::Processor>();
+                p->editorPort().openProject(project, 0, why);
+                p->settle();
+                return p;
+            };
+            juce::MemoryBlock stateB;
+            std::string idHa, other;
+            {
+                auto p = opened("Held B");
+                stateB = stateOf(*p);
+                p = opened("Held A");
+                const auto w = wire(*p);
+                turn(*p, *w, "PHRASE-HA one", "Plan HA.", "sig-ha", "Answer HA.");
+                other = p->chatAgent().chatRef().id;
+                idHa = p->chatAgent().chatOwner();
+                p->chatAgent().newChat();
+                turn(*p, *w, "PHRASE-HB another chat", "Plan HB.", "sig-hb", "Answer HB.");
+                // A turn's own save is refused, and tried again at the next: the chat says so.
+                const auto lock = lockNow();
+                turn(*p, *w, "PHRASE-HC with the lock held", "Plan HC.", "sig-hc", "Answer HC.");
+                P.eq("held.turn_refused_said", lock->held() && !storeHolds(idHa, "PHRASE-HC")
+                                                   && has(said(p->chatAgent().chatState()), std::string("could not be kept on ") + pg::kThisMachine) ? 1 : 0, 1);
+                p->editorPort().openProject("Held B", 0, why);
+                P.eq("held.project_opened", storeHolds(idHa, "PHRASE-HC") && !has(said(p->chatAgent().chatState()), "PHRASE-H") ? 1 : 0, 1);
+            }
+            // Claude Desktop's work, not kept yet, in Held A's newest chat, which then goes from this instance.
+            const auto left = [&](const char* key, const char* file, const std::function<void(std::unique_ptr<pg::Processor>&)>& leave) {
+                auto p = opened("Held A");
+                (void)p->chatAgent().mcpCall("write_file", fake::claude::object({ { "name", file }, { "content", "// held\n" } }));
+                const bool notYet = has(said(p->chatAgent().chatState()), file) && !storeHolds(idHa, file);
+                const auto lock = lockNow();
+                leave(p);
+                P.eq(key, notYet && lock->held() && storeHolds(idHa, file) ? 1 : 0, 1);
+            };
+            left("held.other_chat", "held_chat.fm", [&](auto& p) { p->chatAgent().openChat(other); });
+            left("held.new_chat", "held_new.fm", [&](auto& p) { p->chatAgent().newChat(); });
+            left("held.session_loaded", "held_session.fm", [&](auto& p) { load(*p, stateB); });
+            left("held.closed", "held_closed.fm", [&](auto& p) { p.reset(); });
+            left("held.saved_as_another", "held_saved.fm", [&](auto& p) {
+                pg::SavedVersion s;
+                P.eq("held.saved_as", p->editorPort().saveVersion("Held C", s, why) ? 1 : 0, 1);
+                P.eq("held.copy_goes_on", p->chatAgent().chatOwner() == idInFile("Held C") && storeHolds(idInFile("Held C"), "held_saved.fm") ? 1 : 0, 1);
+            });
         }
     }
 

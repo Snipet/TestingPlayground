@@ -1176,7 +1176,8 @@ namespace playground::chatstore
         // And one process at a time (two hosts with one project's chat open): a chat's file is compared with its writer's
         // stamp and written under one lock, so of two saves made at once the later finds a conflict. Held for a look and a
         // write alone, and waited for as long at most as a reader of the file is (files::kWaitMs): a save may run on the
-        // message thread. A folder that has no locks is written as if this process were alone.
+        // message thread. A folder that has no locks is written as if this process were alone, and so is one whose lock
+        // another process holds past the wait, but by a save that can be tried again (saveChat's IfBusy).
         class Writing
         {
         public:
@@ -1323,7 +1324,8 @@ namespace playground::chatstore
         return l;
     }
 
-    SaveResult saveChat(std::string_view owner, const ChatMeta& meta, const std::string& state, Stamp& stamp, std::string* why)
+    SaveResult saveChat(std::string_view owner, const ChatMeta& meta, const std::string& state, Stamp& stamp, std::string* why,
+                        IfBusy busy)
     {
         juce::File dir;
         if (!validId(meta.id))
@@ -1335,7 +1337,7 @@ namespace playground::chatstore
         if (!ensureDirectory(why) || !privateFolder(chatsDirectory(), why))   // the lock's folder
             return SaveResult::failed;
         const Writing writing;
-        if (writing.busy())
+        if (writing.busy() && busy == IfBusy::fail && !stamp.none())
         {
             if (why != nullptr)
                 *why = "another copy of the plugin is writing its chats";

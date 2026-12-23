@@ -1472,7 +1472,8 @@ place (its `products/<key>.cmake`, and its names in the docs).
     chat's notes; one writer at a time (`storeMutex_`, never under `mutex_`; a switch stops and
     joins the worker before it takes it) and one process at a time (`ChatStore`'s `.chats-lock` beside the chats, held
     for the look at the file and its write alone, waited for half a second at most: past it the save failed, and is
-    tried again). A chat file another writer changed since it was read here (two instances with one chat;
+    tried again; the last keep of a chat, before another shows or as the agent goes, writes all the same,
+    `chatstore::IfBusy`). A chat file another writer changed since it was read here (two instances with one chat;
     `chatstore::Stamp`, its time, size and identity: each save renames a new file in) is a conflict: this one is kept
     under a new id. A project's chat whose folder is gone since it was kept here (the project deleted in another
     instance) is not written back. A write that fails (or is held back so)

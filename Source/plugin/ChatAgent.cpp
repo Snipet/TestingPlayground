@@ -1543,7 +1543,7 @@ namespace playground
             {
             }
         };
-        last([this] { keep(); });                  // the chat stays on this Mac (the plugin closed unsaved)
+        last([this] { keep(chatstore::IfBusy::write); });   // the chat stays on this Mac (the plugin closed unsaved)
         last([this] { runUsageReset(); });         // a reset the user confirmed runs, though the job thread never
                                                    // reached it (a queued job is dropped above): nothing if none waits
         last([] { usage::flush(); });              // what the ledger has not written yet
@@ -2217,7 +2217,7 @@ namespace playground
     {
         const std::unique_lock<std::mutex> turns = endTurn();
         const std::lock_guard<std::mutex> store(storeMutex_);
-        keepLocked();
+        keepLocked(chatstore::IfBusy::write);
         std::string owner, label;
         {
             const std::lock_guard<std::mutex> lock(mutex_);
