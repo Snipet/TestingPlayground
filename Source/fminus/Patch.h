@@ -256,11 +256,13 @@
 //
 // Threads: compile(), check(), freeze(), ir(), reset() and call() run off the audio thread (or while it is stopped),
 // the calls marked noexcept on it. Each compile (all of those but reset() and call()) runs on a thread of its own with
-// a stack deep enough for a program that a program wrote, which the caller waits for (DeepStack.h). So does what the
-// program runs off the audio thread, in flush-to-zero (fsdsp::ScopedFtz), the mode the program is compiled for: every
-// init and end (compile()'s, reset()'s, the destructor's) and the function call() calls. So an init that has room for
-// its locals at a RUN has it each time the program is made new, whichever thread asks (a host's that prepares again, a
-// tool's before each render). A program with no init and no end is reset and destroyed on the caller's thread.
+// a stack deep enough for a program that a program wrote, which the caller waits for (DeepStack.h). So do every init
+// and end (compile()'s, reset()'s, the destructor's) and the function call() calls, in flush-to-zero (fsdsp::ScopedFtz),
+// the mode the program is compiled for: an init that has room for its locals at a RUN has it each time the program is
+// made new, whichever thread asks (a host's that prepares again, a tool's before each render). A program with no init
+// and no end is reset and destroyed on the caller's thread. What the Engine calls (process, start, stop, legato,
+// Shared's hooks) runs on the thread that calls the Engine, with that thread's stack: the audio thread, the host's that
+// prepares, the one a tool renders on.
 // The audio thread never destroys a Patch; the Engine hands it back (Engine.h).
 #pragma once
 

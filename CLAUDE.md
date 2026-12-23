@@ -493,12 +493,13 @@ place (its `products/<key>.cmake`, and its names in the docs).
   each of Patch's compiles (compile, check, freeze, ir, frozenIr) and the circuits' self-test runs on a thread made for
   it with a stack of 64 MB (reserved, committed as it is used; on Linux mapped apart, outside a locked process's lock),
   which the caller waits for (`deepstack::run`; work inside it makes no second thread; an exception comes back; the
-  caller's floating-point mode, locale and priority go along). So does a program's own code off the audio thread, whose
-  locals and recursion need the same room each time: every init and end (`Patch::reset`, the destructor's) and
-  run_function's call (`Patch::call`); a program with no init and no end starts no thread. A new way into FMinus that
-  compiles, or a new call of a program's off the audio thread, goes through it, and what runs there takes no lock its
-  caller holds. Its CPU time is none of the caller's: `deepstack::lentMs`, which `probe::threadMs` adds.
-  `fminus.contract` DEEP checks.
+  caller's floating-point mode, locale and priority go along). So do every init and end (`Patch::reset`, the
+  destructor's) and run_function's call (`Patch::call`), whose locals and recursion need the same room whichever
+  thread asks; a program with no init and no end starts no thread. The Engine's calls (process, start, stop, `legato`,
+  Shared's hooks) do not: they run on the thread that calls the Engine, with that thread's stack (the audio thread, the
+  host's that prepares, the one a tool renders on). A new way into FMinus that compiles, or a new call of a program's
+  outside the Engine's, goes through it, and what runs there takes no lock its caller holds. Its CPU time is none of the
+  caller's: `deepstack::lentMs`, which `probe::threadMs` adds. `fminus.contract` DEEP checks.
 - **The instances' memory is bounded** (`Patch::kMaxMemory`, 1 GB): the synth makes 32 instances whole and zeroes them,
   so a program whose instances and Shared would take more together is refused before anything is allocated, in compile()
   and check(), at its largest field's declaration (`tooLarge`: the sizes counted without FMinus's, which wrap past what

@@ -6,8 +6,9 @@
 // which ends the host: no exception that a catch would turn into words (Failure.h). So what runs FMinus (Patch.h's
 // compile(), check(), freeze(), ir() and frozenIr(); the circuits' self-test, dsp/SelfTester.h) runs on a thread made
 // for it, whose stack is kBytes, whoever asks: about eight times the levels that Linux's 8 MB holds, and address space
-// alone until it is used. So does what a program runs off the audio thread, its inits and ends and run_function's call
-// (Patch.h, "Threads"): a local array or a recursion of theirs has the same room wherever the program is made new.
+// alone until it is used. So do a program's inits and ends and run_function's call (Patch.h, "Threads"): a local array
+// or a recursion of theirs has the same room wherever the program is made new. The Engine's calls into a program
+// (process, start, stop, the hooks) do not: they run on the thread that calls the Engine, with that thread's stack.
 //
 // What it costs: about 0.1 ms for the thread, and the memory the work touches, given back as it ends. On Linux that
 // holds in a process that locks its memory too (mlockall with MCL_FUTURE, as real-time audio hosts call it), where a
