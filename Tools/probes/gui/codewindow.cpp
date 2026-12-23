@@ -302,7 +302,8 @@ PROBE(gui, codewindow)
         const funkgui::Point b = panel.centreOfWindowButton();
         const funkgui::Point code = panel.centreOfView(false);
         P.eq("default.left_of_switch", b.x < code.x - 40.0f && b.x > code.x - 120.0f && std::fabs(b.y - code.y) < 1.0f ? 1 : 0, 1);
-        const funkgui::A11yItem* it = windowButton(host.accessibility());
+        const std::vector<funkgui::A11yItem> items = host.accessibility();
+        const funkgui::A11yItem* it = windowButton(items);
         P.eq("default.a11y", it != nullptr && it->role == funkgui::A11yRole::toggleButton && it->checkable && !it->checked ? 1 : 0, 1);
         host.move(b.x, b.y);
         host.settle();

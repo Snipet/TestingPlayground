@@ -797,7 +797,7 @@ namespace
             v.dials = dials;
             v.midi = { { "cutoff", 1, 74, false } };
             v.circuits = { { "0123456789abcdef", "fminus-circuit-choice 1 probe" } };
-            const std::string kick = std::string("RIFF\0\0\0\0WAVEfmt probe bytes \x01\x02\xff", 33);
+            const std::string kick = std::string("RIFF\0\0\0\0WAVEfmt probe bytes \x01\x02\xff", 31);
             v.samples = { { "kick.wav", pg::assets::hashOf(kick) } };
             p.samples = { { pg::assets::hashOf(kick), kick } };
             p.versions = { v };

@@ -47,7 +47,8 @@
 //   STOPPED the journal's words for a run whose program stopped as it played (runWords): what plays now, as get_status
 //           says it (nothing; the program before again; the program before on)
 //   JOURNAL a program that stopped as it played is a change, never the output guard's alert (which the guard's is);
-//           an edit after a run is a line after the run's, never merged into the edit before it
+//           an edit after a run is a line after the run's, never merged into the edit before it; a token cut short,
+//           with more after it or before it, or too large is not known
 #include "Probe.h"
 
 #include "Audio.h"
@@ -1001,6 +1002,12 @@ PROBE(plugin, live)
         j.alert(1u);
         const pg::Changes guard = j.since(stop.token, true);
         P.eq("journal.guard_an_alert", guard.alerts == 1 && guard.changes == 0 ? 1 : 0, 1);
+        // A token is read whole or not at all.
+        int known = 0;
+        for (const std::string& bad : { std::string(), std::string("-"), t0.substr(0, t0.find('-')), t0.substr(0, t0.find('-') + 1),
+                                        t0.substr(t0.find('-')), t0 + "x", t0 + " ", " " + t0, "z" + t0, "1" + t0 + "00000000000000000000" })
+            known += j.since(bad, false).known ? 1 : 0;
+        P.eq("journal.token_whole", j.since(t0, false).known && known == 0 ? 1 : 0, 1);
         j.file(pg::Journal::Who::user, "program.fm", "edited");
         j.dialsNote(pg::Journal::Who::user, "ran it: it compiled, 1 dial");
         j.file(pg::Journal::Who::user, "program.fm", "edited");

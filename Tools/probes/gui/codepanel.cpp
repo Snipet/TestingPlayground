@@ -263,7 +263,8 @@ PROBE(gui, codepanel)
                static_cast<double>(card.bottom() - 10.0f - 16.0f - 60.0f - 8.0f), 0.5);
         P.ge("click.editor_taller", static_cast<double>(panel.editorArea().h), static_cast<double>(ed0.h + 60.0f));
         P.eq("click.text_kept", panel.editor().text() == text ? 1 : 0, 1);
-        const funkgui::A11yItem* it = switchItem(host.accessibility());
+        const std::vector<funkgui::A11yItem> items = host.accessibility();
+        const funkgui::A11yItem* it = switchItem(items);
         P.eq("click.a11y_unchecked", it != nullptr && !it->checked ? 1 : 0, 1);
         sw = panel.centreOfPanelSwitch();
         P.near("click.switch_follows", static_cast<double>(sw.y), static_cast<double>(panel.editorArea().bottom() - 11.0f), 0.5);
@@ -322,7 +323,8 @@ PROBE(gui, codepanel)
         probe::skip(P, "keys.ctrl_j", "one key is Cmd and Ctrl both on Windows and Linux alone");
 #endif
         // A screen reader's press on the switch.
-        const funkgui::A11yItem* it = switchItem(host.accessibility());
+        const std::vector<funkgui::A11yItem> items = host.accessibility();
+        const funkgui::A11yItem* it = switchItem(items);
         P.eq("keys.a11y_found", it != nullptr ? 1 : 0, 1);
         if (it != nullptr)
         {

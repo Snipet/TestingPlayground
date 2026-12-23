@@ -128,7 +128,8 @@ Claude Desktop extension: **0.22.0** (was 0.21.0).
   brackets, now refused.
 - **Claude Desktop**: after your DAW restarts, Claude reaches the plugin at once, also while a program the DAW had
   started still runs; on Linux it finds the open plugins from a client that passes few environment variables, and a DAW
-  that is stopped no longer keeps the server from answering.
+  that is stopped no longer keeps the server from answering. Asked what changed since it last looked, the plugin reads
+  its place in the history whole, where it could take a good one for unknown and send everything again.
 - **The factory projects** and the update check: turning either off ends a request under way, answers given while the
   plugin closes are kept, a dropped download goes on from the files it has, and updating the plugin keeps the factory
   projects you have, offline too. On Linux, closing the plugin no longer waits for a name lookup.

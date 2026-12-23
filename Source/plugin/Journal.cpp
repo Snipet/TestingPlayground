@@ -2,11 +2,12 @@
 #include "plugin/Journal.h"
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cstdio>
-#include <cstdlib>
 #include <ctime>
 #include <random>
+#include <system_error>
 
 namespace playground
 {
@@ -62,16 +63,11 @@ namespace playground
             const std::size_t dash = token.find('-');
             if (dash == std::string::npos || dash == 0 || dash + 1 >= token.size())
                 return false;
-            char* end = nullptr;
-            const unsigned long e = std::strtoul(token.substr(0, dash).c_str(), &end, 16);
-            if (end == nullptr || *end != '\0')
-                return false;
-            const unsigned long long s = std::strtoull(token.substr(dash + 1).c_str(), &end, 10);
-            if (end == nullptr || *end != '\0')
-                return false;
-            epoch = static_cast<uint32_t>(e);
-            seq = s;
-            return true;
+            const char* const at = token.data();
+            const char* const end = at + token.size();
+            const auto e = std::from_chars(at, at + dash, epoch, 16);
+            const auto s = std::from_chars(at + dash + 1, end, seq);
+            return e.ec == std::errc() && e.ptr == at + dash && s.ec == std::errc() && s.ptr == end;
         }
     }
 

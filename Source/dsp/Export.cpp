@@ -153,7 +153,7 @@ namespace playground::measure
 
     void Sha256::add(const void* data, std::size_t bytes)
     {
-        if (done_)
+        if (done_ || bytes == 0)                                 // (nothing's pointer may be null: no memcpy of it)
             return;
         const auto* p = static_cast<const uint8_t*>(data);
         length_ += bytes;
