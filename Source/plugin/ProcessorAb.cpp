@@ -437,6 +437,11 @@ namespace playground
             why = "a side is A or B";
             return false;
         }
+        if (loading_.load() != 0)                                // its program is about to play over the side kept
+        {
+            why = "a saved state is loading, which ends the A/B: nothing was kept";
+            return false;
+        }
         const auto i = static_cast<std::size_t>(side);
         const AbSide kept = ab_.st.sides[i];
         Draft d;
@@ -507,8 +512,15 @@ namespace playground
                     midiOpened_.reset();
             }
             if (ending == 0)
+            {
                 unloaded_ = {};                                  // the user's now: no state's program waits behind it
-        }                                                        // (one that compiles first: once it has, poll())
+                unplayed_ = {};                                  // (one that compiles first: once it has, poll())
+            }
+            else if (kept.version > 0)
+                unplayed_ = { true, ending, ab_.saved[i] };      // the version's own, should it not compile
+            else
+                unplayed_.request = ending;
+        }
         if (kept.version > 0)
             syncChatOwner(ChatAgent::OwnerChange::open);         // a version of another project: its chats
         if (ending != 0)
@@ -585,6 +597,7 @@ namespace playground
             const uint64_t newest = ending != 0 ? ending : compiler_.status().request;
             const std::lock_guard<std::mutex> lock(programMutex_);
             unloaded_.request = std::max(unloaded_.request, newest);
+            unplayed_.request = std::max(unplayed_.request, newest + 1);
         }
         journal_.note(Journal::Who::user, "ended the A/B listening: what played before plays again");
         abStop(ending);
@@ -813,17 +826,40 @@ namespace playground
         const uint64_t loaded = abStateLoaded_.exchange(0);
         if (loaded == 0)
             return;
+        // A version or an example opened once the load had put its files in (coming_ is its own, not the state's), whose
+        // compile the state's then played over: the project open and the draft are its, so it is asked for again, unless
+        // the user ran the editor's files since, which play in its place, at its dials.
+        std::optional<Kept> over;
+        {
+            const std::lock_guard<std::mutex> lock(programMutex_);
+            if (coming_.on && coming_.request != 0 && coming_.request <= loaded)
+                over = coming_;
+        }
+        const bool version = over && over->request == dialsRequest_;
+        const bool ranSince = over && userRun_.load() > loaded;
         abDials_.clear();                                        // a side's dials on their way: the session's stand
         abDialsRequest_ = 0;
         unwritten_ = false;
-        if (dialsRequest_ <= loaded)                             // a version's, a preset's, a fresh start's as well, but
+        if (dialsRequest_ <= loaded && !ranSince)                // a version's, a preset's, a fresh start's as well, but
         {                                                        // for one asked for since
-            projectDials_.clear();
+            if (!version)
+                projectDials_.clear();
             dialsRequest_ = 0;
         }
-        if (defaultsRequest_ <= loaded)
+        if (defaultsRequest_ <= loaded && !ranSince)
             defaultsRequest_ = 0;
-        bring();
+        if (over && !ranSince)
+        {
+            const uint64_t id = compiler_.request(over->run, false, [this, version](uint64_t asked) {
+                (version ? dialsRequest_ : defaultsRequest_) = asked;
+                bring();
+            });
+            comesWith(id, over->opens);
+            if (!version)
+                userRun_.store(id);                              // (startAfresh's)
+        }
+        else
+            bring();
         if (ab_.st.on || abEnding_ != 0)
         {
             const bool was = ab_.st.on;

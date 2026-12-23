@@ -86,6 +86,7 @@ namespace playground
         out.read = out.editor = true;
         Controls cs;
         std::array<std::vector<std::string>, kMaxControls> options;
+        const std::lock_guard<std::mutex> whole(wholeMutex_);
         {
             const std::lock_guard<std::mutex> lock(programMutex_);
             out.files = draft_.files;

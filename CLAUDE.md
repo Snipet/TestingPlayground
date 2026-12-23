@@ -224,15 +224,17 @@ place (its `products/<key>.cmake`, and its names in the docs).
   the one shown with `funkgui::images`, counted as the chat's pictures are (`Panel::syncPreview`), and lets it go
   `kPictureHoldSeconds` of its clock after the card closes. Its displays show the GUI sandbox's demo values: nothing
   plays (gui.preview, gui.projects PREVIEW, plugin.projects PREVIEW). **The editor's save** (Cmd-S, PROJECTS' Save:
-  `EditorPort::startSave`, `saving`; `Processor::takeSave`,
-  `runSave`, `landSave`) takes what it keeps on the message thread (the draft, the dials (`dialsDue`: those a version's,
-  a preset's or an A/B side's compile on its way will set, or a state's own while it loads on another thread
-  (`coming_`) or while its program, which did not compile here, is what a session keeps (`unloaded_`): never the dials
-  of the program that plays with that state's files), the answers, the MIDI map, the
-  samples, the project open, its version and `projectOpens_`), reads and writes the file on a thread of its own
-  (`saver_`), and lands at poll(): the project open made the one saved unless a project or version was opened meanwhile,
-  the same version again included (`projectOpens_`, which an open, a fresh start, a session, the open one deleted and
-  A/B's Keep of a version bump; the version saved all the same). The saver also finds the project saved's id for the
+  `EditorPort::startSave`, `saving`; `Processor::takeSave`, `runSave`, `landSave`) takes what it keeps on the message
+  thread (the draft, the dials (`dialsDue`: those a version's, a preset's or an A/B side's compile on its way will
+  set, a state's own while it loads on another thread (`coming_`), and a version's or a state's own while its program
+  does not compile here (`unplayed_`, which the edited marks and Claude's refusals read too): never those in place,
+  which are another program's), the answers, the MIDI map, the samples, the project open, its version and
+  `projectOpens_`: all under `wholeMutex_`, under which a state load and an open put their files, samples and mappings
+  in, so a save beside a load keeps one state's), reads and writes the file on a thread of its own (`saver_`), and
+  lands at poll(): the project open made the one saved unless a project or version was opened meanwhile, the same
+  version again included (`projectOpens_`, which an open, a fresh start, a session, the open one deleted and A/B's
+  Keep of a version bump; the version saved all the same; a preset saved or applied so names itself as the one applied
+  only in the project it is of). The saver also finds the project saved's id for the
   chats when it is not the one known (`SaveJob::ownerId`: a version added to another project, a new project), so a
   landing reads no file however large the project. One asked for while one is in flight saves after it, with what the
   editor has then; a processor that goes with one in flight lands it and saves the one asked for meanwhile
@@ -554,20 +556,25 @@ place (its `products/<key>.cmake`, and its names in the docs).
   keep a value's name with its number (`projectstore::Dial::label`, an added field; a version saved again unchanged
   gains the names it lacked). `plugin.state` CARRY and OPENED and `plugin.projects` LABEL check.
 - **A state's load, beside `poll()`** (`setStateInformation`: the message thread's, or a thread of the host's; neither
-  waits for the other): the load applies its own program (`compileNow(files, false, ...)`, its values the carry's,
+  waits for the other, but for `wholeMutex_` as the files go in or are taken, which is never held where the host is
+  called): the load applies its own program (`compileNow(files, false, ...)`, its values the carry's,
   `carryOfState`, so that it plays them from its first block while the program going out keeps those before, `Hold`),
   then puts its values in (`replaceState`, no gesture) and says what they mean (`adoptMeaning`). `loads_` counts the
   loads begun and `loading_` those under way: `poll()` leaves the compiler's status while one is (`untaken`; `seen_` is
   its own), and every value the plugin itself writes to a dial goes through `writeOwn` with the count taken as it was
   chosen, which stops once a load has begun and puts the load's back where the two crossed. What was asked before a load
-  is behind it: a RUN waiting, a version's dials, Claude's (`pendingDials_`), a host's or MIDI's program.
+  is behind it: a RUN waiting, a version's dials, Claude's (`pendingDials_`), a host's or MIDI's program. A version or an
+  example opened once the load's files are in is after it, though the load may still compile its own program over that
+  one's: `coming_` stays the opened one's (`Kept::opens`), and `abSessionLoaded` asks for it again, its dials with it
+  (or leaves them for the user's RUN since, which plays in its place; plugin.projects STATE).
 - **A session saved at any moment pairs one program with its own dials** (`getStateInformation`, any thread:
   `stateNorms` with the files, under `programMutex_`): while a version, a fresh start or a state is on its way, that one
   and the dials it brings (`coming_`, from the moment its files are the draft; `comingOf` reads its declarations, a .gui
   file's tapers with them, before it compiles); while `apply` writes a program's dials, their values as they will be
   (`landing_`); after a state whose program does not compile, that state's files and values, though the program before
   it plays, until another runs (`unloaded_`); during an A/B, `abKept_`; a host's NaN the last good value, as the
-  carry and a project's version take it (`normNow`). `plugin.state` COMING, LOADING, BROKEN and STOPPED check.
+  carry and a project's version take it (`normNow`). Its samples and MIDI mappings are taken with them, under
+  `wholeMutex_`. `plugin.state` COMING, LOADING, BROKEN and STOPPED and `plugin.projects` STATE check.
 - **The panel's own dials** (Controls.h's `kHostControls`, `kPanelControls`, `isPanelDial`): a program has 64 dials,
   `kMaxControls`: its first 32 parameters the host's P1 to P32, the next 32 (then its circuits' dials, after the
   params as before) the panel's alone. Everything but the host treats both alike: the Engine, Patch, the carry, the
@@ -2543,7 +2550,8 @@ place (its `products/<key>.cmake`, and its names in the docs).
   message thread may be the one joining the turn: "The chats" above), withdrawn, nothing done:
   `setClaudeJobWaitForTests`, `claudeJobWaiting` for the probes) and waits in slices; an open then waits for its
   compile and for a poll() that set its dials (not past a stop either), so the next tool measures the version, or says
-  that a state the host loaded meanwhile took its place, as run_program does (`Compiler::answer`). An open
+  that a state the host loaded meanwhile took its place, as run_program does (`Compiler::answer`; opened once that
+  state's files were in, it stays open and is compiled again, "A state's load, beside `poll()`", and it says so). An open
   of the plugin's own chat carries the conversation to the project opened (above, "The chats"). A list reads the store
   on the caller's thread (never a file whole on the message thread), the project open's state from a job. A version's
   note is Claude's ("Claude: <note> (<the change>)": `projectstore::saveVersion`'s `lead`, `noteLead`); its `category`

@@ -106,7 +106,16 @@
 //            save, and with an edit a version with the state's own dials (never those of the program that plays), as a
 //            preset's and the editor's content (editorContent); an A/B begun and ended then leaves the dials of the one
 //            that plays where they are; saves while another thread loads a state, over and over: each finds nothing new
-//            to save, once the state's project is the one open, whatever the load has reached
+//            to save, once the state's project is the one open, whatever the load has reached; a project's version whose
+//            program does not compile here, opened over one that plays on, over such a state, or kept by an A/B: nothing
+//            new to save and nothing edited, with an edit or a preset applied its own dials with it, and those in place
+//            once its program is put right and run; a preset saved, or applied, as a state of another project loads: that
+//            project has no preset applied and is not edited; a project opened, or an example started, while a load reads
+//            its own project (a large one), ahead of that state's compile or after it: it plays, at its own dials, with
+//            nothing new to save, and run with an edit at once plays so at those dials; saves and sessions beside a load
+//            of a state with a sample and a MIDI mapping: each of one state, its files with its sample and its mapping;
+//            Claude Desktop's open beside a load: the project stays open, plays, and the answer says so; an A/B's Keep
+//            beside one: refused, the state's project the one open
 //   NAMES    a file in the projects' folder whose name is no UTF-8 (Linux; another system's): a project beside it saved,
 //            saved again and listed
 //   FULL     a save on a full disk (DiskFaults.h: the write cut short), and a preset's: refused in words, the project's
@@ -148,6 +157,7 @@
 #include "dsp/Compiler.h"
 #include "fminus/Circuits.h"
 #include "fminus/Failure.h"
+#include "plugin/AssetFiles.h"
 #include "plugin/EditorPort.h"
 #include "plugin/FileReplace.h"
 #include "text/Json.h"
@@ -170,6 +180,7 @@
 #include <algorithm>
 #include <atomic>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -1904,6 +1915,320 @@ PROBE(plugin, projects)
             P.ge("state.saved_while_loading", during, 1);
             P.eq("state.while_loading_unchanged", p ? static_cast<int>(p->versions.size()) : -1, 1);
             P.eq("state.done", qp.deleteProject("Stated", w) ? 1 : 0, 1);
+        }
+        const auto broken = [](const juce::MemoryBlock& m) {         // that session where its program does not compile
+            const std::unique_ptr<juce::XmlElement> xml = juce::AudioProcessor::getXmlFromBinary(m.getData(), static_cast<int>(m.getSize()));
+            const std::unique_ptr<juce::XmlElement> other = juce::parseXML(xml->toString().replace("left[0] +=", "nowhere[0] +="));
+            juce::MemoryBlock out;
+            juce::AudioProcessor::copyXmlToBinary(*other, out);
+            return out;
+        };
+        const auto newest = [&](const char* name) {
+            const std::optional<ps::Project> p = ps::load(name);
+            return p ? std::to_string(p->latest().number) + ": " + words(p->latest().dials) : std::string("none");
+        };
+        {
+            // A version whose program does not compile here, opened over one that plays on: its dials are its own still.
+            const std::string gamma = "    param float gamma [[fminus::range(0, 10)]] [[fminus::default(5)]];\n";
+            const pg::Sources wip = dialed(gamma + both, "nowhere[0] += 0;");
+            P.eq("state.wip_made", ps::saveVersion("Wip", wip, 0, { { "gamma", 1.0f }, { "both", 3.0f } }, {}, {}, nullptr, &w)
+                                       && ps::savePreset("Wip", "Soft", { { "gamma", 2.0f } }, 1, &w) ? 1 : 0, 1);
+            pg::Processor q;
+            pg::EditorPort& qp = q.editorPort();
+            over(q, 6.0f);
+            const bool open = qp.openProject("Wip", 0, w);
+            q.settle();
+            P.eq("state.version_not_compiled", open && !qp.status().ok && qp.running() == plays && !qp.project().dialsEdited ? 1 : 0, 1);
+            P.eq("state.version_unchanged", qp.saveVersion("Wip", v, w) && v.unchanged && !qp.project().dialsEdited ? 1 : 0, 1);
+            std::printf("state: a version that does not compile opened and saved: %s\n", newest("Wip").c_str());
+            setDial(q, 1, 4.0f);                                     // a dial of the program that plays
+            q.poll();
+            pg::Draft d = qp.draft();
+            d.files[0].text += "// edited\n";
+            qp.setDraft(d);
+            P.eq("state.version_edited_its_own", qp.saveVersion("Wip", v, w) && newest("Wip") == "2: gamma 100, both 300" ? 1 : 0, 1);
+            const bool applied = qp.applyPreset("Wip", "Soft", w) && !qp.project().dialsEdited && !qp.presetCycle().edited;
+            P.eq("state.version_with_a_preset", applied && qp.saveVersion("Wip", v, w) && newest("Wip") == "3: gamma 200, both 300" ? 1 : 0, 1);
+            const bool ab = qp.startAb("Wip", 0, 1, w);
+            q.settle();
+            qp.endAb();
+            q.settle();
+            P.eq("state.version_after_an_ab", ab && qp.saveVersion("Wip", v, w) && v.unchanged ? 1 : 0, 1);
+            // Put right and run: the dials in place are its own then.
+            d.files = dialed(gamma + both, "left[0] += 0;");
+            qp.setDraft(d);
+            qp.run(d.files);
+            q.settle();
+            setDial(q, 0, 7.0f);
+            setDial(q, 1, 8.0f);
+            P.eq("state.version_put_right", qp.status().ok && qp.saveVersion("Wip", v, w) && newest("Wip") == "4: gamma 700, both 800" ? 1 : 0, 1);
+            // Over a state whose program does not compile either: not that state's.
+            const juce::MemoryBlock bad = broken(state);
+            over(q, 6.0f);
+            q.setStateInformation(bad.getData(), static_cast<int>(bad.getSize()));
+            q.settle();
+            const bool overBad = !qp.status().ok && qp.openProject("Wip", 1, w);
+            q.settle();
+            P.eq("state.version_over_a_state", overBad && qp.saveVersion("Wip", v, w) && newest("Wip") == "5: gamma 100, both 300" ? 1 : 0, 1);
+            // One an A/B keeps, begun over the program that plays: its own, not those both sides were heard at.
+            over(q, 6.0f);
+            qp.startAfresh(plays, "a probe's program");
+            q.settle();
+            const bool kept = qp.startAb("Wip", 0, 1, w) && qp.keepAb(1, w);
+            q.settle();
+            P.eq("state.version_kept", kept && !qp.status().ok && qp.project().version == 1 && qp.saveVersion("Wip", v, w)
+                                           && newest("Wip") == "5: gamma 100, both 300" ? 1 : 0, 1);
+            P.eq("state.wip_gone", qp.deleteProject("Wip", w) ? 1 : 0, 1);
+        }
+        {
+            // A host's thread loads a state of another project as a preset is written, and as one's dials go in.
+            P.eq("state.small_made", ps::saveVersion("Small", plays, 0, { { "beta", 1.0f }, { "both", 2.0f } }, {}, {}, nullptr, &w)
+                                         && ps::savePreset("Small", "Soft", { { "beta", 3.0f }, { "both", 4.0f } }, 1, &w)
+                                         && ps::saveVersion("Stated", states, 0, { { "alpha", 9.0f }, { "both", 8.0f } }, {}, {}, nullptr, &w) ? 1 : 0, 1);
+            pg::Processor q;
+            pg::EditorPort& qp = q.editorPort();
+            const auto stands = [&] {                                // the state's project, no preset applied, its dials as saved
+                const pg::ProjectState s = qp.project();
+                return s.name == "Stated" && s.preset.empty() && !s.dialsEdited;
+            };
+            bool tried = false;
+            for (int k = 0; k < 8 && !tried; ++k)
+            {
+                (void)qp.openProject("Small", 0, w);
+                q.settle();
+                (void)qp.deletePreset("Small", "Bright", w);
+                auto lock = std::make_unique<pg::files::FileLock>(pg::files::pathOf(ps::directory().getChildFile(ps::kLockFile).getFullPathName().toStdString()), 0);
+                std::thread host([&] {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+                    q.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+                    lock.reset();
+                });
+                tried = qp.savePreset("Bright", w);                  // waits for the lock (a try it did not wait in, or
+                host.join();                                         // waited too long, is made again)
+                q.settle();
+                const std::optional<ps::Project> small = ps::load("Small");
+                tried = tried && small && small->preset("Bright") != nullptr;
+            }
+            P.eq("state.preset_saved_as_it_loads", tried ? 1 : 0, 1);
+            P.eq("state.preset_not_the_states", stands() ? 1 : 0, 1);
+
+            struct Loads final : juce::AudioProcessorListener
+            {
+                std::function<void()> once;
+                void audioProcessorParameterChanged(juce::AudioProcessor*, int, float) override
+                {
+                    if (const std::function<void()> f = std::exchange(once, {}))
+                        f();
+                }
+                void audioProcessorChanged(juce::AudioProcessor*, const ChangeDetails&) override {}
+            } loads;
+            (void)qp.openProject("Small", 0, w);
+            q.settle();
+            std::thread host;
+            loads.once = [&] {                                       // (until its files are in: the rest may wait for this one)
+                host = std::thread([&] { q.setStateInformation(state.getData(), static_cast<int>(state.getSize())); });
+                for (int k = 0; k < 20000 && qp.project().name != "Stated"; ++k)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            };
+            q.addListener(&loads);
+            const bool applied = qp.applyPreset("Small", "Soft", w);
+            q.removeListener(&loads);
+            const bool under = host.joinable();
+            if (under)
+                host.join();
+            q.settle();
+            P.eq("state.preset_applied_as_it_loads", applied && under && stands() ? 1 : 0, 1);
+            P.eq("state.preset_projects_gone", qp.deleteProject("Stated", w) ? 1 : 0, 1);
+        }
+        {
+            // A project opened while a load reads its own (a large file), the state's files the editor's already: the one
+            // opened plays, at its own dials, whichever compiled last.
+            pg::Sources large = states;
+            for (int k = 0; k < 14; ++k)
+            {
+                std::string t = "// " + std::to_string(k) + "\n";
+                while (t.size() < 240000)
+                    t += "// a line of a long file that no include reaches, number " + std::to_string(t.size()) + "\n";
+                large.push_back({ "f" + std::to_string(k) + ".fm", t });
+            }
+            P.eq("state.large_made", ps::saveVersion("Large", large, 0, { { "alpha", 9.0f }, { "both", 8.0f } }, {}, {}, nullptr, &w) ? 1 : 0, 1);
+            pg::Processor q;
+            pg::EditorPort& qp = q.editorPort();
+            juce::MemoryBlock ofLarge;
+            (void)qp.openProject("Large", 0, w);
+            q.settle();
+            q.getStateInformation(ofLarge);
+            pg::Sources more = plays;
+            more[0].text += "// run since\n";
+            int ahead = 0, rounds = 0, plain = 0, right = 0;
+            for (; rounds < 18 && (rounds < 6 || ahead < 3); ++rounds)
+            {
+                (void)qp.openProject("Small", 0, w);
+                q.settle();
+                std::atomic<bool> done{ false };
+                std::thread host([&] {
+                    q.setStateInformation(ofLarge.getData(), static_cast<int>(ofLarge.getSize()));
+                    done.store(true);
+                });
+                while (qp.project().name != "Large" && !done.load())
+                    std::this_thread::yield();
+                const int what = rounds % 3;                         // the project; an example; the project, run with an edit
+                if (what == 1)
+                    qp.startAfresh(plays, "a probe's program");
+                else
+                    (void)qp.openProject("Small", 0, w);
+                host.join();
+                q.compiler().wait();
+                ahead += qp.status().sources != plays ? 1 : 0;       // asked for ahead of the state's own compile
+                if (what == 2)
+                {
+                    qp.setDraft({ more, 0 });
+                    qp.run(more);
+                }
+                q.settle();
+                plain += qp.running() == (what == 2 ? more : plays) && qp.draft().files == qp.running() ? 1 : 0;
+                const float first = dial(q, 0), second = dial(q, 1);
+                const auto at = [](float x, float want) { return std::fabs(x - want) < 1e-3f; };
+                right += what == 1 ? qp.project().name.empty() && at(first, 5.0f) && at(second, 5.0f)
+                                   : qp.project().name == "Small" && at(first, 1.0f) && at(second, 2.0f) && !qp.project().dialsEdited
+                                         && (what == 2 || (qp.saveVersion("Small", v, w) && v.unchanged)) ? 1 : 0;
+            }
+            std::printf("state: a project opened, or an example started, as a load read its own: %d rounds, %d of them asked for "
+                        "before the state's compile; Small's newest %s\n", rounds, ahead, newest("Small").c_str());
+            P.ge("state.opened_before_its_compile", ahead, 1);
+            P.eq("state.opened_beside_plays", plain, rounds);
+            P.eq("state.opened_beside_at_its_dials", right, rounds);
+            const auto during = [&](const std::function<void()>& then) {   // `then` once the state's files are the editor's
+                std::atomic<bool> done{ false };
+                std::thread host([&] {
+                    q.setStateInformation(ofLarge.getData(), static_cast<int>(ofLarge.getSize()));
+                    done.store(true);
+                });
+                while (qp.project().name != "Large" && !done.load())
+                    std::this_thread::yield();
+                then();
+                host.join();
+            };
+            // Claude's open so: the project stays open, and the answer says it plays, or (the load's change of chat ending
+            // the call first) that it stays.
+            int opened = 0;
+            for (int k = 0; k < 3; ++k)
+            {
+                (void)qp.openProject("Small", 0, w);
+                q.settle();
+                pg::ChatAgent::McpResult r;
+                std::atomic<bool> back{ false };
+                auto* args = new juce::DynamicObject();
+                args->setProperty("action", "open");
+                args->setProperty("name", "Small");
+                args->setProperty("discard", true);
+                const juce::var input(args);
+                std::thread claude([&] {
+                    r = q.chatAgent().mcpCall("projects", input);
+                    back.store(true);
+                });
+                while (!q.claudeJobWaiting() && !back.load())
+                    std::this_thread::yield();
+                during([&] { q.poll(); });
+                while (!back.load())
+                {
+                    q.poll();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                claude.join();
+                q.settle();
+                juce::String said;                                   // (what changed since the last call comes first)
+                for (int j = 0; j < r.content.size(); ++j)
+                    said += r.content[j]["text"].toString();
+                if (k == 0 || r.isError)
+                    std::printf("state: Claude's open as a load read its own project: %s\n", said.toRawUTF8());
+                opened += !r.isError && (said.contains("It compiled and plays") || said.contains("the project stays open"))
+                              && qp.project().name == "Small" && qp.running() == plays
+                              && std::fabs(dial(q, 0) - 1.0f) < 1e-3f ? 1 : 0;
+            }
+            P.eq("state.opened_beside_by_claude", opened, 3);
+            // An A/B's Keep so: refused, the state's project the one open, its program playing.
+            (void)qp.openProject("Small", 0, w);
+            q.settle();
+            const bool ab = qp.startAb("Small", 0, 1, w);
+            q.settle();
+            bool keeps = true;
+            during([&] { keeps = qp.keepAb(1, w); });
+            q.settle();
+            P.eq("state.keep_beside_refused", ab && !keeps && !qp.ab().on && qp.project().name == "Large" && qp.running() == large ? 1 : 0, 1);
+            P.eq("state.large_gone", qp.deleteProject("Large", w) && qp.deleteProject("Small", w) ? 1 : 0, 1);
+        }
+        {
+            // Saves, and sessions saved, beside a load of a state with a sample and a MIDI mapping: each of the files, the
+            // samples and the mappings of one or the other.
+            P.eq("state.plain_made", ps::saveVersion("Plain", plays, 0, { { "beta", 1.0f }, { "both", 2.0f } }, {}, {}, nullptr, &w) ? 1 : 0, 1);
+            std::string sound = "RIFF";
+            const auto put = [&sound](uint32_t value, int bytes) {
+                for (int k = 0; k < bytes; ++k)
+                    sound += static_cast<char>((value >> (8 * k)) & 0xffu);
+            };
+            constexpr uint32_t kBytes = 2'000'000;                   // (its decoding a while, between the state's parts)
+            put(36 + kBytes, 4);
+            sound += "WAVEfmt ";
+            put(16, 4), put(1, 2), put(1, 2), put(48000, 4), put(96000, 4), put(2, 2), put(16, 2);
+            sound += "data";
+            put(kBytes, 4);
+            for (uint32_t k = 0; k < kBytes / 2; ++k)
+                put(k * 7u, 2);
+            const std::unique_ptr<juce::XmlElement> xml = juce::AudioProcessor::getXmlFromBinary(state.getData(), static_cast<int>(state.getSize()));
+            juce::XmlElement* map = xml->createNewChildElement("MIDI")->createNewChildElement("MAP");
+            map->setAttribute("dial", "alpha");
+            map->setAttribute("channel", 1);
+            map->setAttribute("cc", 74);
+            juce::XmlElement* sample = xml->createNewChildElement("ASSETS")->createNewChildElement("ASSET");
+            sample->setAttribute("name", "hit.wav");
+            sample->setAttribute("data", juce::String(pg::assetfiles::toBase64(sound)));
+            juce::MemoryBlock with;
+            juce::AudioProcessor::copyXmlToBinary(*xml, with);
+            pg::Processor q;
+            pg::EditorPort& qp = q.editorPort();
+            int saves = 0, sessions = 0, mixedSessions = 0;
+            for (int k = 0; k < 10; ++k)
+            {
+                (void)qp.openProject("Plain", 1, w);
+                q.settle();
+                (void)qp.forgetAllMidi();
+                std::atomic<bool> done{ false };
+                std::thread host([&] {
+                    q.setStateInformation(with.getData(), static_cast<int>(with.getSize()));
+                    done.store(true);
+                });
+                while (!done.load() && qp.project().name == "Plain")
+                    if (k % 2 == 0)
+                        saves += qp.saveVersion("Plain", v, w) ? 1 : 0;
+                    else
+                    {
+                        juce::MemoryBlock m;
+                        q.getStateInformation(m);
+                        const std::unique_ptr<juce::XmlElement> x = juce::AudioProcessor::getXmlFromBinary(m.getData(), static_cast<int>(m.getSize()));
+                        const juce::XmlElement* program = x != nullptr ? x->getChildByName("PROGRAM") : nullptr;
+                        const bool plainOne = program != nullptr && program->getStringAttribute("project") == "Plain";
+                        ++sessions;
+                        mixedSessions += program == nullptr || plainOne != (x->getChildByName("MIDI") == nullptr)
+                                      || plainOne != (x->getChildByName("ASSETS") == nullptr) ? 1 : 0;
+                    }
+                host.join();
+                q.settle();
+            }
+            int mixed = 0;
+            const std::optional<ps::Project> p = ps::load("Plain");
+            for (std::size_t k = 0; p && k < p->versions.size(); ++k)
+            {
+                const ps::Version& x = p->versions[k];
+                const bool plainOne = x.files == plays;
+                mixed += plainOne != x.midi.empty() || plainOne != x.samples.empty() ? 1 : 0;
+            }
+            std::printf("state: beside loads of a state with a sample and a mapping, %d saves (%d version(s), %d of two states) and "
+                        "%d sessions (%d of two)\n", saves, p ? static_cast<int>(p->versions.size()) : -1, mixed, sessions, mixedSessions);
+            P.ge("state.saved_beside_parts", std::min(saves, sessions), 1);
+            P.eq("state.saves_whole", p ? mixed : -1, 0);
+            P.eq("state.sessions_whole", mixedSessions, 0);
+            P.eq("state.plain_gone", qp.deleteProject("Plain", w) ? 1 : 0, 1);
         }
     }
 

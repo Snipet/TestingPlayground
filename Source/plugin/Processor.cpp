@@ -1765,6 +1765,8 @@ namespace playground
                 const std::lock_guard<std::mutex> lock(programMutex_);
                 if (s.ok && !ab_.st.on && s.request > unloaded_.request)
                     unloaded_ = {};                              // another program runs: a session keeps that one
+                if (s.ok && !ab_.st.on && s.request >= unplayed_.request)
+                    unplayed_ = {};                              // the dials in place are the program's that runs
                 if (s.request >= coming_.request && loads_.load() == loads)
                     coming_ = {};                                // it plays, or it did not compile and what plays is the
                                                                  // session's
@@ -1965,6 +1967,7 @@ namespace playground
 
     void Processor::settle()
     {
+        abSessionLoaded();                                       // (a version a load played over asked for again)
         compiler_.wait();
         // The editor's save in flight ends first (its file written), unless a probe holds it (setSaveGate).
         bool shut = false;
@@ -1987,8 +1990,12 @@ namespace playground
         juce::ValueTree state = apvts_.copyState();
         juce::ValueTree program{ kProgramTag };
         Sources netlists;                                        // the program's and the draft's, each text once
-        const Assets samplesNow = assetsNow();                   // outside programMutex_ (factoryWaitingHolds)
+        Assets samplesNow;
+        std::vector<midilearn::Mapping> maps;
         {
+            const std::lock_guard<std::mutex> whole(wholeMutex_);
+            samplesNow = assetsNow();                            // outside programMutex_ (factoryWaitingHolds)
+            maps = learn_.mappings();
             const std::lock_guard<std::mutex> lock(programMutex_);
             program.setProperty(kActive, draft_.active, nullptr);
             if (!projectName_.empty())
@@ -2183,7 +2190,7 @@ namespace playground
                 state.appendChild(folder, nullptr);
             }
         }
-        if (const std::vector<midilearn::Mapping> maps = learn_.mappings(); !maps.empty())
+        if (!maps.empty())
         {
             juce::ValueTree midi{ kMidiTag };
             for (const midilearn::Mapping& m : maps)
@@ -2199,7 +2206,7 @@ namespace playground
             state.appendChild(midi, nullptr);
         }
         // The samples, each file as it was added (ProcessorAssets.cpp).
-        if (juce::ValueTree samples = assetsState(); samples.getNumChildren() > 0)
+        if (juce::ValueTree samples = assetsState(samplesNow); samples.getNumChildren() > 0)
             state.appendChild(samples, nullptr);
         if (const std::unique_ptr<juce::XmlElement> xml = state.createXml())
             copyXmlToBinary(*xml, destData);
@@ -2367,16 +2374,16 @@ namespace playground
             folderKept.on = !folderKept.name.empty();
             state.removeChild(folder, nullptr);
         }
-        // MIDI learn's mappings (a state from before them, or saved with none, has none), bound when its program applies.
+        // MIDI learn's mappings (a state from before them, or saved with none, has none): in with its files, below, bound
+        // when its program applies.
+        std::vector<midilearn::Mapping> maps;
         {
-            std::vector<midilearn::Mapping> maps;
             const juce::ValueTree midi = state.getChildWithName(kMidiTag);
             for (int k = 0; midi.isValid() && k < midi.getNumChildren() && k < 4 * kMaxControls; ++k)
                 if (const juce::ValueTree map = midi.getChild(k); map.hasType(kMapTag))
                     maps.push_back({ map.getProperty(kDial).toString().substring(0, 64).toStdString(),
                                      static_cast<int>(map.getProperty(kChannel, 0)), static_cast<int>(map.getProperty(kCc, -1)),
                                      static_cast<int>(map.getProperty(kFine, 0)) != 0 });
-            learn_.setMappings(std::move(maps));
             if (midi.isValid())
                 state.removeChild(midi, nullptr);
         }
@@ -2444,11 +2451,14 @@ namespace playground
                                              juce::Identifier("ASSETS") })
             for (juce::ValueTree more = state.getChildWithName(tag); more.isValid(); more = state.getChildWithName(tag))
                 state.removeChild(more, nullptr);
-        replaceAssets(samples, Journal::Who::host, "");
         if (!samplesRefused.empty())
             journal_.note(Journal::Who::host, "left out of the saved state's samples: " + samplesRefused.front()
                                                   + (samplesRefused.size() > 1 ? " (and " + std::to_string(samplesRefused.size() - 1) + " more)" : ""));
+        uint64_t opens = 0;
         {
+            const std::lock_guard<std::mutex> whole(wholeMutex_);    // its files, its samples and its mappings at once
+            learn_.setMappings(std::move(maps));
+            replaceAssets(samples, Journal::Who::host, "");
             const std::lock_guard<std::mutex> lock(programMutex_);
             projectAssets_ = samples;
             // The project open; a session from before projects names a preset, now a project of that name.
@@ -2486,8 +2496,8 @@ namespace playground
                 factoryWaiting_ = {};
             }
             projectLatest_ = projectVersion_;
-            ++projectOpens_;                                     // a save in flight lands as no project open now
-            factoryWaiting_.opens = projectOpens_;
+            opens = ++projectOpens_;                             // a save in flight lands as no project open now
+            factoryWaiting_.opens = opens;
             factoryWaitingSeen_ = factory::generation();
             projectFiles_ = draft.files;                         // the session's own files (and samples), unless its
             baseDials_.clear();                                  // project keeps their version: restoreProjectBase's
@@ -2496,8 +2506,9 @@ namespace playground
             ++draftRevision_;
             abKept_ = {};                                        // an A/B's: the session's program plays, as saved
             unloaded_ = {};
+            unplayed_ = {};
             landing_.reset();
-            coming_ = { true, 0, run, norms };                   // a session saved from now on is this one
+            coming_ = { true, 0, run, norms, opens };            // a session saved from now on is this one
         }
         // A RUN still waiting (the user's, Claude's, a version's, an A/B side's) was of what the session replaced: taken
         // back, or it would compile after the session's program and play over it. One asked from now on is of the
@@ -2523,8 +2534,17 @@ namespace playground
         const CompileStatus s = compiler_.compileNow(run, false, [&](const CompileStatus& compiled, uint64_t) {
             return carryOfState(compiled, norms, sounding);
         });
+        // One that did not compile leaves the program before it playing, but a session saved from here is still this one
+        // (Processor.h's Kept), and a project's version keeps its dials (Unplayed).
+        Unplayed own;
         if (!s.ok)
+        {
             hold_.program.store(0);                              // none of it comes
+            Controls controls;
+            DialOptions options;
+            (void)comingOf(run, nullptr, &controls, &options);
+            own = { true, s.request + 1, dialsOf(norms, controls, options) };
+        }
         (void)apply(s, false, true, Given{}, load.count);
         {
             // Those Claude set before the state (set_dial, tune_dials) are behind it.
@@ -2547,11 +2567,15 @@ namespace playground
         abStateLoaded_.store(std::max<uint64_t>(1, s.request));  // before coming_ goes: a save meanwhile finds no dials of
         {                                                        // a version opened before it waiting (dialsWaiting)
             const std::lock_guard<std::mutex> lock(programMutex_);
-            // One that did not compile leaves the program before it playing, but a session saved from here is still this
-            // one (Processor.h's Kept).
-            if (!s.ok)
-                unloaded_ = { true, s.request, std::move(run), norms };
-            coming_ = {};
+            if (coming_.opens == opens)                          // (else a version's, or an example's, opened since, whose
+            {                                                    // program comes: abSessionLoaded)
+                if (!s.ok)
+                {
+                    unloaded_ = { true, s.request, std::move(run), norms };
+                    unplayed_ = std::move(own);
+                }
+                coming_ = {};
+            }
         }
         journal_.dialsNote(Journal::Who::host, "loaded a saved state (the program, its files and its dials)");
         syncDials();
@@ -2992,6 +3016,7 @@ namespace playground
         std::vector<projectstore::Dial> base;
         Controls cs;
         std::array<std::vector<std::string>, kMaxControls> options;
+        std::optional<bool> own;
         const Assets samples = assetsNow();
         {
             const std::lock_guard<std::mutex> lock(programMutex_);
@@ -3004,10 +3029,13 @@ namespace playground
             st.edited = !projectName_.empty() && st.changed;
             base = baseDials_;
             cs = controls_;
+            if (unplayed_.on)
+                own = offBase(unplayed_.dials);
         }
-        // The dials against the ones the version or the preset set (not while its compile is on its way).
+        // The dials against the ones the version or the preset set (not while its compile is on its way): the editor's
+        // files' own while those in place are another program's.
         if (dialsRequest_ == 0)
-            st.dialsEdited = !dialsAgainst(cs, options, base).second;
+            st.dialsEdited = own ? *own : !dialsAgainst(cs, options, base).second;
         return st;
     }
 
@@ -3106,8 +3134,8 @@ namespace playground
 
     // The program not compiled yet, its dials are read from its declarations (editor/ProgramDials.h, as the Projects
     // card's preview reads them): each that waits by its name, the others at their defaults, as poll() will leave them.
-    // A state's program while it loads, or that did not compile here, has the state's: those in place are the program's
-    // that plays.
+    // A state's program while it loads has the state's, and one that did not compile here (a state's, a version's) its own:
+    // those in place are the program's that plays.
     std::vector<projectstore::Dial> Processor::dialsDue(const Sources& files) const
     {
         bool loads = false;
@@ -3121,21 +3149,14 @@ namespace playground
             Kept kept;
             {
                 const std::lock_guard<std::mutex> lock(programMutex_);
-                if (!coming_.on && !unloaded_.on)
-                    return dialsHeld();
-                kept = coming_.on ? coming_ : unloaded_;
+                if (!coming_.on)
+                    return unplayed_.on ? unplayed_.dials : dialsHeld();
+                kept = coming_;
             }
             Controls controls;
             DialOptions options;
             (void)comingOf(kept.run, nullptr, &controls, &options);
-            std::vector<projectstore::Dial> out;
-            for (std::size_t c = 0; c < controls.size(); ++c)
-                if (const Control& k = controls[c]; k.used)
-                {
-                    const float plain = std::isfinite(kept.norms[c]) ? plainOf(k, std::clamp(kept.norms[c], 0.0f, 1.0f)) : k.def;
-                    out.push_back({ k.name, plain, optionAt(k, plain, options[c]) });
-                }
-            return out;
+            return dialsOf(kept.norms, controls, options);
         }
         const sandbox::Declared declared = sandbox::readProgram(files, product::kIsInstrument);
         if (declared.module.empty())
@@ -3146,6 +3167,19 @@ namespace playground
             {
                 const auto it = std::find_if(waiting->begin(), waiting->end(), [&](const projectstore::Dial& d) { return d.name == k.name; });
                 out.push_back(it != waiting->end() ? *it : projectstore::Dial{ k.name, k.def });
+            }
+        return out;
+    }
+
+    std::vector<projectstore::Dial> Processor::dialsOf(const std::array<float, kMaxControls>& norms, const Controls& controls,
+                                                       const DialOptions& options)
+    {
+        std::vector<projectstore::Dial> out;
+        for (std::size_t c = 0; c < controls.size(); ++c)
+            if (const Control& k = controls[c]; k.used)
+            {
+                const float plain = std::isfinite(norms[c]) ? plainOf(k, std::clamp(norms[c], 0.0f, 1.0f)) : k.def;
+                out.push_back({ k.name, plain, optionAt(k, plain, options[c]) });
             }
         return out;
     }
@@ -3383,7 +3417,7 @@ namespace playground
     }
 
     bool Processor::openVersion(const projectstore::Project& p, const projectstore::Version& v, std::string& why,
-                                ChatAgent::OwnerChange how)
+                                ChatAgent::OwnerChange how, const projectstore::Preset* preset)
     {
         Draft d;
         d.files = tidyFiles(v.files);
@@ -3393,17 +3427,22 @@ namespace playground
             return false;
         }
         d.active = std::clamp(v.active, 0, static_cast<int>(d.files.size()) - 1);
-        Kept coming = comingOf(d.files, &v.dials);
-        std::vector<midilearn::Mapping> left = learn_.mappings();
+        // Its dials, the preset's over them.
+        const std::vector<projectstore::Dial> dials = preset != nullptr ? overlay(v.dials, preset->dials) : v.dials;
+        Kept coming = comingOf(d.files, &dials);
         uint64_t opens = 0;
         // Its samples (none: none), decoded before it compiles with them (ProcessorAssets.cpp).
         std::vector<std::string> refused;
         const Assets samples = assetsOfVersion(p, v, assetsNow(), refused);
-        replaceAssets(samples, Journal::Who::user, "");
         if (!refused.empty())
             journal_.note(Journal::Who::user, "left out of the version's samples: " + refused.front()
                                                   + (refused.size() > 1 ? " (and " + std::to_string(refused.size() - 1) + " more)" : ""));
         {
+            const std::lock_guard<std::mutex> whole(wholeMutex_);    // its files, its samples and its mappings at once
+            std::vector<midilearn::Mapping> left = learn_.mappings();
+            if (!v.midi.empty())                                 // MIDI learn's, when it has some (a version with none
+                learn_.setMappings(v.midi);                      // leaves those there are)
+            replaceAssets(samples, Journal::Who::user, "");
             const std::lock_guard<std::mutex> lock(programMutex_);
             draft_ = d;
             ++draftRevision_;                                    // the editor shows the version's files
@@ -3412,27 +3451,27 @@ namespace playground
             projectVersion_ = v.number;
             projectLatest_ = p.latest().number;
             opens = ++projectOpens_;                             // the same version again too (landSave)
-            projectPreset_.clear();
+            projectPreset_ = preset != nullptr ? preset->name : std::string();
             projectFiles_ = d.files;
-            baseDials_ = v.dials;
+            baseDials_ = dials;
             if (v.midi.empty())
                 midiOpened_ = std::move(left);                   // what it leaves: no change of its own (saveVersion)
             else
                 midiOpened_.reset();
             coming_ = std::move(coming);                         // a session saved from now on plays it
-        }
-        projectDials_ = v.dials;
+            coming_.opens = opens;
+            unplayed_ = { true, 0, dials };                      // and a project's version keeps its dials, should its
+        }                                                        // program not compile
+        projectDials_ = dials;
         for (const projectstore::Answer& a : v.circuits)            // its netlists' answers, before it compiles
             circuits::restore(a.key, a.text);
-        if (!v.midi.empty())                                     // its MIDI learn's mappings, when it has some (a
-            learn_.setMappings(v.midi);                          // version with none leaves those there are)
         // The version as it was saved: compiled (its netlists' answers in, its program from its init), never a panel's
         // edit (Compiler.h).
         const uint64_t id = compiler_.request(d.files, false, [this](uint64_t asked) {
             dialsRequest_ = asked;
             bring();                                             // it plays its own dials from its first block
         });
-        comesWith(id);
+        comesWith(id, opens);
         syncChatOwner(how, opens, &p);                           // another project: its chats (or the chat goes along)
         return true;
     }
@@ -3464,10 +3503,13 @@ namespace playground
         return true;
     }
 
-    void Processor::comesWith(uint64_t request)
+    void Processor::comesWith(uint64_t request, uint64_t opens)
     {
         const std::lock_guard<std::mutex> lock(programMutex_);
+        if (coming_.opens != opens)
+            return;                                              // a state loaded since: its own are in their place
         coming_.request = request;
+        unplayed_.request = request;
     }
 
     void Processor::comesAt(const std::vector<projectstore::Dial>& dials)
@@ -3605,20 +3647,24 @@ namespace playground
         if (d.files.empty())
             return;
         Kept coming = comingOf(d.files, nullptr);
-        Assets samples = assetsNow();                            // outside programMutex_, as project() takes it
+        uint64_t opens = 0;
         {
+            const std::lock_guard<std::mutex> whole(wholeMutex_);
+            Assets samples = assetsNow();                        // outside programMutex_, as project() takes it
             const std::lock_guard<std::mutex> lock(programMutex_);
             draft_ = d;
             ++draftRevision_;                                    // the editor shows the new files
             projectName_.clear();
             projectVersion_ = projectLatest_ = 0;
-            ++projectOpens_;
+            opens = ++projectOpens_;
             projectPreset_.clear();
             projectFiles_ = d.files;                             // nothing to lose yet, as in a new instance
             projectAssets_ = std::move(samples);                 // the samples stay: the user's, for the next program
             baseDials_.clear();
             midiOpened_.reset();
             coming_ = std::move(coming);                         // a session saved from now on plays them
+            coming_.opens = opens;
+            unplayed_ = { true, 0, {} };
         }
         projectDials_.clear();
         dialsRequest_ = 0;
@@ -3629,7 +3675,7 @@ namespace playground
             defaultsRequest_ = asked;
             bring();
         });
-        comesWith(id);
+        comesWith(id, opens);
         userRun_.store(id);
         journal_.dialsNote(Journal::Who::user,
                            "started afresh from " + what + " (its files only, every dial at its default)");
@@ -3661,8 +3707,11 @@ namespace playground
         job.name = name;
         job.lead = lead;
         job.who = who;
-        for (bool whole = false; !whole;)
         {
+            const std::lock_guard<std::mutex> whole(wholeMutex_);    // (all of one state, one loading on another thread)
+            // MIDI learn's mappings; those a version with none left as they were (opening it) are no change of their own.
+            job.midi = projectstore::VersionMidi{ learn_.mappings() };
+            job.samples = assetsNow();
             {
                 const std::lock_guard<std::mutex> lock(programMutex_);
                 job.files = draft_.files;
@@ -3672,22 +3721,14 @@ namespace playground
                 job.opens = projectOpens_;
                 job.knownId = projectId_;
                 job.knownIdName = projectIdName_;
+                job.midi.inherited = midiOpened_ && *midiOpened_ == job.midi.mappings
+                                  && projectstore::sameName(projectstore::tidyName(name), projectName_);
             }
             job.dials = dialsDue(job.files);
-            const std::lock_guard<std::mutex> lock(programMutex_);
-            whole = projectOpens_ == job.opens;                  // (a state loaded between the two: its files with its dials)
         }
         // The self-test's answers for its netlists (fminus/Circuits.h), kept with the version.
         for (auto& [key, text] : circuits::answers().of(circuits::keysOf(job.files)))
             job.answers.push_back({ std::move(key), std::move(text) });
-        // MIDI learn's mappings; those a version with none left as they were (opening it) are no change of their own.
-        job.midi = projectstore::VersionMidi{ learn_.mappings() };
-        {
-            const std::lock_guard<std::mutex> lock(programMutex_);
-            job.midi.inherited = midiOpened_ && *midiOpened_ == job.midi.mappings
-                              && projectstore::sameName(projectstore::tidyName(name), projectName_);
-        }
-        job.samples = assetsNow();
         // A factory project is never written: its name, or a new project's while one is open, saves the user's own copy.
         if (isFactoryName(name) || (isFactoryName(job.open) && !projectstore::exists(name)))
         {
@@ -4010,11 +4051,11 @@ namespace playground
         abSessionLoaded();
         std::string project;
         int version = 0;
+        uint64_t opens = 0;
         std::vector<projectstore::Dial> dials;
-        for (bool whole = false; !whole;)                        // as takeSave takes them
         {
+            const std::lock_guard<std::mutex> whole(wholeMutex_);    // as takeSave takes them
             Sources files;
-            uint64_t opens = 0;
             {
                 const std::lock_guard<std::mutex> lock(programMutex_);
                 project = projectName_;
@@ -4023,8 +4064,6 @@ namespace playground
                 opens = projectOpens_;
             }
             dials = dialsDue(files);
-            const std::lock_guard<std::mutex> lock(programMutex_);
-            whole = projectOpens_ == opens;
         }
         if (project.empty())
         {
@@ -4048,8 +4087,11 @@ namespace playground
             journal_.note(*who, "saved preset \"" + projectstore::tidyName(preset) + "\"");
         {
             const std::lock_guard<std::mutex> lock(programMutex_);
-            projectPreset_ = projectstore::tidyName(preset);
-            baseDials_ = dials;
+            if (projectOpens_ == opens)                          // (else a state loaded meanwhile: its project's own stand)
+            {
+                projectPreset_ = projectstore::tidyName(preset);
+                baseDials_ = dials;
+            }
         }
         refreshPresets(true);
         return true;
@@ -4075,21 +4117,21 @@ namespace playground
         const uint64_t loads = loads_.load();
         abSessionLoaded();                                       // a state loaded since: no compile of before it is on
         bool open = false;                                       // its way for these dials to wait for
+        uint64_t opens = 0;
         Controls cs;
         std::array<std::vector<std::string>, kMaxControls> options;
         {
             const std::lock_guard<std::mutex> lock(programMutex_);
+            opens = projectOpens_;
             open = projectstore::sameName(projectName_, p->name);
             cs = controls_;
             options = panel_.options;
         }
         if (!open)
         {
-            // Its project's latest version first; the preset's dials over the version's once it compiled.
-            if (!openVersion(*p, p->latest(), why))
+            // Its project's latest version, the preset's dials over the version's once it compiled.
+            if (!openVersion(*p, p->latest(), why, ChatAgent::OwnerChange::open, pr))
                 return false;
-            projectDials_ = overlay(p->latest().dials, pr->dials);
-            comesAt(projectDials_);
         }
         else if (dialsRequest_ != 0)
         {
@@ -4106,8 +4148,13 @@ namespace playground
             journal_.dialsNote(*who, "applied preset \"" + pr->name + "\" of \"" + p->name + "\"");
         {
             const std::lock_guard<std::mutex> lock(programMutex_);
-            projectPreset_ = pr->name;
-            baseDials_ = open ? overlay(baseDials_, pr->dials) : overlay(p->latest().dials, pr->dials);
+            if (open && projectOpens_ == opens)                  // (else openVersion's part, or a state loaded meanwhile)
+            {
+                projectPreset_ = pr->name;
+                baseDials_ = overlay(baseDials_, pr->dials);
+                if (unplayed_.on)
+                    unplayed_.dials = overlay(unplayed_.dials, pr->dials);
+            }
         }
         refreshPresets(true);
         return true;
@@ -4249,13 +4296,16 @@ namespace playground
             Controls cs;
             std::array<std::vector<std::string>, kMaxControls> options;
             std::vector<projectstore::Dial> base;
+            std::optional<bool> own;                             // as project() says it
             {
                 const std::lock_guard<std::mutex> lock(programMutex_);
                 cs = controls_;
                 options = panel_.options;
                 base = baseDials_;
+                if (unplayed_.on)
+                    own = offBase(unplayed_.dials);
             }
-            out.edited = dialsRequest_ == 0 && !dialsAgainst(cs, options, base).second;
+            out.edited = dialsRequest_ == 0 && (own ? *own : !dialsAgainst(cs, options, base).second);
         }
         return out;
     }
