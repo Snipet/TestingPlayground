@@ -1,4 +1,4 @@
-// PROBE name=plugin.git timeout=300
+// PROBE name=plugin.git timeout=420
 //
 // plugin.git: the user's git run over a folder (plugin/Git.h) and the runner under it (plugin/Run.h). Everything
 // happens in the probe's sandbox (<prefix>PREFS_DIR/git): the remotes are bare repositories there, reached as file://
@@ -28,7 +28,7 @@
 //            another scheme, a plain path refused; through the helpers nothing is run (no marker, no remote added);
 //            git itself, given an ext:: address directly, refuses it (GIT_ALLOW_PROTOCOL, protocol.ext.allow)
 //   HOOKS    (POSIX) a repository's own hooks and the global core.hooksPath's do not run for commit or push, where
-//            plain git (the control) runs them
+//            plain git (the control) runs them; no run leaves the empty folder it had for them in the temporary folder
 //   NOGIT    find() of a path that is not there, of a file that is no git and of a program that is no git: none
 //            found, said; with no git the helpers refuse in words and make nothing; find() of the probe's git: its
 //            version
@@ -44,11 +44,19 @@
 //            dial of 1e39 (past a float) read as 0
 //   LINKS    the links file round-trips; a project renamed on disk keeps its link (by its id); on a full disk (DiskFaults.h)
 //            a link is refused in words and the file as it was; one that is there and does not open is not written over:
-//            the links read stand, and another's is there afterwards
+//            the links read stand, and another's is there afterwards; another process's write of the same size is seen, and
+//            kept by the next write here, though it came within the second, or (POSIX) shows the very same time; another
+//            process in the middle of a change (its lock, a FileLock of the probe's) is waited for, both changes there,
+//            past the wait refused in words; what one that ended mid-write left beside the file goes with the next write;
+//            a project's file copied in the file manager has no link, and is no way to the original's; a link disconnected,
+//            or made anew, while a push or a check runs stays so
 //   CONNECT  a commit a version, in order, with its note, its date and its trailer; the link; linked twice refused; a
 //            remote that is not empty refused and the folder it made gone; a folder there already left as it was (a
 //            new one beside it); a remote that cannot be reached and a cancel each leave nothing made; the Git folder
-//            a link: refused, nothing made through it; the user's ignore rules (*.wav, *.fm) leave no file out
+//            a link: refused, nothing made through it; the user's ignore rules (*.wav, *.fm) leave no file out; ended
+//            once the remote has taken the push (cancelled, with a stand-in for git that then goes on; a line that drops
+//            then; the links file held): nothing left, and Connect again links it and sends the version saved since; a
+//            commit of another's that came first: refused, then and pressed again, nothing left
 //   PROJECT_PUSH  only the new versions; nothing new is fine; a file in the working folder the plugin did not write left;
 //            a remote that moved: behind, nothing forced, the remote's head kept; the version saved after the newest was
 //            deleted goes; a file renamed in case alone is in the commit under its new name; another branch checked out in
@@ -58,7 +66,10 @@
 //            of the project's, or only as a version to push has them, adds none; a file the user's ignore rules cover
 //            kept and named, what an earlier build wrote there and no commit took let go; a tag of the branch's name; the
 //            version saved after an earlier build deleted the last one pushed; cancelled while git takes large samples in:
-//            the next press goes
+//            the next press goes; the working folder gone: made again from the remote by a push, and by a pull with the
+//            remote ahead, which brings that as a version; the remote not reached, or without a commit that went with the
+//            folder: nothing made, and what the words say works; by Keep mine and Take theirs it is not made again;
+//            another folder of its name left as it is
 //   CLONE    Add from Git: a project of its own (its own id) with the remote's files, linked; the other kind's and a
 //            repository with no project refused, the folder each made gone; a clone that fails leaves no folder; the
 //            user's clone.defaultRemoteName changes nothing; a file "-lead.fm" comes through
@@ -80,7 +91,11 @@
 //            pull found the sides apart is yours to both; a preset both changed kept twice; a merge the user made and
 //            committed in the folder taken as a version by the next press (the pull before it found the sides apart, or
 //            was refused as that merge was under way), and under a version saved since, the presets it brought kept;
-//            Cancel once the merge is saved as a version: its commit made and counted
+//            Cancel once the merge is saved as a version: its commit made and counted; the files beside the project (a licence,
+//            a README edited, one taken away there; notes and a guide edited here): both sides' changes in what each way
+//            makes, at the remote and in the folder, the kept side's of one both made, none of the other side's project
+//            files; one in the folder that is not committed in the way, a file named as one of their folders too, ignored by git
+//            or not: refused, nothing saved, the file left; over a side that reads as no project, none of its program files
 //   HELD     a colleague's commit (its .gitattributes changing no line end) with CR LF in program.fm, CR LF and a
 //            comment outside ASCII in lib.fm and a netlist in Latin-1 (a value's micro sign, one byte): pulled as the
 //            editor holds them, the words naming each; a version that changes program.fm alone notes that file alone and
@@ -129,6 +144,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <optional>
 #include <random>
 #include <string>
@@ -655,6 +671,308 @@ namespace
                  presetOf(d, "Bright") == (mine ? 222.0f : 5000.0f) && presetOf(d, "Bright 2") == (mine ? 5000.0f : 222.0f) ? 1 : 0, 1);
         }
 
+        // MERGE: the files beside the project (a licence, notes): what either side did to them is in what each way makes, the
+        // kept side's where both did, and none of the other side's project files; one in the folder that is not committed is not
+        // written over.
+        for (const bool mine : { true, false })
+        {
+            const std::string name = mine ? "BesideMine" : "BesideTheirs";
+            const std::string d = pair(name);
+            const auto put = [&](const std::string& project, const std::string& file, const std::string& text) {
+                writeFile(folderOf(project) / file, text);
+            };
+            use(storeC);
+            put(name, "guide.txt", "a guide\n");
+            put(name, "old.txt", "old\n");
+            save(name, "// one\n// two\n// three\n", "// lib 2\n");
+            gp::push(env, name);
+            use(storeD);
+            gp::pull(env, d);
+            use(storeC);
+            put(name, "LICENSE", "MIT\n");
+            put(name, "README.md", "# By C\n");
+            put(name, "docs/a, b.txt", "C's docs\n");
+            put(name, "both.txt", "C's\n");
+            put(name, "thing/inside.txt", "C's folder\n");
+            if (mine)
+                put(name, "Plan.txt", "C's\n");
+            fs::remove(folderOf(name) / "old.txt", ec);
+            ps::saveVersion(name, { { "program.fm", "// C says\n// two\n// three\n" }, { "lib.fm", "// lib 2\n" }, { "c.fm", "// c\n" } }, 0, dials);
+            gp::push(env, name);
+            use(storeD);
+            put(d, "notes.txt", "D's own\n");
+            put(d, "guide.txt", "D's guide\n");
+            put(d, "both.txt", "D's\n");
+            put(d, "thing", "D's file\n");                 // a folder's name there, and (mine) a file's in another case
+            if (mine)
+                put(d, "plan.txt", "D's\n");
+            ps::saveVersion(d, { { "program.fm", "// D says\n// two\n// three\n" }, { "lib.fm", "// lib 2\n" }, { "d.fm", "// d\n" } }, 0, dials);
+            const bool diverged = gp::pull(env, d).diverged;
+            if (mine)
+            {
+                put(d, "LICENSE", "D's, not committed\n");
+                const int was = latest(d).number;
+                const gp::Outcome refused = gp::keepMine(env, d);
+                std::printf("kept: not committed there \"%s\"\n", refused.words.c_str());
+                P.eq("merge.keep_mine_uncommitted", diverged && !refused.ok && refused.words.find("LICENSE") != std::string::npos && latest(d).number == was
+                                                        && readFile(folderOf(d) / "LICENSE") == "D's, not committed\n" && !linkOf(d).theirs.empty() ? 1 : 0, 1);
+                fs::remove(folderOf(d) / "LICENSE", ec);
+            }
+            // One that has the name of a folder C made: ignored by git, which would write over it with no word, then not,
+            // where it would stop with both sides saved.
+            {
+                const fs::path docs = folderOf(d) / "docs", rules = folderOf(d) / ".git" / "info" / "exclude";
+                const std::string had = readFile(rules);
+                const int was = latest(d).number;
+                bool held = diverged;
+                for (const char* rule : { "docs\n", "" })
+                {
+                    writeFile(rules, had + rule);
+                    writeFile(docs, "D's, not committed\n");
+                    const gp::Outcome refused = mine ? gp::keepMine(env, d) : gp::takeTheirs(env, d);
+                    std::printf("kept: a file named as a folder of theirs \"%s\"\n", refused.words.c_str());
+                    held = held && !refused.ok && refused.words.find("docs in the working folder") != std::string::npos && latest(d).number == was
+                        && readFile(docs) == "D's, not committed\n" && !linkOf(d).theirs.empty();
+                }
+                P.eq(mine ? "merge.keep_mine_folder_in_the_way" : "merge.take_theirs_folder_in_the_way", held ? 1 : 0, 1);
+                fs::remove(docs, ec);
+            }
+            const gp::Outcome o = mine ? gp::keepMine(env, d) : gp::takeTheirs(env, d);
+            const bool sent = gp::push(env, d).ok;
+            const auto at = [&](const std::string& path) { return textOf(bare(name), "main", path); };
+            const bool theirsThere = at("LICENSE") == "MIT\n" && at("README.md") == "# By C\n" && at("docs/a, b.txt") == "C's docs\n" && at("old.txt") == "(none)";
+            const bool oursThere = at("notes.txt") == "D's own\n" && at("guide.txt") == "D's guide\n";
+            const bool named = at("thing/inside.txt") == (mine ? "(none)" : "C's folder\n") && (!mine || (at("thing") == "D's file\n" && at("Plan.txt") == "(none)"));
+            const bool project = named && at("both.txt") == (mine ? "D's\n" : "C's\n") && at("c.fm") == (mine ? "(none)" : "// c\n")
+                              && at("d.fm") == (mine ? "// d\n" : "(none)") && at("program.fm") == latest(d).files[0].text;
+            const fs::path folder = folderOf(d);
+            const bool inFolder = readFile(folder / "LICENSE") == "MIT\n" && readFile(folder / "notes.txt") == "D's own\n" && !there(folder / "old.txt");
+            int index = 0;
+            for (const auto& e : fs::directory_iterator(folder / ".git", ec))
+                index += e.path().filename().string().find("playground") != std::string::npos ? 1 : 0;
+            std::printf("kept: beside the project \"%s\": theirs %d, ours %d, the project's %d, the folder's %d, %d left in .git\n", o.words.c_str(),
+                        theirsThere ? 1 : 0, oursThere ? 1 : 0, project ? 1 : 0, inFolder ? 1 : 0, index);
+            P.eq(mine ? "merge.keep_mine_beside" : "merge.take_theirs_beside",
+                 diverged && o.ok && sent && theirsThere && oursThere && inFolder && index == 0 ? 1 : 0, 1);
+            P.eq(mine ? "merge.keep_mine_whole" : "merge.take_theirs_whole", project ? 1 : 0, 1);
+        }
+
+        // MERGE: their side reads as no project (a damaged project.json): its program files and samples stay out of yours, its
+        // licence does not.
+        {
+            const std::string d = pair("Damaged");
+            use(storeC);
+            const fs::path f = folderOf("Damaged");
+            writeFile(f / "project.json", "{ damaged");
+            writeFile(f / "program.fm", "// theirs\n");
+            writeFile(f / "new.fm", "// theirs\n");
+            writeFile(f / "samples" / "theirs.wav", "theirs");
+            writeFile(f / "LICENSE", "MIT\n");
+            pg::git::commitAll(context(f), "By hand", 0, {});
+            pg::git::push(context(f), "origin", "main");
+            use(storeD);
+            save(d, "// D says\n");
+            const bool diverged = gp::pull(env, d).diverged;
+            const gp::Outcome refused = gp::takeTheirs(env, d), o = gp::keepMine(env, d);
+            const bool sent = gp::push(env, d).ok;
+            const auto at = [&](const char* path) { return textOf(bare("Damaged"), "main", path); };
+            std::printf("kept: their side no project \"%s\", then \"%s\"\n", refused.words.c_str(), o.words.c_str());
+            P.eq("merge.keep_mine_over_no_project", diverged && !refused.ok && o.ok && sent && at("new.fm") == "(none)" && at("samples/theirs.wav") == "(none)"
+                                                        && at("LICENSE") == "MIT\n" && at("program.fm") == "// D says\n" && at("project.json").size() > 20 ? 1 : 0, 1);
+        }
+
+        // CONNECT: ended once the remote had the push (cancelled; a line that drops then; the links file held by another
+        // process), nothing is linked, and Connect pressed again links it, with a version saved since; another's push that came
+        // first.
+        {
+            use(storeC);
+            const auto again = [&](const std::string& name, gp::Env first) {
+                save(name, "// first\n");
+                const std::string url = urlOf(name);
+                const int folders = childFolders(storeC / ps::kGitFolderName);
+                const gp::Outcome ended = gp::connect(first, name, url, "main");
+                fs::rename(root / "remotes" / "dropped.git", bare(name), ec);      // the line back
+                const bool nothing = !ended.ok && !ps::linkOf(ps::idOf(name)) && childFolders(storeC / ps::kGitFolderName) == folders
+                                  && textOf(bare(name), "main", "program.fm") == "// first\n";
+                save(name, "// second\n");
+                const gp::Outcome o = gp::connect(env, name, url, "main");
+                const gp::Outcome checked = gp::check(env, name);
+                std::printf("kept: Connect ended \"%s\", then \"%s\"\n", ended.words.c_str(), o.words.c_str());
+                return nothing && o.ok && checked.words.rfind("Up to date", 0) == 0 && textOf(bare(name), "main", "program.fm") == "// second\n"
+                    && pg::git::call(context(bare(name)), { "rev-list", "--count", "main" }).out == "2\n";
+            };
+#if !defined(_WIN32)
+            // A git whose push, once the remote took it, goes on for a while, or fails with the remote out of reach.
+            const fs::path marker = root / "late-pushed";
+            const auto pushing = [&](const char* file, const std::string& then) {
+                writeFile(root / file, "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = push ] && { '" + found.path + "' \"$@\"; " + then + "; }; done\nexec '"
+                                           + found.path + "' \"$@\"\n");
+                fs::permissions(root / file, fs::perms::owner_all, ec);
+                return (root / file).string();
+            };
+            std::atomic<bool> stop{ false }, over{ false };
+            gp::Env cut = env;
+            cut.git = pushing("late-git", "touch '" + marker.string() + "'; exec sleep 20");
+            cut.cancel = &stop;
+            std::thread watcher([&] {
+                while (!there(marker) && !over)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                stop = true;
+            });
+            const bool cancelled = again("Late", cut);
+            over = true;
+            watcher.join();
+            P.eq("connect.again_after_a_cancel", cancelled && there(marker) ? 1 : 0, 1);
+            gp::Env drops = env;
+            drops.git = pushing("dropping-git", "mv '" + bare("Dropped").string() + "' '" + (root / "remotes" / "dropped.git").string()
+                                                    + "'; echo 'fatal: the remote end hung up unexpectedly' >&2; exit 128");
+            P.eq("connect.again_after_a_drop", again("Dropped", drops) ? 1 : 0, 1);
+#else
+            probe::skip(P, "connect.again_after_a_cancel", "the slow git is a shell script (POSIX)");
+            probe::skip(P, "connect.again_after_a_drop", "the failing git is a shell script (POSIX)");
+#endif
+            {
+                std::unique_ptr<pg::files::FileLock> theirs;
+                gp::Env held = env;
+                held.doing = [&](const std::string& words) {
+                    if (words.rfind("Pushing", 0) == 0)
+                        theirs = std::make_unique<pg::files::FileLock>(storeC / ps::kLinksLockFile, 0);
+                };
+                env.doing = [&](const std::string&) { theirs.reset(); };
+                P.eq("connect.again_after_a_held_file", again("Held", held) ? 1 : 0, 1);
+                env.doing = nullptr;
+            }
+            save("Second", "// second\n");
+            const std::string url = urlOf("Second");
+            const fs::path elsewhere = root / "second-elsewhere";
+            pg::git::init(context(elsewhere), "main");
+            writeFile(elsewhere / "README.md", "# another's\n");
+            pg::git::commitAll(context(elsewhere), "First", 0, {});
+            pg::git::addRemote(context(elsewhere), "origin", url);
+            gp::Env during = env;
+            during.doing = [&](const std::string& words) {
+                if (words.rfind("Pushing", 0) == 0)
+                    pg::git::push(context(elsewhere), "origin", "main");
+            };
+            const int folders = childFolders(storeC / ps::kGitFolderName);
+            const gp::Outcome second = gp::connect(during, "Second", url, "main"), later = gp::connect(env, "Second", url, "main");
+            P.eq("connect.anothers_push_first", !second.ok && !later.ok && later.words.find("not empty") != std::string::npos
+                                                    && !ps::linkOf(ps::idOf("Second")) && childFolders(storeC / ps::kGitFolderName) == folders
+                                                    && textOf(bare("Second"), "main", "README.md") == "# another's\n" ? 1 : 0, 1);
+        }
+
+        // LINKS: a project's file copied in the file manager is a project of its own from its first press, never the original's
+        // link; a link removed, or made anew, while a press runs stays so.
+        {
+            const std::string d = pair("Copied");
+            use(storeC);
+            save("Copied", "// C says\n");
+            gp::push(env, "Copied");
+            use(storeD);
+            const ps::Link before = linkOf(d);
+            const auto copyTo = [&](const char* name) { fs::copy_file(storeD / (d + ps::kExtension), storeD / (std::string(name) + ps::kExtension), ec); };
+            copyTo("Copy A");
+            const gp::Outcome onCopy = gp::pull(env, "Copy A");
+            const bool stands = linkOf(d) == before;
+            const gp::Outcome onIt = gp::pull(env, d);
+            copyTo("Copy B");
+            const gp::Outcome off = gp::disconnect("Copy B");
+            copyTo("Copy C");
+            const gp::Outcome own = gp::connect(env, "Copy C", urlOf("CopyC"), "main");
+            std::printf("kept: on a copy \"%s\", then on the project \"%s\"\n", onCopy.words.c_str(), onIt.words.c_str());
+            P.eq("links.copy_has_its_own", !onCopy.ok && onCopy.words.find("not linked") != std::string::npos && stands && onIt.ok
+                                               && latest(d).files[0].text == "// C says\n" && !off.ok && own.ok
+                                               && linkOf(d).remote == before.remote && linkOf("Copy C").remote != before.remote ? 1 : 0, 1);
+
+            save(d, "// D says\n");
+            gp::Env during = env;
+            during.doing = [&](const std::string& words) {
+                if (words.rfind("Pushing", 0) == 0)
+                    gp::disconnect(d);
+            };
+            const ps::Link was = linkOf(d);
+            const gp::Outcome pushed = gp::push(during, d);
+            const bool gone = !ps::linkOf(ps::idOf(d));
+            ps::setLink(was);
+            ps::Link anew = was;
+            anew.remote = "https://example.invalid/me/else.git";
+            during.doing = [&](const std::string& words) {
+                if (words.rfind("Fetching", 0) == 0)
+                {
+                    ps::removeLink(was.id);
+                    ps::setLink(anew);
+                }
+            };
+            const gp::Outcome checked = gp::check(during, d);
+            std::printf("kept: disconnected as it pushed \"%s\", linked again %d\n", pushed.words.c_str(), gone ? 0 : 1);
+            P.eq("links.disconnect_stands", pushed.ok && gone && checked.ok && linkOf(d) == anew ? 1 : 0, 1);
+        }
+
+        // PROJECT_PUSH and PROJECT_PULL: the working folder gone (tidied away): made again from the remote, where it has what
+        // was committed there; else nothing is made, and what the words say works.
+        {
+            const std::string d = pair("Tidied");
+            const fs::path folder = folderOf(d), gitD = storeD / ps::kGitFolderName;
+            fs::remove_all(folder, ec);
+            save(d, "// two\n");
+            const gp::Outcome pushed = gp::push(env, d);
+            const bool made = pushed.ok && folderOf(d) == folder && readFile(folder / "program.fm") == "// two\n"
+                           && textOf(bare("Tidied"), "main", "program.fm") == "// two\n" && pushed.words.find("made again") != std::string::npos;
+            use(storeC);
+            gp::pull(env, "Tidied");
+            save("Tidied", "// three\n");
+            gp::push(env, "Tidied");
+            use(storeD);
+            fs::remove_all(folder, ec);
+            const gp::Outcome pulled = gp::pull(env, d);
+            std::printf("kept: the folder gone \"%s\" / \"%s\"\n", pushed.words.c_str(), pulled.words.c_str());
+            P.eq("project_push.folder_gone", made && pulled.ok && pulled.version == latest(d).number && latest(d).files[0].text == "// three\n"
+                                                 && latest(d).note.rfind("Pulled ", 0) == 0 && linkOf(d).behind == 0 ? 1 : 0, 1);
+            // The remote not to be reached: nothing left.
+            fs::remove_all(folder, ec);
+            const int folders = childFolders(gitD);
+            fs::rename(bare("Tidied"), root / "remotes" / "away.git", ec);
+            const gp::Outcome away = gp::check(env, d);
+            fs::rename(root / "remotes" / "away.git", bare("Tidied"), ec);
+            const bool none = !away.ok && childFolders(gitD) == folders && !there(folder) && gp::check(env, d).ok;
+            // Keep mine and Take theirs, which send the user to a Pull here: they reach no remote, and make none.
+            fs::remove_all(folder, ec);
+            const gp::Outcome keep = gp::keepMine(env, d), take = gp::takeTheirs(env, d);
+            std::printf("kept: gone, Keep mine \"%s\"\n", keep.words.c_str());
+            P.eq("project_push.folder_gone_to_settle", !keep.ok && !take.ok && !there(folder) && keep.words.find("Pull makes it again") != std::string::npos
+                                                           && take.words == keep.words ? 1 : 0, 1);
+            // A commit of its own that never reached the remote.
+            use(storeC);
+            save("Tidied", "// four\n");
+            gp::push(env, "Tidied");
+            use(storeD);
+            save(d, "// mine\n");
+            const bool behind = gp::push(env, d).behind;
+            const ps::Link before = linkOf(d);
+            fs::remove_all(folder, ec);
+            const gp::Outcome lost = gp::pull(env, d);
+            const bool nothing = !lost.ok && childFolders(gitD) == folders && linkOf(d) == before;
+            const bool works = lost.words.find("Disconnect, then Connect to an empty") != std::string::npos && gp::disconnect(d).ok
+                            && gp::connect(env, d, urlOf("Tidied2"), "main").ok && textOf(bare("Tidied2"), "main", "program.fm") == "// mine\n";
+            // The same with the two sides found apart, where the card has no Pull.
+            const std::string e = pair("Apart");
+            const bool divergedToo = apart("Apart", e);
+            fs::remove_all(folderOf(e), ec);
+            const gp::Outcome kept = gp::keepMine(env, e);
+            const bool said = divergedToo && !kept.ok && !there(folderOf(e)) && kept.words.find("Disconnect, then Connect to an empty") != std::string::npos;
+            // Something else in its place is never followed or cloned over.
+            fs::remove_all(folderOf(d), ec);
+            writeFile(folderOf(d) / "keep.txt", "the user's\n");
+            const gp::Outcome taken = gp::check(env, d);
+            const bool left = readFile(folderOf(d) / "keep.txt") == "the user's\n" && !there(folderOf(d) / ".git");
+            fs::remove_all(folderOf(d), ec);
+            std::printf("kept: gone with a commit \"%s\"; another folder there \"%s\"\n", lost.words.c_str(), taken.words.c_str());
+            P.eq("project_push.folder_gone_unreached", none ? 1 : 0, 1);
+            P.eq("project_push.folder_gone_with_commits", behind && nothing && works && said ? 1 : 0, 1);
+            P.eq("project_push.folder_not_ours", !taken.ok && left && taken.words.find("With nothing of its name there") != std::string::npos
+                                                      && gp::pull(env, d).ok ? 1 : 0, 1);
+        }
+
         // MERGE: merged by hand in the folder and committed there: after a pull that found the sides apart, with nothing saved
         // since and with a version since (and a preset C changed); then begun there before any pull, which is refused.
         for (const int how : { 0, 1, 2 })
@@ -981,6 +1299,77 @@ namespace
             }
             else
                 probe::skip(P, "links.unreadable_not_replaced", no);
+            // Another process writes the file with this one's size: within the second of the time this one read it at, then
+            // (POSIX, by its identity) at the very same time. Each is seen, and not written back over by the next write here.
+            {
+                const auto theyWrite = [&](int committed, fs::file_time_type at) {
+                    std::string text = readFile(linksFile);
+                    const std::size_t from = text.find("\"committed\": ") + 13;
+                    text.replace(from, 1, std::to_string(committed));
+                    const fs::path temp = storeA / "theirs.tmp";
+                    writeFile(temp, text);
+                    fs::last_write_time(temp, at, ec);
+                    fs::rename(temp, linksFile, ec);
+                };
+                const auto committed = [&] { return ps::linkOf(id) ? ps::linkOf(id)->committed : -1; };
+                const auto second = std::chrono::time_point_cast<std::chrono::seconds>(fs::file_time_type::clock::now() - std::chrono::seconds(10));
+                theyWrite(1, second);
+                const int first = committed();
+                theyWrite(2, second + std::chrono::milliseconds(1));
+                const int within = committed();
+#if !defined(_WIN32)
+                theyWrite(3, second + std::chrono::milliseconds(1));
+                const int same = committed(), wanted = 3;
+#else
+                const int same = within, wanted = 2;     // no identity there: a time of 100 ns
+#endif
+                const bool kept = ps::setLink(other);
+                std::printf("links: another process's %d, %d and %d read, and after a write here %d\n", first, within, same, committed());
+                P.eq("links.others_write_seen", first == 1 && within == 2 && same == wanted ? 1 : 0, 1);
+                P.eq("links.others_write_kept", kept && committed() == wanted && ps::linkOf(other.id) ? 1 : 0, 1);
+                ps::removeLink(other.id);
+            }
+            // Another process in the middle of a change as this one keeps a link: this one waits, and both changes are there.
+            {
+                const std::string third = "9d2f4e2a-0b3c-4d5e-8f90-123456789abc";
+                bool both = false;
+                for (int go = 0; go < 8 && !both; ++go)
+                {
+                    bool mine = false;
+                    auto theirs = std::make_unique<pg::files::FileLock>(storeA / ps::kLinksLockFile, 0);
+                    std::string text = readFile(linksFile);
+                    const auto t0 = std::chrono::steady_clock::now();
+                    std::thread keeper([&] { mine = ps::setLink(other); });
+                    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+                    text.insert(text.find("\"links\": [") + 10, "{\"id\": \"" + third + "\", \"folder\": \"Third\", \"branch\": \"main\"}, ");
+                    const bool wrote = theirs->held() && pg::files::write(linksFile, text);
+                    theirs.reset();
+                    const auto held = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+                    keeper.join();
+                    both = wrote && mine && ps::linkOf(id) && ps::linkOf(other.id) && ps::linkOf(third);
+                    std::printf("links: held %lld ms, kept %d\n", static_cast<long long>(held), mine ? 1 : 0);
+                    // Refused, rightly, only when this thread was put aside while it held the lock: that try says nothing.
+                    if (mine || held < 1000)
+                        break;
+                }
+                P.eq("links.two_processes", both ? 1 : 0, 1);
+                std::string heldWhy;
+                bool removed = true;
+                {
+                    const pg::files::FileLock theirs(storeA / ps::kLinksLockFile, 0);
+                    removed = ps::removeLink(third, &heldWhy);
+                }
+                std::printf("links: held \"%s\"\n", heldWhy.c_str());
+                P.eq("links.held_refused", !removed && heldWhy.find("another copy of the plugin") != std::string::npos && ps::linkOf(third) ? 1 : 0, 1);
+                // What a process that ended in the middle of a write left beside it goes with the next write; nothing else does.
+                const fs::path left = storeA / ".git-links.json.0123456789abcdef.saving", notes = storeA / ".git-links.json.notes.saving";
+                writeFile(left, "half of it");
+                writeFile(notes, "the user's");
+                ps::removeLink(third);
+                ps::removeLink(other.id);
+                P.eq("links.left_beside", !there(left) && there(notes) && !ps::linkOf(third) && ps::linkOf(id) ? 1 : 0, 1);
+                fs::remove(notes, ec);
+            }
             ps::removeLink(id);
             P.eq("links.removed", ps::linkOf(id).has_value() ? 0 : 1, 1);
         }
@@ -1813,6 +2202,10 @@ PROBE(plugin, git)
     std::error_code ec;
     fs::remove_all(root, ec);
     fs::create_directories(root, ec);
+    // The temporary folder is the probe's own (the last row of HOOKS looks at what is left in it).
+    const fs::path temporary = root / "tmp";
+    fs::create_directories(temporary, ec);
+    const probe::EnvPath tmpdir("TMPDIR", pg::files::utf8Of(temporary)), tmp("TMP", pg::files::utf8Of(temporary));
 
     // git's configuration: the probe's files alone; the committer by environment.
     const fs::path home = root / "home";
@@ -2350,5 +2743,11 @@ PROBE(plugin, git)
     projectRows(P, root, found);
     jobRows(P, root, found);
     rememberedRows(P, root, found);
+
+    // HOOKS: every run above had an empty folder for its hooks, and none is left.
+    int left = 0;
+    for (const auto& e : fs::directory_iterator(temporary, ec))
+        left += pg::files::utf8Of(e.path().filename()).find("git-hooks-") != std::string::npos ? 1 : 0;
+    P.eq("hooks.no_folder_left", left, 0);
     return P.finish();
 }

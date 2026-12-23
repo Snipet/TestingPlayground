@@ -24,11 +24,11 @@ namespace playground::projectstore
             std::vector<Link> links;
         };
 
-        // The file as last read or written (its path, time and size), so links() reads it only when it changed; one
-        // writer at a time in this process.
+        // The file as last read or written (its path and its look), so links() reads it only when it changed; one writer at
+        // a time in this process.
         std::mutex linksMutex;
         std::string cachedPath;
-        juce::int64 cachedModified = -1, cachedSize = -1;
+        files::Look cachedLook;
         LinksFile cached;
         std::atomic<uint64_t> revision{ 1 };
 
@@ -43,6 +43,26 @@ namespace playground::projectstore
         juce::File linksFile() { return directory().getChildFile(kLinksFile); }
 
         std::string unreadWords() { return "cannot read " + linksFile().getFullPathName().toStdString() + " now: try again"; }
+
+        // One writer among the processes that share the folder too: the file is read, changed and written under this lock,
+        // taken before linksMutex, so that the message thread's reads never wait for another process. Waited for `waitMs` at
+        // most; a folder that has none is written as if this process were alone.
+        class Writing
+        {
+        public:
+            explicit Writing(int waitMs) : lock_(files::pathOf(directory().getChildFile(kLinksLockFile).getFullPathName().toStdString()), waitMs) {}
+            bool busy(std::string* why) const
+            {
+                if (lock_.busy())
+                    fail(why, "another copy of the plugin is writing in the projects' folder: try again");
+                return lock_.busy();
+            }
+            bool held() const noexcept { return lock_.held(); }
+
+        private:
+            files::FileLock lock_;
+        };
+        constexpr int kPressWaitMs = 2000;               // what a press did is worth waiting for: on git's thread
 
         // A working folder's name: one part, no link out of the Git folder.
         bool validFolder(const std::string& f)
@@ -155,14 +175,12 @@ namespace playground::projectstore
         // may be written over it (every link is in it).
         LinksFile readLocked(bool* unread = nullptr)
         {
-            const juce::File f = linksFile();
-            const std::string path = f.getFullPathName().toStdString();
-            const bool there = f.existsAsFile();
-            const juce::int64 modified = there ? f.getLastModificationTime().toMilliseconds() : 0, size = there ? f.getSize() : 0;
-            if (cachedPath == path && cachedModified == modified && cachedSize == size)
+            const std::string path = linksFile().getFullPathName().toStdString();
+            const files::Look look = files::lookAt(files::pathOf(path));
+            if (cachedPath == path && cachedLook == look)
                 return cached;
             LinksFile read;
-            if (there && size < 4 * 1024 * 1024)
+            if (look.there && look.size < 4 * 1024 * 1024)
             {
                 const std::optional<std::string> text = files::readWhole(files::pathOf(path));
                 if (!text && !files::missing(files::pathOf(path)))
@@ -174,25 +192,20 @@ namespace playground::projectstore
                 read = parse(json::parse(str(text.value_or(std::string()))));
             }
             cachedPath = path;
-            cachedModified = modified;
-            cachedSize = size;
+            cachedLook = look;
             cached = read;
             revision.fetch_add(1, std::memory_order_acq_rel);
             return read;
         }
 
-        bool writeLocked(LinksFile f, std::string* why)
+        bool writeLocked(LinksFile f, const Writing& writing, std::string* why)
         {
             for (Link& l : f.links)
                 if (l.recent.size() > kRecentCommits)
                     l.recent.resize(kRecentCommits);
-            const juce::File dir = directory();
-            if (!dir.isDirectory() && !dir.createDirectory())
-            {
-                fail(why, "cannot make the folder " + dir.getFullPathName().toStdString());
-                return false;
-            }
             const juce::File target = linksFile();
+            if (writing.held())
+                files::removeLeft(files::pathOf(directory().getFullPathName().toStdString()), kLinksFile);
             std::string json = juce::JSON::toString(varOf(f)).toStdString();
             std::erase(json, '\r');                      // JUCE's line ends: LF alone
             // FileReplace.h: written whole or not at all, a reader on Windows (another instance's look) waited out.
@@ -202,11 +215,33 @@ namespace playground::projectstore
                 return false;
             }
             cachedPath = target.getFullPathName().toStdString();
-            cachedModified = target.getLastModificationTime().toMilliseconds();
-            cachedSize = target.getSize();
+            cachedLook = files::lookAt(files::pathOf(cachedPath));
             cached = std::move(f);
             revision.fetch_add(1, std::memory_order_acq_rel);
             return true;
+        }
+
+        // The links as the file has them now, changed by `change` (false: nothing to write) and written again, whole.
+        template <typename Change>
+        bool update(int waitMs, std::string* why, Change&& change)
+        {
+            const Writing writing(waitMs);
+            if (writing.busy(why))
+                return false;
+            const std::lock_guard<std::mutex> lock(linksMutex);
+            bool unread = false;
+            LinksFile f = readLocked(&unread);
+            if (unread)
+            {
+                fail(why, unreadWords());
+                return false;
+            }
+            return !change(f) || writeLocked(std::move(f), writing, why);
+        }
+
+        std::vector<Link>::iterator find(LinksFile& f, std::string_view id)
+        {
+            return std::find_if(f.links.begin(), f.links.end(), [&](const Link& l) { return l.id == id; });
         }
     }
 
@@ -236,41 +271,44 @@ namespace playground::projectstore
             fail(why, "a link needs a project's id, a folder and a branch");
             return false;
         }
-        const std::lock_guard<std::mutex> lock(linksMutex);
-        bool unread = false;
-        LinksFile f = readLocked(&unread);
-        if (unread)
+        const juce::File dir = directory();
+        if (!dir.isDirectory() && !dir.createDirectory())
         {
-            fail(why, unreadWords());
+            fail(why, "cannot make the folder " + dir.getFullPathName().toStdString());
             return false;
         }
-        const auto it = std::find_if(f.links.begin(), f.links.end(), [&](const Link& l) { return l.id == link.id; });
-        if (it != f.links.end())
-        {
-            if (*it == link)
-                return true;
+        return update(kPressWaitMs, why, [&](LinksFile& f) {
+            const auto it = find(f, link.id);
+            if (it == f.links.end())
+                f.links.push_back(link);
+            else if (*it == link)
+                return false;
+            else
+                *it = link;
+            return true;
+        });
+    }
+
+    bool updateLink(const Link& link, std::string* why)
+    {
+        return update(kPressWaitMs, why, [&](LinksFile& f) {
+            const auto it = find(f, link.id);
+            if (it == f.links.end() || it->folder != link.folder || it->remote != link.remote || it->branch != link.branch || *it == link)
+                return false;
             *it = link;
-        }
-        else
-            f.links.push_back(link);
-        return writeLocked(std::move(f), why);
+            return true;
+        });
     }
 
     bool removeLink(std::string_view id, std::string* why)
     {
-        const std::lock_guard<std::mutex> lock(linksMutex);
-        bool unread = false;
-        LinksFile f = readLocked(&unread);
-        if (unread)
-        {
-            fail(why, unreadWords());
-            return false;
-        }
-        const auto it = std::find_if(f.links.begin(), f.links.end(), [&](const Link& l) { return l.id == id; });
-        if (it == f.links.end())
+        return update(files::kWaitMs, why, [&](LinksFile& f) {
+            const auto it = find(f, id);
+            if (it == f.links.end())
+                return false;
+            f.links.erase(it);
             return true;
-        f.links.erase(it);
-        return writeLocked(std::move(f), why);
+        });
     }
 
     uint64_t linksRevision()
@@ -288,12 +326,12 @@ namespace playground::projectstore
 
     void dropLegacyGitPath()
     {
-        const std::lock_guard<std::mutex> lock(linksMutex);
-        bool unread = false;
-        LinksFile f = readLocked(&unread);
-        if (unread || f.git.empty())
+        if (legacyGitPath().empty())
             return;
-        f.git.clear();                                   // taken over by plugin/GitRecord.h: one truth
-        (void)writeLocked(std::move(f), nullptr);
+        (void)update(0, nullptr, [](LinksFile& f) {      // held by another process now: at the next look
+            const bool there = !f.git.empty();
+            f.git.clear();                               // taken over by plugin/GitRecord.h: one truth
+            return there;
+        });
     }
 }

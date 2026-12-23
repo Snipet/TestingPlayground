@@ -9,7 +9,9 @@
 // of that name is there already: never one that was there), a normal repository the user may also open elsewhere; its
 // tree is ProjectTree.h's. Nothing is deleted that this call did not make: Connect and Add from Git remove their folder
 // only when this very call made it and then failed (a refused remote, a clone that is no project); the Git folder that
-// is a link, or a working folder that is one, is refused, never followed. A write of the tree removes only what the
+// is a link, or a working folder that is one, is refused, never followed. One that is gone (tidied away) is made again by
+// the next Push, Pull or Check, a clone of the remote at the link's commit; when the remote has not that commit nothing is
+// made, and the words say what works. A write of the tree removes only what the
 // plugin's own last write of that project listed (Link::written), and nothing is written over a file of the project's that
 // was changed or made in the folder and not committed there: it is named, and the press refused (Link::uncommitted keeps
 // what the plugin wrote for a commit that failed, which is no such change). Every operation of a linked project's begins
@@ -28,7 +30,9 @@
 // never left half-moved.
 //
 //   connect  a commit a kept version, oldest first (its note the message, its save the date, a Playground-Version
-//            trailer), the remote added, its branch looked at (one with commits refused: not empty), then pushed
+//            trailer), the remote added, its branch looked at (one with commits that are none of these is refused: not
+//            empty), then pushed. The commits of a project as it was are the same again, so a Connect that ended once the
+//            remote had its push (Cancel, a line that dropped) is pressed again
 //   push     a commit a version newer than the one last committed, then the push (never forced: a remote that moved
 //            is "behind: pull first", its counts fetched)
 //   pull     fetch, then nothing new, or a fast-forward: the remote's tree read from the fetched commit (nothing in the
@@ -40,6 +44,10 @@
 //   check    fetch, and the counts
 //   add      a clone into a new folder, its tree added as a new project (a number after a name taken), linked
 //   disconnect  the link removed; the folder stays
+//
+// A press belongs to the project it was given: a copy of its file made in the file manager has the same id until it gets
+// one of its own (ProjectStore.h's idOf, asked first), and is not linked. A press that ends writes its link only over the
+// one it began with (ProjectStore.h's updateLink), so a Disconnect in another window meanwhile stands.
 #pragma once
 
 #include "plugin/Git.h"
@@ -94,7 +102,10 @@ namespace playground::gitprojects
     // Each first commits the versions saved since the two sides were found apart, so yours is the newest of them.
     // keepMine: their side saved as a version ("Theirs, <sha7>"), yours saved on top again ("Mine, kept over <sha7>"), and
     // a merge commit of your tree over both. takeTheirs: their side saved as the newest version ("Took theirs, <sha7>"),
-    // yours staying the version before, and a merge commit of their tree. Each saves first, then makes the commit in the
+    // yours staying the version before, and a merge commit of their tree. The tree is a side's for the project's files
+    // alone: of the others in the repository (a licence, notes) each side's changes are in it, the kept side's where both
+    // changed one, and one of the user's in the folder that it would write over (or that has the name of a folder it
+    // brings) and that is not committed there is named, the press refused with nothing saved. Each saves first, then makes the commit in the
     // object store and fast-forwards the folder to it: cut off between, the versions are saved and the link still says
     // diverged, so pressing it again finishes it (the folder, never left half-merged, needs nothing cleared). theirsOf:
     // their side read from the fetched commit, in memory, for COMPARE (nothing written).

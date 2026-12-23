@@ -183,15 +183,8 @@ namespace playground::projectstore
         // writing one.
         void removeLeftBeside()
         {
-            if (folderLock == nullptr || !folderLock->held())
-                return;
-            std::error_code ec;
-            for (std::filesystem::directory_iterator it(pathOf(directory()), ec), end; !ec && it != end; it.increment(ec))
-                if (files::isBeside(files::utf8Of(it->path().filename()), kExtension))
-                {
-                    std::error_code e;
-                    std::filesystem::remove(it->path(), e);
-                }
+            if (folderLock != nullptr && folderLock->held())
+                files::removeLeft(pathOf(directory()), kExtension);
         }
 
         // The file of the project named so: the one spelt so, else one of the name in another case (a disk that tells
@@ -1803,12 +1796,12 @@ namespace playground::projectstore
     {
         constexpr const char* kViewFormat = "funk-playground-projects-view";
 
-        // The view's file as last read or written (its path, time and size), so view() reads it only when it changed.
+        // The view's file as last read or written (its path and its look), so view() reads it only when it changed.
         std::mutex viewMutex;
         struct ViewCache
         {
             std::string path;
-            juce::int64 modified = -1, size = -1;
+            files::Look look;
             View view;
         };
         ViewCache viewCache;
@@ -1869,20 +1862,19 @@ namespace playground::projectstore
         // read stands, and the file is read again at the next call.
         View viewNow(bool* unread)
         {
-            const juce::File f = viewFile();
-            const std::string path = f.getFullPathName().toStdString();
-            const bool there = f.existsAsFile();
-            const juce::int64 modified = there ? f.getLastModificationTime().toMilliseconds() : 0, size = there ? f.getSize() : 0;
+            const std::string path = viewFile().getFullPathName().toStdString();
+            const std::filesystem::path file = files::pathOf(path);
+            const files::Look look = files::lookAt(file);
             {
                 const std::lock_guard<std::mutex> lock(viewMutex);
-                if (viewCache.path == path && viewCache.modified == modified && viewCache.size == size)
+                if (viewCache.path == path && viewCache.look == look)
                     return viewCache.view;
             }
             View v;
-            if (there && size < 1024 * 1024)
+            if (look.there && look.size < 1024 * 1024)
             {
-                const std::optional<std::string> text = files::readWhole(pathOf(f));
-                if (!text && !files::missing(pathOf(f)))
+                const std::optional<std::string> text = files::readWhole(file);
+                if (!text && !files::missing(file))
                 {
                     if (unread != nullptr)
                         *unread = true;
@@ -1892,8 +1884,34 @@ namespace playground::projectstore
                 v = viewOf(json::parse(str(text.value_or(std::string()))));
             }
             const std::lock_guard<std::mutex> lock(viewMutex);
-            viewCache = { path, modified, size, v };
+            viewCache = { path, look, v };
             return v;
+        }
+
+        // What `mine` changed of `before`, over `now`: what another process changed of it meanwhile stays.
+        View changedOver(const View& before, const View& mine, View now)
+        {
+            const auto list = [](const std::vector<std::string>& was, const std::vector<std::string>& is, std::vector<std::string>& over) {
+                const auto has = [](const std::vector<std::string>& in, const std::string& s) {
+                    return std::any_of(in.begin(), in.end(), [&](const std::string& x) { return sameName(x, s); });
+                };
+                over.erase(std::remove_if(over.begin(), over.end(), [&](const std::string& s) { return has(was, s) && !has(is, s); }), over.end());
+                for (const std::string& s : is)
+                    if (!has(was, s) && !has(over, s))
+                        over.push_back(s);
+            };
+            list(before.favourites, mine.favourites, now.favourites);
+            list(before.folded, mine.folded, now.folded);
+            if (mine.search != before.search)
+                now.search = mine.search;
+            if (mine.tag != before.tag)
+                now.tag = mine.tag;
+            if (mine.order != before.order || mine.reversed != before.reversed)
+            {
+                now.order = mine.order;
+                now.reversed = mine.reversed;
+            }
+            return now;
         }
     }
 
@@ -1901,21 +1919,47 @@ namespace playground::projectstore
 
     bool setView(const View& wanted, std::string* why)
     {
-        const View v = tidyView(wanted);
+        View v = tidyView(wanted);
+        const juce::File target = viewFile();
+        const auto unreadable = [&](bool unread) {
+            if (unread)
+                fail(why, "cannot read " + target.getFullPathName().toStdString() + " now: try again");
+            return unread;                               // never written over: its stars are in it
+        };
+        std::optional<View> before;                      // the view `wanted` was made from: as this process last read it
+        {
+            const std::lock_guard<std::mutex> lock(viewMutex);
+            if (viewCache.path == target.getFullPathName().toStdString())
+                before = viewCache.view;
+        }
         bool unread = false;
         if (v == viewNow(&unread))
             return true;
-        if (unread)
-        {
-            fail(why, "cannot read " + viewFile().getFullPathName().toStdString() + " now: try again");
-            return false;                                // never written over: its stars are in it
-        }
+        if (unreadable(unread))
+            return false;
         const juce::File dir = directory();
         if (!dir.isDirectory() && !dir.createDirectory())
         {
             fail(why, "cannot make the folder " + dir.getFullPathName().toStdString());
             return false;
         }
+        // The view as it is now, read, changed and written under its lock, waited for as the projects' is (a star is a press
+        // on the message thread); a folder that has none is written as if this process were alone.
+        const files::FileLock lock(pathOf(dir.getChildFile(kViewLockFile)), files::kWaitMs);
+        if (lock.busy())
+        {
+            fail(why, "another copy of the plugin is writing in the projects' folder: try again");
+            return false;
+        }
+        const View now = viewNow(&unread);
+        if (unreadable(unread))
+            return false;
+        if (before && now != *before)
+            v = tidyView(changedOver(*before, v, now));
+        if (v == now)
+            return true;
+        if (lock.held())
+            files::removeLeft(pathOf(dir), kViewFile);
         auto* root = new juce::DynamicObject();
         root->setProperty("format", kViewFormat);
         root->setProperty("version", 1);
@@ -1926,7 +1970,6 @@ namespace playground::projectstore
         root->setProperty("sort", orderWord(v.order));
         if (v.reversed)
             root->setProperty("reverse", true);
-        const juce::File target = viewFile();
         std::string json = juce::JSON::toString(juce::var(root)).toStdString();
         std::erase(json, '\r');                          // LF alone, as a project's file
         if (!files::write(pathOf(target), json))
@@ -1934,8 +1977,8 @@ namespace playground::projectstore
             fail(why, "cannot write " + target.getFullPathName().toStdString());
             return false;
         }
-        const std::lock_guard<std::mutex> lock(viewMutex);
-        viewCache = { target.getFullPathName().toStdString(), target.getLastModificationTime().toMilliseconds(), target.getSize(), v };
+        const std::lock_guard<std::mutex> one(viewMutex);
+        viewCache = { target.getFullPathName().toStdString(), files::lookAt(pathOf(target)), v };
         return true;
     }
 

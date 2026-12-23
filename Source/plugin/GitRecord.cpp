@@ -27,7 +27,6 @@
 #else
 #include <fcntl.h>
 #include <sys/file.h>
-#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -140,39 +139,9 @@ namespace playground::gitrecord
 
         // ---- the record ------------------------------------------------------------------------------------------
 
-        // A file's look: its size, time and identity (Linux before 6.13 moves a file's time by the kernel's tick, so a
-        // rename of a new file in is told by its identity too).
-        struct Look
-        {
-            bool there = false;
-            std::uintmax_t size = 0;
-            int64_t time = 0;
-            uint64_t id = 0;
-            bool operator==(const Look&) const = default;
-        };
-
-        Look lookAt(const fs::path& p)
-        {
-            Look l;
-            std::error_code ec;
-            const std::uintmax_t size = fs::file_size(p, ec);
-            if (ec)
-                return l;
-            l.there = true;
-            l.size = size;
-            const auto t = fs::last_write_time(p, ec);
-            l.time = ec ? 0 : static_cast<int64_t>(t.time_since_epoch().count());
-#if !defined(_WIN32)
-            struct stat st {};
-            if (::stat(p.c_str(), &st) == 0)
-                l.id = static_cast<uint64_t>(st.st_ino);
-#endif
-            return l;
-        }
-
         std::mutex recordMutex;                  // the cache below; one writer in this process
         std::string cachedFile;
-        Look cachedLook;
+        files::Look cachedLook;                  // the file as it was then
         juce::var cachedRoot;                    // the file's JSON as last read or written (unknown fields kept)
         std::atomic<uint64_t> revisionCount{ 1 };
 
@@ -200,7 +169,7 @@ namespace playground::gitrecord
         {
             const fs::path p = fileNow();
             const std::string name = files::utf8Of(p);
-            const Look l = lookAt(p);
+            const files::Look l = files::lookAt(p);
             if (name == cachedFile && l == cachedLook)
                 return cachedRoot;
             const std::optional<std::string> text = l.there ? readFile(p) : std::nullopt;
@@ -285,7 +254,7 @@ namespace playground::gitrecord
                     return false;
                 }
                 cachedFile = files::utf8Of(p);
-                cachedLook = lookAt(p);
+                cachedLook = files::lookAt(p);
                 cachedRoot = root;
                 revisionCount.fetch_add(1, std::memory_order_acq_rel);
             }

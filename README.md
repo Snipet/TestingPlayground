@@ -1051,7 +1051,7 @@ To add one, add a file there whose first line is `// <Title>: what it is`.
   outside the card closes it as **Close** does (nothing saved or opened, a question it was asking withdrawn), and the
   click goes no further. The stars, the groups folded, the search, the tag and the order are this Mac's: every instance and the
   explorer show the same, kept in a hidden file in the projects' folder (`.projects-view.json`) as they change (the search as the card
-  closes; what another instance changed meanwhile stays).
+  closes; what another instance or another host changed meanwhile stays).
   Categories stay in each project's file (no folders on disk: a project's name is its file's, unique in the one
   folder, so moving files between folders would let two projects share a name and make a category change a move).
   The field names what **Save** saves: a project (a
@@ -1164,7 +1164,7 @@ To add one, add a file there whose first line is `// <Title>: what it is`.
   address (`https://...`, `ssh://...` or `you@host:path`) and a branch (`main` unless you say), and **Connect** makes a
   working folder, one commit for each version the project keeps (its note the message, its save time the date, a
   `Playground-Version: N` trailer), and pushes them: an empty repository only (one with commits is refused: use **Add
-  from Git**). Linked, the card shows the remote and branch, what there is to do ("3 versions to push", "2 commits to
+  from Git**; a Connect that was cut off as it pushed can be pressed again). Linked, the card shows the remote and branch, what there is to do ("3 versions to push", "2 commits to
   pull", "Up to date, checked 14:02"), the folder and the last eight commits. **Push** commits each version saved since
   and pushes, never forcing: when the remote has moved it says so ("pull first") and pushes nothing. **Pull** fetches
   and, when only the remote moved, reads the remote's project from its commit (one that is not a project of this
@@ -1176,7 +1176,9 @@ To add one, add a file there whose first line is `// <Title>: what it is`.
   cannot merge them, and the card offers three ways, none of which loses anything: **Keep mine** (their side saved as a
   version, yours again on top of it, and a merge commit of yours), **Take theirs** (their side saved as the newest
   version, yours the one before) and **Compare...**, the Compare card with your newest version against theirs, read
-  from the remote's commit and shown from memory (no Open or A/B for it): nothing is written until you choose. A merge
+  from the remote's commit and shown from memory (no Open or A/B for it): nothing is written until you choose. The
+  files in the repository that are not the project's (a licence, your notes) keep both sides' changes whichever you
+  choose; where both changed one, it is the kept side's. A merge
   you left under way in the folder yourself is never touched: finish or abort it there first. What you commit in the
   folder yourself (that merge, an edit, a `git pull`) is taken in by the next button you press, as a version ("From the
   working folder, 1a2b3c4: ..."); a version you saved in the plugin meanwhile goes on top of it again, and the press
@@ -1205,11 +1207,15 @@ To add one, add a file there whose first line is `// <Title>: what it is`.
   Connect or an Add that fails removes only the folder it made itself. A file of the project's that you changed in the
   folder and did not commit there is never written over: the card names it, and you commit or undo it first. Nor is an
   uncommitted file of your own there that has the name of one a version brings, ignored by git or not: you move or
-  rename it. The folder stays on the linked branch: with another checked out, the card says so and does nothing. Your
+  rename it. The folder stays on the linked branch: with another checked out, the card says so and does nothing. One
+  you deleted is made again from the repository by the next Push, Pull or Check, unless a commit that never reached the
+  repository went with it: then the card says so, and that Disconnect, then Connect to an empty repository, starts it
+  again with every version. Your
   own git ignore rules leave none of the project's files out, and what the system leaves in a folder it shows
   (`.DS_Store`, `Thumbs.db`, `desktop.ini`) is never committed. Two files whose names differ only in case are refused,
   as a Mac's or a Windows disk keeps one of them. The links are kept in `.git-links.json` in the
-  projects folder; nothing about git goes into the project's file or its exports. What a pull brings is a program
+  projects folder (hidden, as are the empty files `.git-links-lock`, `.projects-view-lock` and `.projects-lock` there,
+  by which two hosts take turns at writing); nothing about git goes into the project's file or its exports. What a pull brings is a program
   that plays when opened, as an imported project's: pull only from repositories you trust. Settings' **Projects** page
   says which git runs (**Look for git**, **Choose git...**, **Use the one found**), and where the folders are. The git
   chosen and what the last look found are remembered for this computer, the effect's and the synth's alike, in

@@ -445,14 +445,18 @@ namespace playground::projectstore
     // a factory one's as factoryName spells it), the groups folded (ProjectGroups' keys), the search typed, the tag
     // filtered on and the order (Order, and reversed). The folder's own, so every instance of this plugin on the Mac
     // (and a probe, in its folder) shares it: one small file there, kViewFile (hidden: no project's name starts with a
-    // '.'), written whole (beside, then moved over) and read again only when its time or its size changes. None, or one
-    // that does not read: the default (nothing starred or folded, no filter, by name). remove() unstars the project it
-    // deletes. The order is the file's "sort": "name" (A to Z), "saved" (the latest version's save: the newest first),
+    // '.'), written whole (beside, then moved over) and read again only when its look changes (FileReplace.h's Look: its
+    // size, its time or its identity). None, or one that does not read: the default (nothing starred or folded, no filter,
+    // by name). setView() writes what `v` changes of the view as this process last read it (view()) over the file as it is
+    // then, under a lock between the processes, kViewLockFile (hidden, empty, never deleted; refused in words when another
+    // holds it for half a second), so what another process starred meanwhile stays. remove() unstars the project it deletes.
+    // The order is the file's "sort": "name" (A to Z), "saved" (the latest version's save: the newest first),
     // "created" (the newest first), "size" (the file's: the largest first), and "reverse": true (written only when set)
     // turns it around. An older build knew "saved" and "name" alone: it reads any other word as by name, and reads past
     // "reverse".
     enum class Order : uint8_t { name, saved, created, size };
     inline constexpr const char* kViewFile = ".projects-view.json";
+    inline constexpr const char* kViewLockFile = ".projects-view-lock";   // held while kViewFile is read, changed and written
     inline constexpr std::size_t kMaxFavourites = 500, kMaxFolded = 100, kMaxSearch = 60;
     struct View
     {
@@ -503,9 +507,10 @@ namespace playground::projectstore
     // ---- Package 05: projects linked to git remotes (plugin/GitProjects.h) -----------------------------------------
     // Which project has which working folder, remote and branch, and what was last synced: one small hidden file in the
     // folder, kLinksFile (never listed: no project's name starts with a '.'), beside the view's, keyed by the project's
-    // id so a rename keeps its link. Written whole (beside, then moved over) under a mutex of its own, read again only
-    // when its time or its size changes, so the listing, the mark and the git card read it on the message thread and
-    // read no repository:
+    // id so a rename keeps its link. Read, changed and written whole (beside, then moved over) under a mutex of its own and
+    // a lock between the processes, kLinksLockFile (hidden, empty, never deleted; what another holds past a wait is refused
+    // in words), read again only when its look changes (FileReplace.h's Look), so the listing, the mark and the git card
+    // read it on the message thread and read no repository:
     //   { "format": "funk-playground-git-links", "version": 1, "git": "<an older build's chosen git: taken over>",
     //     "links": [ { "id", "folder": "Glass Bloom-8c1f4e2a", "remote", "branch", "committed": 12, "commit": "<sha>",
     //                  "syncedMs", "ahead": 0, "behind": 0, "checkedMs", "written": [ "project.json", ... ],
@@ -521,6 +526,7 @@ namespace playground::projectstore
     // chose is the machine's, both products' (plugin/GitRecord.h): an older build's "git" here is taken over by it, then
     // dropped.
     inline constexpr const char* kLinksFile = ".git-links.json";
+    inline constexpr const char* kLinksLockFile = ".git-links-lock";      // held while kLinksFile is read, changed and written
     inline constexpr const char* kGitFolderName = "Git";
     inline constexpr std::size_t kRecentCommits = 8;
     struct LinkCommit
@@ -557,6 +563,9 @@ namespace playground::projectstore
     std::vector<Link> links();
     std::optional<Link> linkOf(std::string_view id);
     bool setLink(const Link& link, std::string* why = nullptr);   // added, or over the one of its id
+    // What a press did, over the link it began with (the one of its id, folder, remote and branch): one removed or made anew
+    // while the press ran (another instance's Disconnect) stays as that left it.
+    bool updateLink(const Link& link, std::string* why = nullptr);
     bool removeLink(std::string_view id, std::string* why = nullptr);
     uint64_t linksRevision();                            // moves when the file is written here or changes on disk
     // The git chosen as this product kept it before plugin/GitRecord.h (the links file's "git"): read only to be taken

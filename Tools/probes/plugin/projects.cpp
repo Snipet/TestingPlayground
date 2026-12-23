@@ -63,7 +63,7 @@
 //            kept, it reads back the same from another processor, from the folder's hidden file (no project listed
 //            for it), tidied (a name starred twice in two cases once, a factory project's name kept as spelt, the search
 //            cut to 60); a project deleted loses its star; the file rewritten from outside (as another process would)
-//            read again when its size moved and when its time did; each order (name, saved, created, size) with and
+//            read again when its size moved, when its time did, and when that moved within a second; each order (name, saved, created, size) with and
 //            without reversed round-trips, the file's "sort" its word and "reverse" there only when set; a file of an
 //            older build ("saved", "name", no "reverse") reads as it did; a word an older build would read as by name
 //            ("size") read by that build's rule (anything but "saved") is by name, and an unknown word here is by name
@@ -111,10 +111,12 @@
 //   LOCK     another process's hold of the folder's lock (a FileLock of the probe's): a save waits for it and joins what
 //            that one wrote, both versions kept (a try this thread held the lock too long in, on a busy machine, is made
 //            again); past the wait a preset and a delete are refused in words, nothing changed; where the lock cannot be
-//            had (a folder of its name) a save goes on; the very first save, with no folder yet, takes it too
+//            had (a folder of its name) a save goes on; the very first save, with no folder yet, takes it too; the view's
+//            own lock: another process stars a project as this one stars another, and both stars are there; past the wait
+//            refused in words
 //   LEFT     what a process that ended in the middle of a write leaves beside a project: gone at the next write of
-//            another project's or a delete, while files of other names stay (one an older build left, the view's, a
-//            user's); kept where the folder's lock cannot be had, when another process may be writing it
+//            another project's or a delete, while files of other names stay (one an older build left, the view's, which
+//            goes with the view's next write, a user's); kept where the folder's lock cannot be had, when another process may be writing it
 //   TWINS    two files whose names differ only in case (a disk that tells case apart): a save, a load and a delete of
 //            one leave the other's bytes
 //   CUT      a project added again whose name has a space where it is cut for its number: the name returned is the
@@ -158,6 +160,7 @@
 #include <cstdlib>
 #include <algorithm>
 #include <atomic>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
@@ -1050,6 +1053,14 @@ PROBE(plugin, projects)
             P.eq("view.reread_size", rewrite("dark", was) && vf.getSize() != size && vf.getLastModificationTime() == was && reads("dark") ? 1 : 0, 1);
             const juce::int64 sameSize = vf.getSize();
             P.eq("view.reread_time", rewrite("warm", was + juce::RelativeTime::seconds(2.0)) && vf.getSize() == sameSize && reads("warm") ? 1 : 0, 1);
+            // ... and when its time moved within the second (JUCE reads a file's time in whole seconds on POSIX).
+            const std::filesystem::path vp = pg::files::pathOf(vf.getFullPathName().toStdString());
+            std::error_code ec;
+            const auto second = std::chrono::time_point_cast<std::chrono::seconds>(std::filesystem::file_time_type::clock::now() - std::chrono::seconds(10));
+            std::filesystem::last_write_time(vp, second, ec);
+            const bool cached = reads("warm") && rewrite("cold", was);
+            std::filesystem::last_write_time(vp, second + std::chrono::milliseconds(1), ec);
+            P.eq("view.reread_within_second", cached && !ec && vf.getSize() == sameSize && reads("cold") ? 1 : 0, 1);
         }
         {
             // The orders: each with and without reversed, kept and read back by another processor, the file's words.
@@ -1926,6 +1937,43 @@ PROBE(plugin, projects)
             P.eq("lock.first_save_takes_it", none && first && fresh.getChildFile(ps::kLockFile).existsAsFile() ? 1 : 0, 1);
             ps::setDirectoryForTests(dir);
             fresh.deleteRecursively();
+
+            // The view, whose lock is its own: another process stars a project as this one stars another: both stars are there.
+            const juce::File vf = dir.getChildFile(ps::kViewFile);
+            const std::filesystem::path viewLock = pathOf(dir.getChildFile(ps::kViewLockFile));
+            bool stars = false;
+            for (int go = 0; go < 8 && !stars; ++go)
+            {
+                ps::View v;
+                v.favourites = { "Kept" };
+                v.search = "round " + std::to_string(go);
+                bool mine = ps::setView(v);
+                auto theirs = std::make_unique<pg::files::FileLock>(viewLock, 0);
+                const std::string theirText = juce::String(bytesOf(vf)).replace("\"Kept\"", "\"Kept\", \"Theirs\"").toStdString();
+                const auto t0 = std::chrono::steady_clock::now();
+                std::thread starrer([&] {
+                    ps::View x = ps::view();
+                    x.favourites.push_back("Mine");
+                    mine = ps::setView(x) && mine;
+                });
+                std::this_thread::sleep_for(std::chrono::milliseconds(60));
+                const bool wrote = theirs->held() && pg::files::write(pathOf(vf), theirText);
+                theirs.reset();
+                const auto held = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+                starrer.join();
+                const ps::View now = ps::view();
+                stars = wrote && mine && now.favourites == std::vector<std::string>{ "Kept", "Theirs", "Mine" } && now.search == v.search;
+                std::printf("lock: the view held %lld ms, %zu stars\n", static_cast<long long>(held), now.favourites.size());
+                if (mine || held < pg::files::kWaitMs / 2)
+                    break;
+            }
+            P.eq("lock.view_both_stars", stars ? 1 : 0, 1);
+            {
+                const pg::files::FileLock theirs(viewLock, 0);
+                std::string viewWhy;
+                const bool set = ps::setView({}, &viewWhy);
+                P.eq("lock.view_held_refused", !set && viewWhy.find("another copy of the plugin") != std::string::npos && ps::view().favourites.size() == 3 ? 1 : 0, 1);
+            }
         }
 
         // LEFT
@@ -1947,6 +1995,10 @@ PROBE(plugin, projects)
             const bool goneAtDelete = ps::remove("Another") && !there();
             P.eq("left.removed", goneAtSave && goneAtDelete ? 1 : 0, 1);
             P.eq("left.others_stay", std::all_of(std::begin(others), std::end(others), [](const juce::File& f) { return f.exists(); }) ? 1 : 0, 1);
+            // The view's own goes with the view's next write.
+            ps::View v = ps::view();
+            v.search = "left";
+            P.eq("left.view_removed", ps::setView(v) && !others[1].exists() && others[0].exists() && others[2].exists() && others[3].exists() ? 1 : 0, 1);
             const juce::File lockFile = dir.getChildFile(ps::kLockFile);
             for (const char* name : left)
                 (void)put(name);
