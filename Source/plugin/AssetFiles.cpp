@@ -68,10 +68,10 @@ namespace playground::assetfiles
             why = n + " could not be read to its end (a damaged file?)";
             return std::nullopt;
         }
-        // A float file may hold a NaN or an infinity (a render of a sound that blew up), which every sum over it and the
-        // resampler would spread: silence there, counted for Asset::describe.
+        // A float file may hold a NaN, an infinity or a value near a float's largest (a render of a sound that blew up),
+        // which every sum over it and the resampler would spread: silence there, counted for Asset::describe.
         for (float& v : a.data)
-            if (!std::isfinite(v))
+            if (!(std::fabs(v) <= assets::kMaxLevel))
             {
                 v = 0.0f;
                 ++a.broken;

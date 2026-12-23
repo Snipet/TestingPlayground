@@ -231,9 +231,9 @@ namespace playground::assets
         return number("%.2f s", a.seconds()) + ", " + (a.channels == 1 ? "mono" : a.channels == 2 ? "stereo"
                                                                                   : std::to_string(a.channels) + " channels")
              + ", " + rateText(a.rate) + ", " + sizeText(bytes().size())
-             + (a.broken == 0   ? std::string()
-                : a.broken == 1 ? std::string(", 1 value that is not finite read as 0")
-                                : ", " + std::to_string(a.broken) + " values that are not finite read as 0");
+             + (a.broken == 0 ? std::string()
+                              : ", " + std::to_string(a.broken) + (a.broken == 1 ? " value" : " values")
+                                    + " not finite or past 1e15 read as 0");
     }
 
     // ---- Set --------------------------------------------------------------------------------------------------------

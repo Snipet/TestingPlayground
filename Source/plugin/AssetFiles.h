@@ -1,9 +1,9 @@
 // Source/plugin/AssetFiles.h: the samples' files (dsp/Assets.h) read and written with JUCE: an audio file's bytes
 // decoded by JUCE's readers for WAV, AIFF and FLAC (juce_audio_formats: nothing else, never Core Audio's own), the
 // sound planar at the file's own rate, every channel's sample as the file holds it (a 32-bit float file's floats bit
-// for bit, but one that is NaN or infinite, which is 0: Audio::broken counts them; a 16-bit or 24-bit file's integers
-// over 2^15 or 2^23, exactly); a file read from disk with its size checked before it is read; and the bytes as base64
-// for a session's XML and a project's JSON.
+// for bit, but one that is broken, assets::kMaxLevel, which is 0: Audio::broken counts them; a 16-bit or 24-bit file's
+// integers over 2^15 or 2^23, exactly); a file read from disk with its size checked before it is read; and the bytes as
+// base64 for a session's XML and a project's JSON.
 //
 // Off the audio thread only: the message thread (a drop, the explorer's Add a sample...), Claude's worker (write_file's
 // path), a state load. decodes() counts the decodes, so a probe can check that playing never decodes.

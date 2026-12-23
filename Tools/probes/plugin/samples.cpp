@@ -3,8 +3,8 @@
 // plugin.samples: the program's samples (dsp/Assets.h, plugin/AssetFiles.h; Patch.h, "Samples"; ProjectStore.h):
 //   DECODE    a 32-bit float WAV read as its floats bit for bit, a 16-bit and a 24-bit one as their integers over 2^15
 //             and 2^23 exactly (stereo, planar); an AIFF and a FLAC the same; a file of another kind refused in words;
-//             a float WAV's NaN and infinities read as 0, the rest bit for bit, every frame finite at its own rate and
-//             at another, its description saying how many there were
+//             a float WAV's NaN, infinities and values past 1e15 (a run of a float's largest) read as 0, the rest bit for
+//             bit, every frame finite at its own rate and at another, its description saying how many there were
 //   PLAY      a #pragma sample field holds the file at its rate (frames, channels, rate), and a program that plays it
 //             through the Engine gives its floats back bit for bit; the frozen copy, taken, plays it (within 10^-6)
 //   NOTES     a sample the set lacks, a field that is not there, one of another type and a module whose data is a
@@ -365,7 +365,8 @@ PROBE(plugin, samples)
             P.eq("decode.float.bits", differing(floats, a->data.data(), floats.size()), 0);
         }
         {
-            // A stereo file with a NaN, an infinity and its negative, in either channel.
+            // A stereo file with a NaN, an infinity and its negative, in either channel, a run of a float's largest in
+            // one, and the largest value that is taken.
             const std::vector<float> clean = hit(1000);
             std::vector<float> both, wanted = clean;
             wanted.insert(wanted.end(), clean.begin(), clean.end());
@@ -376,6 +377,12 @@ PROBE(plugin, samples)
             both[2 * 500 + 1] = inf;
             both[2 * 999 + 1] = -inf;
             wanted[300] = wanted[1000 + 500] = wanted[1000 + 999] = 0.0f;
+            for (int k = 600; k < 640; ++k)
+            {
+                both[2 * static_cast<std::size_t>(k)] = std::numeric_limits<float>::max();
+                wanted[static_cast<std::size_t>(k)] = 0.0f;
+            }
+            both[2 * 700 + 1] = wanted[1000 + 700] = pg::assets::kMaxLevel;
             const std::shared_ptr<const pg::assets::Asset> broken = pg::assetfiles::make(nullptr, "b.wav", wav(2, 44100, 32, {}, both), why);
             const std::shared_ptr<const pg::assets::Asset> whole = pg::assetfiles::make(nullptr, "w.wav", floatWav(clean, 44100), why);
             P.eq("decode.broken.zeros", broken && broken->audio().data.size() == wanted.size() ? differing(wanted, broken->audio().data.data(), wanted.size()) : -1, 0);
@@ -384,7 +391,7 @@ PROBE(plugin, samples)
                 bad += std::isfinite(x) ? 0 : 1;
             P.eq("decode.broken.finite_at_another_rate", bad, 0);
             std::printf("a broken float WAV: %s\n", broken ? broken->describe().c_str() : why.c_str());
-            P.eq("decode.broken.said", broken && whole && has(broken->describe(), ", 3 values that are not finite read as 0")
+            P.eq("decode.broken.said", broken && whole && has(broken->describe(), ", 43 values not finite or past 1e15 read as 0")
                                            && !has(whole->describe(), "finite") ? 1 : 0, 1);
         }
         // 16-bit and 24-bit stereo: each integer over 2^15 or 2^23, interleaved in the file, planar here.
@@ -836,7 +843,7 @@ PROBE(plugin, samples)
         const juce::File holed = writeFile(dir.getChildFile("target"), "holed.wav", floatWav(hole, 48000));
         const std::string finite = compared(juce::String("wav:") + holed.getFullPathName(), "editor");
         std::printf("compare against a target with a NaN:\n%s\n", finite.c_str());
-        P.eq("target.broken_said", has(finite, "holed.wav (0.05 s, mono, 48 kHz") && has(finite, "1 value that is not finite read as 0") ? 1 : 0, 1);
+        P.eq("target.broken_said", has(finite, "holed.wav (0.05 s, mono, 48 kHz") && has(finite, "1 value not finite or past 1e15 read as 0") ? 1 : 0, 1);
         P.eq("target.broken_no_silence", !has(finite, "nan") && !has(finite, "silent") && !has(finite, "-240") && has(finite, "They differ") ? 1 : 0, 1);
         const std::string resampled = compared("editor", juce::String("wav:") + k44.getFullPathName());
         std::printf("compare against a 44.1 kHz target:\n%s\n", resampled.c_str());
