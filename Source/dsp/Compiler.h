@@ -135,9 +135,11 @@
 //
 // The dials' carry (Controls.h's DialCarry). Just before it offers a program (a RUN's, compileNow's unless told not to,
 // a refine's), the compiler asks the carrier setDialCarrier gave (the processor's) how the dials come across: what each
-// slot's plain value is under the new declarations, kept in its units, and the host's normalised value it was made
-// from. The carry goes into the Patch, so the audio thread plays the carried values from the program's first block,
-// before the processor has written them to the host's parameters, and into the status, for the processor to write.
+// slot's plain value is under the new declarations, kept in its units (or the value the request brings: a project
+// version's, an A/B side's, a fresh start's default), and the host's normalised value it was made from. The carry goes
+// into the Patch, so the audio thread plays the carried values from the program's first block, before the processor has
+// written them to the host's parameters, and into the status, for the processor to write. A state load's program brings
+// its own dials: compileNow takes a carrier for that compile alone.
 // Without a carrier (the probes' own compilers) a Patch carries nothing and the dials read as the host's values say.
 #pragma once
 
@@ -211,7 +213,7 @@ namespace playground
         // processor's set may have changed since.
         Assets      assets;
         // How the dials of `program` came across from the program before it (above, "The dials' carry"), when it
-        // compiled; none (no slots) without a carrier, or for a compileNow told not to.
+        // compiled; none (no slots) without a carrier.
         DialCarry   carry;
     };
 
@@ -265,18 +267,25 @@ namespace playground
         // their program had (Patch::Recipe::assets). Any thread.
         void setAssets(Assets assets);
 
-        // `panelEdits` false: compiled whatever changed (above, "A panel's edit").
-        uint64_t request(Sources files, bool panelEdits = true);
-        // `carry` false: no carrier asked (a host's state load, whose dials come with it).
-        CompileStatus compileNow(Sources files, bool carry = true);
+        // The dials' carry (above): asked for on the thread that offers (the compiler's, compileNow's caller; a refine's
+        // under the compiler's mutex, so the carrier never calls back into it). `compiled` is the program about to be
+        // offered (its controls, panel, files and id); `request` the request whose dials it takes: its own, a refine's
+        // the one before it that it still answers, 0 for a program that answers none (one played again after a stop, a
+        // refine after a compile that failed).
+        using DialCarrier = std::function<DialCarry(const CompileStatus& compiled, uint64_t request)>;
+
+        // `panelEdits` false: compiled whatever changed (above, "A panel's edit"). `asked`, when given, is told the
+        // request's id before anything of it compiles, so that the carrier knows what it brings (under the compiler's
+        // mutex: it never calls back into it).
+        uint64_t request(Sources files, bool panelEdits = true, const std::function<void(uint64_t)>& asked = {});
+        // `carry` false: no run's (a host's state load): setDialCarrier's carrier is not asked but `brings`, when given.
+        CompileStatus compileNow(Sources files, bool carry = true, const DialCarrier& brings = {});
         // The request that still waits, if one does (true), taken back: nothing of it compiles, plays or has a status.
         // One the thread compiles already is left as it is. A host's state load takes back what was asked before it,
         // which would compile after compileNow's program and play over it. Any thread.
         bool withdraw();
 
-        // The dials' carry (above): asked for on the thread that offers (the compiler's, compileNow's caller; a refine's
-        // under the compiler's mutex, so the carrier never calls back into it). Set it before the first compile.
-        using DialCarrier = std::function<DialCarry(const Controls& controls, const PanelSpec& panel)>;
+        // The carrier of every compile but a state load's. Set it before the first compile.
         void setDialCarrier(DialCarrier carrier);
 
         void check(Sources files);
@@ -358,7 +367,8 @@ namespace playground
         // The Engine's stops of the program that plays since last looked at (above): the status, and the program
         // before it played again. Under mutex_ (let go while it compiles).
         void checkStops(std::unique_lock<std::mutex>& lock);
-        void carryInto(Built& b, const DialCarrier& carrier);   // the carry asked for and set, before the offer
+        // The carry asked for and set, before the offer (`request`: DialCarrier's).
+        void carryInto(Built& b, const DialCarrier& carrier, uint64_t request);
         // The IR: a program taken (its texts when the compile kept them; else, when someone looks, the IR-only compile
         // due; run() makes it), the frozen copy's. Each takes mutex_ itself and bumps the revision.
         void tookProgram(uint64_t id, const std::string& file, bool kept, const Patch::Ir& ir);

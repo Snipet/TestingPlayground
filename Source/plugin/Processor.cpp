@@ -7,6 +7,7 @@
 #include "plugin/Launch.h"
 #include "plugin/ProjectExport.h"
 #include "plugin/ProjectStore.h"
+#include "plugin/StateXml.h"
 #include "plugin/WheelMap.h"
 #include "text/JuceText.h"
 
@@ -18,6 +19,7 @@
 #include "fminus/CirDoc.h"
 #include "fminus/Failure.h"
 #include "fminus/Circuits.h"
+#include "fminus/GuiSpec.h"
 #include "fminus/Utf8Path.h"
 #include "fsdsp/core/Sanitize.h"
 
@@ -305,7 +307,10 @@ namespace playground
                 if (c.type == ControlType::toggle)
                     return t == "on" || t == "yes" || t == "true" || t.getFloatValue() >= 0.5f ? 1.0f : 0.0f;
                 if (c.type == ControlType::integer)
-                    return normOf(c, t.getFloatValue());
+                {
+                    const float v = t.getFloatValue();           // ("nan" and "inf" are floats to JUCE)
+                    return normOf(c, std::isfinite(v) ? v : c.def);
+                }
                 const float plain = parseValue(c, t.toRawUTF8());
                 return std::isfinite(plain) ? normOf(c, plain) : normOf(c, c.def);
             }
@@ -414,12 +419,12 @@ namespace playground
         projectFiles_ = draft_.files;                            // nothing to lose yet: no project's open asks first
         previewTools_ = shaderTools(wrapperType == wrapperType_Standalone);   // the previews' too (package 04)
         compiler_.setShaderTools(previewTools_);
-        compiler_.setDialCarrier([this](const Controls& controls, const PanelSpec& panel) { return carryFor(controls, panel); });
+        compiler_.setDialCarrier([this](const CompileStatus& compiled, uint64_t request) { return carryFor(compiled, request); });
         capture_.setOwnCode([this](bool on) { engine_.setOwnCode(on); });
         const CompileStatus s = compiler_.compileNow(draft_.files);
         jassert(s.ok);
         seen_ = s.revision;
-        apply(s, true, true, Given{});
+        (void)apply(s, true, true, Given{}, loads_.load());
         syncDials();                                             // the journal's dials start here
         startTimerHz(20);
         // The chat's owner: this instance (no project is open yet).
@@ -573,7 +578,11 @@ namespace playground
         if constexpr (!product::kIsInstrument)
             dry_.assign(static_cast<std::size_t>(kMaxChannels) * static_cast<std::size_t>(maxBlock_), 0.0f);
         for (int c = 0; c < kMaxControls; ++c)                   // the first block starts on the dials as they are
-            values_[static_cast<std::size_t>(c)] = std::clamp(raw_[static_cast<std::size_t>(c)]->load(), 0.0f, 1.0f);
+        {
+            const auto i = static_cast<std::size_t>(c);
+            const float v = raw_[i]->load();                     // (a host's NaN: the last good one, as readParameters)
+            values_[i] = std::clamp(std::isfinite(v) ? v : polled_[i].load(), 0.0f, 1.0f);
+        }
         prepared_ = true;
     }
 
@@ -582,6 +591,24 @@ namespace playground
     // ---- the audio thread --------------------------------------------------------------------------------------------
     void Processor::readParameters() noexcept
     {
+        // While a state's program is on its way, its values may be in already: the one that plays until then goes on with
+        // those before them (Hold), but where one has moved since the load (the host's automation, a hand on the dial).
+        if (uint64_t coming = hold_.program.load(std::memory_order_acquire); coming != 0)
+        {
+            if (engine_.playingProgram() < coming && engine_.pendingProgram() <= coming)
+            {
+                for (std::size_t c = 0; c < values_.size(); ++c)
+                {
+                    const float now = raw_[c]->load(std::memory_order_relaxed), was = hold_.norms[c].load(std::memory_order_relaxed);
+                    const bool moved = std::isfinite(now) && now != was && now != loadNorms_[c].load(std::memory_order_relaxed);
+                    if (const float v = moved ? now : was; std::isfinite(v))
+                        values_[c] = std::clamp(v, 0.0f, 1.0f);
+                }
+                engine_.setControls(values_, hold_.meaning.load(std::memory_order_relaxed));
+                return;
+            }
+            (void)hold_.program.compare_exchange_strong(coming, 0);
+        }
         // Whose controls the values are in first (apply() stores it after its writes), then the values (Engine.h, "The
         // dials' carry"). A host can write a NaN (JUCE's ranges pass it through): such a value keeps the last good one.
         const uint64_t meaning = meaningProgram_.load(std::memory_order_acquire);
@@ -1144,50 +1171,62 @@ namespace playground
     bool Processor::meters(Meters& out) const { return engine_.meters(out); }
     void Processor::scope(bool input, float* out, int n) const { engine_.scope(input, out, n); }
 
-    void Processor::apply(const CompileStatus& s, bool run, bool loaded, const Given& given)
+    bool Processor::apply(const CompileStatus& s, bool run, bool loaded, const Given& given, uint64_t loads, uint64_t gone)
     {
-        Controls controls;
-        std::array<std::vector<std::string>, kMaxControls> options;
+        DialWrites w;
         if (!s.ok && !s.restored.empty())
         {
             // A program that stopped as it played, and the one before it played again (Compiler.h, "A program that
             // stops"): its files, dials and panel, and the stopped one's files what played before them.
             capture_.noteProgram(s.program, s.restored, s.controls, s.circuits);
+            if (run)
+                w = planDials(s, s.controls, s.panel.options, given, gone);
+            bool taken = false;
             {
                 const std::lock_guard<std::mutex> lock(programMutex_);
-                if (s.program == program_)
-                    return;
-                controls_ = s.controls;
-                panel_ = s.panel;
-                program_ = s.program;
-                // (a refine of the program played again, its status the stop's: what stopped stays what played before)
-                if (!cir::sameProgram(running_, s.restored))
+                if (s.program != program_ && loads_.load() == loads)
                 {
-                    previous_ = running_;
-                    previousAssets_ = runningAssets_;
+                    taken = true;
+                    controls_ = s.controls;
+                    panel_ = s.panel;
+                    program_ = s.program;
+                    // (a refine of the program played again, its status the stop's: what stopped stays what played before)
+                    if (!cir::sameProgram(running_, s.restored))
+                    {
+                        previous_ = running_;
+                        previousAssets_ = runningAssets_;
+                    }
+                    running_ = s.restored;
+                    runningAssets_ = s.assets;
+                    runningSamples_ = s.samples;
+                    runningPins_ = s.circuits;
+                    if (run)
+                        landing_ = w.norms;
                 }
-                running_ = s.restored;
-                runningAssets_ = s.assets;
-                runningSamples_ = s.samples;
-                runningPins_ = s.circuits;
             }
-            learn_.bind(s.controls);                             // MIDI learn's mappings follow the dials by name
+            if (!taken)
+                w.slots = 0;                                     // (its values, planned, go nowhere: writeDials ends it)
+            else
+                learn_.bind(s.controls);                         // MIDI learn's mappings follow the dials by name
             if (run)
-                writeCarry(s, s.controls, s.panel.options, given);
-            updateHostDisplay(juce::AudioProcessor::ChangeDetails().withParameterInfoChanged(true));
-            return;
+                writeDials(w, s, s.controls, s.panel.options, loads);
+            if (taken)
+                updateHostDisplay(juce::AudioProcessor::ChangeDetails().withParameterInfoChanged(true));
+            return !taken || w.mine;
         }
         if (!s.ok)
         {
             // The program that played plays on, unless a refine (Compiler.h, "The self-test") compiled it again since
             // this compile failed: a new program, the same files and dials (its carry their values as they are).
             if (!s.refined)
-                return;
+                return true;
             Sources files;
+            Controls controls;
+            DialOptions options;
             {
                 const std::lock_guard<std::mutex> lock(programMutex_);
-                if (s.program == 0 || s.program == program_)
-                    return;
+                if (s.program == 0 || s.program == program_ || loads_.load() != loads)
+                    return true;
                 program_ = s.program;
                 panel_.tapTable = 0;                             // it compiled the panel's files as they are, so its own
                                                                  // taps are the panel's, in place of a panel's edit's
@@ -1198,116 +1237,322 @@ namespace playground
             }
             capture_.noteProgram(s.program, files, controls, s.circuits);
             if (run)
-                writeCarry(s, controls, options, given);
-            return;
+            {
+                w = planDials(s, controls, options, given, gone);
+                writeDials(w, s, controls, options, loads);
+            }
+            return !run || w.mine;
         }
         capture_.noteProgram(s.program, s.sources, s.controls, s.circuits);   // a recording's replay compiles these
+        if (run)
+            w = planDials(s, s.controls, s.panel.options, given, gone);
+        bool taken = false;
         {
             const std::lock_guard<std::mutex> lock(programMutex_);
-            // A panel's edit of the program applied plays the same program: no run's. One of a program this has not
-            // applied (poll() saw the edit's status, not its compile's) is that compile's too: its run replaced what
-            // played.
-            const bool edit = s.panelOnly && s.program == program_;
-            controls_ = s.controls;
-            panel_ = s.panel;
-            program_ = s.program;
-            // compare's previous_run: what a run replaced (its files, or the samples it read). A state's program (a
-            // host's recall, a project reopened) is no run's: nothing played before it, though Init played until then.
-            if (loaded)
+            if (loads_.load() == loads)
             {
-                previous_.clear();
-                previousAssets_ = nullptr;
+                taken = true;
+                // A panel's edit of the program applied plays the same program: no run's. One of a program this has not
+                // applied (poll() saw the edit's status, not its compile's) is that compile's too: its run replaced what
+                // played.
+                const bool edit = s.panelOnly && s.program == program_;
+                controls_ = s.controls;
+                panel_ = s.panel;
+                program_ = s.program;
+                // compare's previous_run: what a run replaced (its files, or the samples it read). A state's program (a
+                // host's recall, a project reopened) is no run's: nothing played before it, though Init played until then.
+                if (loaded)
+                {
+                    previous_.clear();
+                    previousAssets_ = nullptr;
+                }
+                else if (!edit && changesProgram(s))
+                {
+                    previous_ = running_;
+                    previousAssets_ = runningAssets_;
+                }
+                running_ = s.sources;
+                runningAssets_ = s.assets;
+                runningSamples_ = s.samples;
+                runningPins_ = s.circuits;
+                if (run)
+                    landing_ = w.norms;                          // until its dials are written: a session saved meanwhile
+                                                                 // has them with its files
             }
-            else if (!edit && changesProgram(s))
-            {
-                previous_ = running_;
-                previousAssets_ = runningAssets_;
-            }
-            running_ = s.sources;
-            runningAssets_ = s.assets;
-            runningSamples_ = s.samples;
-            runningPins_ = s.circuits;
         }
-        learn_.bind(s.controls);
+        if (!taken)
+            w.slots = 0;
+        else
+            learn_.bind(s.controls);
         if (run)
-            writeCarry(s, s.controls, s.panel.options, given);
-        updateHostDisplay(juce::AudioProcessor::ChangeDetails().withParameterInfoChanged(true));
+            writeDials(w, s, s.controls, s.panel.options, loads);
+        if (taken)
+            updateHostDisplay(juce::AudioProcessor::ChangeDetails().withParameterInfoChanged(true));
+        return !run || !taken || w.mine;
     }
 
     // The dials' carry (Controls.h, "a dial's value across a declaration change"): on the thread that offers the
     // program, just before (the compiler's, or compileNow's caller's).
-    DialCarry Processor::carryFor(const Controls& controls, const PanelSpec& panel)
+    DialCarry Processor::carryFor(const CompileStatus& compiled, uint64_t request)
     {
-        const std::lock_guard<std::mutex> lock(meaningMutex_);
+        const Controls& controls = compiled.controls;
+        const DialOptions& options = compiled.panel.options;
+        // An A/B's same dials for both, as they are now, and whether the program is the one that plays already.
+        std::optional<std::vector<projectstore::Dial>> shared;
+        bool same = false;
+        {
+            const std::lock_guard<std::mutex> lock(programMutex_);
+            if (abKept_.on)
+            {
+                if (!abKept_.dials)
+                    shared = abShared();
+                same = cir::sameProgram(compiled.sources, running_);
+            }
+        }
+        std::unique_lock<std::mutex> lock(meaningMutex_);
+        waitForDials(lock);
+        // What the request brings with it (poll()'s `given`, as it will write it).
+        Given given;
+        const Brings& b = brings_;
+        if (request != 0 && b.request != 0 && (request == b.request || (b.later && request > b.request)))
+            given = b.afresh ? givenDefaults(controls)
+                             : givenByName(controls, options, b.shared && shared ? *shared : b.dials);
+        else if (request != 0 && b.ab && request > b.after && std::find(b.own.begin(), b.own.end(), request) == b.own.end())
+        {
+            if (shared)
+                given = givenByName(controls, options, *shared);
+            else if (!same)
+                given = givenByName(controls, options, b.over);
+        }
         DialCarry k;
         k.ticket = ++carryTickets_;
-        k.from = meaningProgram_.load(std::memory_order_relaxed);
+        k.from = goingIn_ ? goingIn_->program : meaningProgram_.load(std::memory_order_relaxed);
+        const Controls& means = goingIn_ ? goingIn_->controls : meaningControls_;
+        const DialOptions& named = goingIn_ ? goingIn_->options : meaningOptions_;
         for (int c = 0; c < kMaxControls; ++c)
         {
             const auto i = static_cast<std::size_t>(c);
             const Control& to = controls[i];
-            const float v = raw_[i]->load();
+            const float v = goingIn_ ? goingIn_->norms[i] : raw_[i]->load();
             if (!to.used || !std::isfinite(v))
                 continue;                                        // (a host's NaN: the last good value plays on)
             const float norm = std::clamp(v, 0.0f, 1.0f);        // as readParameters gives it to the Engine
-            const Control& from = meaningControls_[i];
+            const Control& from = means[i];
             k.fromNorm[i] = norm;
-            k.plain[i] = from.used && sameName(from, to)
-                             ? carryValue(from, meaningOptions_[i], to, panel.options[i], plainOf(from, norm))
+            k.plain[i] = (given.slots & slotBit(c)) != 0 ? given.plain[i]
+                         : from.used && sameName(from, to)
+                             ? carryValue(from, named[i], to, options[i], plainOf(from, norm))
                              : to.def;                           // a parameter new to the slot: its default
             k.slots |= slotBit(c);
         }
+        constexpr std::size_t kOffers = 3;                       // (more than poll() can miss but for a stalled one)
+        if (offers_.size() >= kOffers)
+            offers_.erase(offers_.begin());
+        offers_.push_back(compiled);
+        offers_.back().request = request;
+        offers_.back().carry = k;
         return k;
     }
 
-    void Processor::writeCarry(const CompileStatus& s, const Controls& controls,
-                               const std::array<std::vector<std::string>, kMaxControls>& options, const Given& given)
+    std::optional<CompileStatus> Processor::offered(uint64_t program) const
+    {
+        const std::lock_guard<std::mutex> lock(meaningMutex_);
+        for (const CompileStatus& o : offers_)
+            if (o.program == program && program != 0)
+                return o;
+        return std::nullopt;
+    }
+
+    // Its values are the host's once setStateInformation has put them in: no ticket, so that no one writes them again.
+    DialCarry Processor::carryOfState(const CompileStatus& compiled, const std::array<float, kMaxControls>& norms, bool sounding)
+    {
+        std::unique_lock<std::mutex> lock(meaningMutex_);
+        waitForDials(lock);
+        // (A load before this one that the audio thread has not taken yet: it still plays what that one held.)
+        const bool held = sounding && hold_.program.load() != 0;
+        DialCarry k;
+        k.from = held       ? hold_.meaning.load()
+                 : goingIn_ ? goingIn_->program
+                            : meaningProgram_.load(std::memory_order_relaxed);
+        GoingIn in{ compiled.program, compiled.controls, compiled.panel.options, norms };
+        for (int c = 0; c < kMaxControls; ++c)
+        {
+            const auto i = static_cast<std::size_t>(c);
+            const Control& to = compiled.controls[i];
+            if (to.used && !std::isfinite(in.norms[i]))
+                in.norms[i] = normOf(to, to.def);
+            const float v = held ? hold_.norms[i].load() : goingIn_ ? goingIn_->norms[i] : raw_[i]->load();
+            hold_.norms[i].store(v, std::memory_order_relaxed);
+            if (!to.used || !std::isfinite(v))
+                continue;
+            k.fromNorm[i] = std::clamp(v, 0.0f, 1.0f);
+            k.plain[i] = plainOf(to, std::clamp(in.norms[i], 0.0f, 1.0f));
+            k.slots |= slotBit(c);
+        }
+        goingIn_ = std::move(in);                                // until adoptMeaning
+        hold_.meaning.store(k.from, std::memory_order_relaxed);
+        hold_.program.store(sounding ? compiled.program : 0, std::memory_order_release);
+        return k;
+    }
+
+    void Processor::waitForDials(std::unique_lock<std::mutex>& lock)
+    {
+        (void)wentIn_.wait_for(lock, std::chrono::milliseconds(kGoingInMs), [this] { return !goingIn_.has_value(); });
+    }
+
+    Processor::DialWrites Processor::planDials(const CompileStatus& s, const Controls& controls, const DialOptions& options,
+                                               const Given& given, uint64_t gone)
     {
         const DialCarry& k = s.carry;
+        DialWrites w;
         const std::lock_guard<std::mutex> lock(meaningMutex_);
         // A carry made since (a later program on its way, or played already) writes instead: this one's values came
         // from the same host values, which still mean what they meant.
-        const bool newest = k.ticket != 0 && k.ticket == carryTickets_;
+        w.mine = k.ticket == 0 || k.ticket == carryTickets_ || gone == carryTickets_;
         // And each carry writes once: its status applied again (a new revision of the same program: the self-test's
         // notes) leaves a value moved back since (an undo, the host's automation) where it is.
-        const bool carrying = newest && k.ticket != carryWritten_;
+        const bool carrying = k.ticket != 0 && k.ticket != carryWritten_;
         for (int c = 0; c < kMaxControls; ++c)
         {
             const auto i = static_cast<std::size_t>(c);
             const Control& to = controls[i];
             const float v = raw_[i]->load();
+            w.was[i] = w.norms[i] = v;
             if (!to.used || !std::isfinite(v))
                 continue;
             const float norm = std::clamp(v, 0.0f, 1.0f);
             float plain = 0.0f;
             if ((given.slots & slotBit(c)) != 0)
+            {
                 plain = given.plain[i];
+                w.given |= slotBit(c);
+            }
             else if (carrying && (k.slots & slotBit(c)) != 0 && norm == k.fromNorm[i])
                 plain = k.plain[i];
             else
                 continue;                                        // moved since (the host's, the user's): theirs stands
             if (plainOf(to, norm) == plain)
                 continue;                                        // the host's value plays it already: no gesture
-            ownDials_.fetch_or(slotBit(c));                      // the run's: no move (syncOwnDials)
-            (void)writeDial(c, normOf(to, plain));
+            w.norms[i] = normOf(to, plain);
+            w.slots |= slotBit(c);
         }
-        if (!newest)
-            return;
-        carryWritten_ = k.ticket;
-        meaningControls_ = controls;
-        meaningOptions_ = options;
-        meaningProgram_.store(s.program, std::memory_order_release);   // after the writes (readParameters)
+        if (w.mine)
+            goingIn_ = GoingIn{ s.program, controls, options, w.norms };
+        return w;
+    }
+
+    void Processor::writeDials(const DialWrites& w, const CompileStatus& s, const Controls& controls, const DialOptions& options,
+                               uint64_t loads)
+    {
+        if (!w.mine)
+            return;                                              // (landing_ stays: these values are not the host's yet)
+        for (int c = 0; c < kMaxControls; ++c)
+        {
+            const auto i = static_cast<std::size_t>(c);
+            if ((w.slots & slotBit(c)) == 0 || ((w.given & slotBit(c)) == 0 && raw_[i]->load() != w.was[i]))
+                continue;
+            if (!writeOwn(c, w.norms[i], loads))
+                break;
+        }
+        {
+            const std::lock_guard<std::mutex> lock(meaningMutex_);
+            if (goingIn_ && goingIn_->program == s.program)
+                goingIn_.reset();
+            if (loads_.load() == loads)
+            {
+                if (s.carry.ticket != 0)
+                {
+                    carryWritten_ = s.carry.ticket;
+                    meaningControls_ = controls;
+                    meaningOptions_ = options;
+                    meaningProgram_.store(s.program, std::memory_order_release);   // after the writes (readParameters)
+                }
+                if (s.request >= brings_.request)
+                    brings_.request = 0;                         // taken: what follows carries these
+            }
+        }
+        wentIn_.notify_all();
+        const std::lock_guard<std::mutex> lock(programMutex_);
+        landing_.reset();
+    }
+
+    bool Processor::writeOwn(int c, float norm, uint64_t loads)
+    {
+        if (loads_.load() != loads)
+            return false;
+        ownDials_.fetch_or(slotBit(c));                          // the plugin's: no move (syncOwnDials)
+        (void)writeDial(c, norm);
+        if (loads_.load() == loads)
+            return true;
+        // A state load came as this was written. Its values follow (they are published before the first goes in), or
+        // this one went over its own: that is put back, whether the parameter says it is there already or not.
+        if (loadNormsOf_.load() > loads)
+        {
+            const float back = loadNorms_[static_cast<std::size_t>(c)].load();
+            if (isPanelDial(c))
+                panelValues_[static_cast<std::size_t>(c - kHostControls)].store(back);
+            else
+                params_[static_cast<std::size_t>(c)]->setValueNotifyingHost(back);
+        }
+        return false;
     }
 
     void Processor::adoptMeaning(const CompileStatus& s)
     {
+        Controls controls = s.controls;
+        DialOptions options = s.panel.options;
+        bool known = s.ok;
         if (!s.ok)
-            return;
+        {
+            const std::lock_guard<std::mutex> lock(programMutex_);
+            known = s.program != 0 && s.program == program_;
+            controls = controls_;
+            options = panel_.options;
+        }
+        {
+            const std::lock_guard<std::mutex> lock(meaningMutex_);
+            goingIn_.reset();
+            offers_.clear();
+            if (brings_.request <= s.request)
+                brings_ = {};                                    // what a program asked for before it was to bring
+            if (known)
+            {
+                ++carryTickets_;                                 // a carry made before the load writes nothing now
+                meaningControls_ = std::move(controls);
+                meaningOptions_ = std::move(options);
+                meaningProgram_.store(s.program, std::memory_order_release);
+            }
+        }
+        wentIn_.notify_all();
+    }
+
+    void Processor::bring()
+    {
+        // Nothing asked for before a state load that poll() has not seen yet (abSessionLoaded drops it).
+        const uint64_t loaded = abStateLoaded_.load();
+        const auto since = [loaded](uint64_t request) { return request > loaded ? request : 0; };
+        const uint64_t dials = since(dialsRequest_), defaults = since(defaultsRequest_), side = since(abDialsRequest_);
+        Brings b;
+        b.ab = loaded == 0 && (ab_.st.on || abEnding_ != 0);
+        b.request = std::max({ dials, defaults, side });
+        b.later = !b.ab;
+        if (b.request != 0 && b.request == dials)
+            b.dials = projectDials_;
+        else if (b.request != 0 && b.request == defaults)
+            b.afresh = true;
+        else if (b.request != 0)
+        {
+            b.shared = true;                                     // (while abKept_ says so)
+            b.dials = abDials_;
+        }
+        if (b.ab)
+        {
+            b.after = ab_.st.on ? ab_.seenRequest : abEnding_;
+            b.own = ab_.requests;
+            b.over = ab_.st.on ? ab_.beforeDials : abEndingDials_;
+        }
         const std::lock_guard<std::mutex> lock(meaningMutex_);
-        ++carryTickets_;                                         // a carry made before the load writes nothing now
-        meaningControls_ = s.controls;
-        meaningOptions_ = s.panel.options;
-        meaningProgram_.store(s.program, std::memory_order_release);
+        brings_ = std::move(b);
     }
 
     // A render's "host" (ChatScenario.h): the Engine's rate, and the host's block as it announced it (the largest it
@@ -1455,11 +1700,13 @@ namespace playground
         pollFactoryWaiting();                                    // a session's factory project, once the set has it
         chat_.pollChoices();                                     // the chat's model and provider, while they are unread
         journalPoll();                                           // what moved since the last poll (ProcessorLive.cpp)
+        // A state loading on another thread now is looked for before what one that ended left to say, so that no compile
+        // is taken with the dials of a version opened before a load.
+        const uint64_t loads = loads_.load();
+        const bool loading = loading_.load() != 0;
         abSessionLoaded();                                       // a session loaded since ends the A/B (ProcessorAb.cpp)
-        if (compiler_.revision() != seen_)
-        {
-            const CompileStatus s = compiler_.status();
-            seen_ = s.revision;
+        const std::optional<CompileStatus> landed = loading ? std::nullopt : untaken(loads);
+        const auto take = [&](const CompileStatus& s, uint64_t gone) {
             // An A/B's same dials for both (ProcessorAb.cpp), read in the controls of the program that played until this.
             std::optional<std::vector<projectstore::Dial>> shared;
             {
@@ -1483,14 +1730,7 @@ namespace playground
             if (opened)
                 given = givenByName(s.controls, s.panel.options, projectDials_);
             else if (afresh)
-            {
-                for (int c = 0; c < kMaxControls; ++c)
-                    if (const Control& k = s.controls[static_cast<std::size_t>(c)]; k.used)
-                    {
-                        given.plain[static_cast<std::size_t>(c)] = k.def;
-                        given.slots |= slotBit(c);
-                    }
-            }
+                given = givenDefaults(s.controls);
             else if (s.ok && abDialsRequest_ != 0 && s.request == abDialsRequest_)
                 given = givenByName(s.controls, s.panel.options, shared ? *shared : abDials_);   // an A/B side's
             else if (const std::optional<std::vector<projectstore::Dial>> over = abOver(s, shared))
@@ -1498,15 +1738,18 @@ namespace playground
             // A panel's edit of a program apply() has not taken (this poll missed its compile's status, Compiler.h) is
             // that compile's too: apply() writes its carry and moves previous_run, and its run is journalled as one.
             const bool edit = s.panelOnly && s.program == program();
-            apply(s, true, false, given);
+            const bool took = apply(s, true, false, given, loads, gone);
+            unwritten_ = !took || (unwritten_ && !s.ok && s.restored.empty());   // left to the program after it, below
             if (shared)
                 abShare(std::move(*shared));                     // as this program took them
-            abLanded(s);
-            if (s.ok && !ab_.st.on)
+            abLanded(s, loads);
             {
                 const std::lock_guard<std::mutex> lock(programMutex_);
-                if (s.request > unloaded_.request)
+                if (s.ok && !ab_.st.on && s.request > unloaded_.request)
                     unloaded_ = {};                              // another program runs: a session keeps that one
+                if (s.request >= coming_.request && loads_.load() == loads)
+                    coming_ = {};                                // it plays, or it did not compile and what plays is the
+                                                                 // session's
             }
             if (!s.panel.gui.empty() && !fitFonts_.load(std::memory_order_relaxed))
                 readyFit();                                      // the panel's fit may be asked now (chatPanelFit)
@@ -1536,22 +1779,45 @@ namespace playground
                 journal_.note(Journal::Who::plugin, "the program stopped (" + (at == std::string::npos ? first : first.substr(at + 9))
                                                         + (s.restored.empty() ? "); nothing plays" : "); the program before plays again"));
             }
-            if (dialsRequest_ != 0 && s.request >= dialsRequest_)
+            // (Not taken yet while the program after it has them on its way: that one is given them.)
+            if (took && dialsRequest_ != 0 && s.request >= dialsRequest_)
             {
                 projectDials_.clear();
                 dialsRequest_ = 0;
             }
-            if (defaultsRequest_ != 0 && s.request >= defaultsRequest_)
+            if (took && defaultsRequest_ != 0 && s.request >= defaultsRequest_)
             {
                 if (afresh)
-                    setDialsToDefaults(s.controls);              // the unused slots' too
+                    setDialsToDefaults(s.controls, loads);       // the unused slots' too
                 defaultsRequest_ = 0;
             }
-            if (abDialsRequest_ != 0 && s.request >= abDialsRequest_)
+            if (took && abDialsRequest_ != 0 && s.request >= abDialsRequest_)
             {
                 abDials_.clear();
                 abDialsRequest_ = 0;
             }
+            bring();
+        };
+        if (landed)
+        {
+            // A compile that failed leaves the program before it playing, which may have landed since the last poll():
+            // taken first (or its dials, left to this one).
+            if (!landed->ok && landed->restored.empty())
+                if (const std::optional<CompileStatus> plays = offered(landed->program); plays && (unwritten_ || plays->program != program()))
+                    take(*plays, landed->carry.ticket);
+            take(*landed, 0);
+        }
+        else if (unwritten_ && !loading)
+        {
+            // Its dials left to a program after it, and none is on its way any more.
+            uint64_t tickets = 0;
+            {
+                const std::lock_guard<std::mutex> lock(meaningMutex_);
+                tickets = carryTickets_;
+            }
+            if (!compiler_.busy() && compiler_.revision() == seen_)
+                if (const std::optional<CompileStatus> plays = offered(program()))
+                    take(*plays, tickets);
         }
         // The presets in turn: a program MIDI or the host asked for, the list read again, the host told of a change.
         if constexpr (product::kIsInstrument)
@@ -1582,8 +1848,11 @@ namespace playground
         }
         abMatched();                                             // the A/B's loudness, once measured
         abFollowDials();                                         // and again once its dials moved and came to rest
-        // Dials Claude set, after the compile that may have brought them: host gestures, on this thread.
+        // Dials Claude set, after the compile that may have brought them: host gestures, on this thread. (Those set
+        // before a state load are behind it: it drops them.)
         std::vector<std::pair<int, float>> dials;
+        const uint64_t set = loads_.load();
+        if (loading_.load() == 0)
         {
             const std::lock_guard<std::mutex> lock(dialMutex_);
             dials.swap(pendingDials_);
@@ -1591,10 +1860,8 @@ namespace playground
         for (const auto& [slot, plain] : dials)
         {
             const Control c = control(slot);
-            if (!c.used)
-                continue;
-            ownDials_.fetch_or(slotBit(slot));                   // journalled when Claude set it (chatSetDial)
-            (void)writeDial(slot, normOf(c, plain));
+            if (c.used)
+                (void)writeOwn(slot, normOf(c, plain), set);     // journalled when Claude set it (chatSetDial)
         }
         runClaudeJob();                                          // Claude's projects tool: after its dials, as it set them
         capture_.housekeep();                                    // frees what the audio thread handed back
@@ -1626,6 +1893,19 @@ namespace playground
         folder_.pass(seconds());
         if (folder_.revision() != folderKeptAt_)
             keepFolder();
+    }
+
+    std::optional<CompileStatus> Processor::untaken(uint64_t loads)
+    {
+        if (compiler_.revision() == seen_)
+            return std::nullopt;
+        CompileStatus s = compiler_.status();
+        if (loads_.load() != loads)
+            return std::nullopt;                                 // a load has begun: this may be its program's
+        seen_ = s.revision;
+        if (s.revision == loadTook_.load())
+            return std::nullopt;                                 // the load took it: its program, its dials
+        return s;
     }
 
     void Processor::setEditorSize(int w, int h) noexcept
@@ -1680,32 +1960,39 @@ namespace playground
                 if (!factoryWaiting_.preset.empty())
                     program.setProperty(kProjectPreset, juceText(factoryWaiting_.preset), nullptr);
             }
-            // While an A/B is on (or its Close or Keep compiles), what played before it began, at the dials Close puts
-            // back (stateNorms): a side never kept is not what the session plays. After a state whose program did not
-            // compile, that state's program and its values: the one that plays is not the session's.
-            const bool kept = unloaded_.on || abKept_.on;
-            const Sources& run = unloaded_.on ? unloaded_.run : abKept_.on ? abKept_.run : running_;
+            // The program that plays, or the one on its way in its place (coming_: a version's just opened, a state's)
+            // at the dials it brings. While an A/B is on (or its Close or Keep compiles), what played before it began,
+            // at the dials Close puts back (stateNorms): a side never kept is not what the session plays. After a state
+            // whose program did not compile, that state's program and its values: the one that plays is not the
+            // session's.
+            const Sources& run = coming_.on     ? coming_.run
+                                 : unloaded_.on ? unloaded_.run
+                                 : abKept_.on   ? abKept_.run
+                                                : running_;
             program.appendChild(filesTree(kRunTag, run), nullptr);
             program.appendChild(filesTree(kDraftTag, draft_.files), nullptr);
             keys = circuits::keysOf(run);
             for (std::string& k : circuits::keysOf(draft_.files))
                 keys.push_back(std::move(k));
+            // The values with the program, read together: copyState's were read before it. A host's NaN is the last good
+            // value, which plays.
             const std::array<float, kMaxControls> norms = stateNorms();
-            if (kept)
-                for (int c = 0; c < kHostControls; ++c)
-                {
-                    juce::ValueTree p = state.getChildWithProperty(kParamId, juce::var(idOf(c)));
-                    const float norm = norms[static_cast<std::size_t>(c)];
-                    if (p.isValid() && std::isfinite(norm))
-                        p.setProperty(kParamValue, static_cast<double>(std::clamp(norm, 0.0f, 1.0f)), nullptr);
-                }
+            for (int c = 0; c < kHostControls; ++c)
+            {
+                juce::ValueTree p = state.getChildWithProperty(kParamId, juce::var(idOf(c)));
+                const auto i = static_cast<std::size_t>(c);
+                const float norm = std::isfinite(norms[i]) ? norms[i] : polled_[i].load();
+                if (p.isValid())
+                    p.setProperty(kParamValue, static_cast<double>(std::clamp(norm, 0.0f, 1.0f)), nullptr);
+            }
             // The panel's own dials, every one beside the host's as the APVTS keeps every <PARAM>: a slot the program
             // that plays leaves unused may be one of the program the session keeps.
             juce::ValueTree panel{ kPanelTag };
             for (int c = kHostControls; c < kMaxControls; ++c)
             {
-                const auto i = static_cast<std::size_t>(c);
-                const float norm = std::isfinite(norms[i]) ? std::clamp(norms[i], 0.0f, 1.0f) : raw_[i]->load();
+                const float norm = std::clamp(norms[static_cast<std::size_t>(c)], 0.0f, 1.0f);
+                if (std::isnan(norm))
+                    continue;                                    // (its default, which the program on its way knows)
                 juce::ValueTree dial{ kDialTag };
                 dial.setProperty(kSlot, c, nullptr);
                 dial.setProperty(kParamValue, static_cast<double>(norm), nullptr);
@@ -1867,17 +2154,20 @@ namespace playground
             copyXmlToBinary(*xml, destData);
     }
 
-    // The program that plays has its dials where they are; what an A/B keeps, its program's dials as Close puts them back;
-    // a state's program that did not compile, the values it came with.
+    // The program that plays has its dials where they are, or, while they are written for it, where they will be; what an
+    // A/B keeps, its program's dials as Close puts them back; a program on its way and a state's program that did not
+    // compile, the values it came with.
     std::array<float, kMaxControls> Processor::stateNorms() const
     {
+        if (coming_.on)
+            return coming_.norms;
         if (unloaded_.on)
             return unloaded_.norms;
         if (abKept_.on && abKept_.dials)
             return abKept_.norms;
         std::array<float, kMaxControls> out{};
         for (std::size_t i = 0; i < out.size(); ++i)
-            out[i] = raw_[i]->load();
+            out[i] = landing_ ? (*landing_)[i] : raw_[i]->load();
         if (!abKept_.on)
             return out;
         const std::vector<projectstore::Dial> dials = abShared();
@@ -1898,22 +2188,66 @@ namespace playground
 
     void Processor::setStateInformation(const void* data, int sizeInBytes)
     {
-        const std::unique_ptr<juce::XmlElement> xml = getXmlFromBinary(data, sizeInBytes);
-        if (xml == nullptr || !xml->hasTagName(apvts_.state.getType()))
-            return;
+        juce::ValueTree state = statexml::read(data, sizeInBytes);
+        if (!state.isValid() || !state.hasType(apvts_.state.getType()))
+            return;                                              // none of ours: the plugin stays as it is
+        // From here to its dials' being in, poll() leaves the compiler alone (untaken), and what the message thread had
+        // begun to write to the dials stops (writeOwn).
+        struct Loading
+        {
+            explicit Loading(Processor& p) : owner(&p)
+            {
+                p.loading_.fetch_add(1);
+                count = p.loads_.fetch_add(1) + 1;
+            }
+            ~Loading() { end(); }
+            void end()
+            {
+                if (owner != nullptr)
+                    owner->loading_.fetch_sub(1);
+                owner = nullptr;
+            }
+            Processor* owner;
+            uint64_t count = 0;
+        } load(*this);
+        // Whether a program sounds now, which goes on with its own dials until the state's plays (Hold): the audio thread
+        // is in a block, or was half a second ago (or a few blocks).
+        const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        const bool sounding = engine_.lastBlockStartNs() > engine_.lastBlockNs()
+                           || static_cast<double>(now - engine_.lastBlockNs()) * 1e-9 < std::max(0.5, 3.0 * engine_.lastBlockSeconds());
         // A program the host (off the message thread) or MIDI chose before this state, still waiting for poll(), is
         // behind it: the state's dials stand. One chosen after it is applied over them.
         hostProgramAsked_.store(-1);
         midiProgramLoaded_.store(midiProgram_.load(std::memory_order_acquire));
-        juce::ValueTree state = juce::ValueTree::fromXml(*xml);
-        // A value that is not a finite number (a damaged or crafted state, or one saved after a host wrote a NaN)
-        // loads as the middle of the range: a parameter never holds a NaN from a state.
+        // The dials as the state has them. A value that is not a finite number (a damaged or crafted state, or one saved
+        // after a host wrote a NaN) loads as the middle of the range: a parameter never holds a NaN from a state. A
+        // parameter given twice has its last value (as the APVTS takes them), the one left in the tree; one not given,
+        // its default. The panel's own dials follow, below (a NaN until then: none given).
+        std::array<float, kMaxControls> norms;
+        norms.fill(std::numeric_limits<float>::quiet_NaN());
         for (int c = 0; c < kHostControls; ++c)
         {
-            juce::ValueTree p = state.getChildWithProperty(kParamId, juce::var(idOf(c)));
-            if (p.isValid() && p.hasProperty(kParamValue)
-                && !std::isfinite(static_cast<double>(p.getProperty(kParamValue))))
-                p.setProperty(kParamValue, 0.5, nullptr);
+            const juce::String id = idOf(c);
+            float& norm = norms[static_cast<std::size_t>(c)];
+            norm = dialDefault01(c);
+            bool given = false;
+            for (int k = state.getNumChildren(); --k >= 0;)
+            {
+                juce::ValueTree p = state.getChild(k);
+                if (p.getProperty(kParamId).toString() != id)
+                    continue;
+                if (given)
+                {
+                    state.removeChild(k, nullptr);
+                    continue;
+                }
+                given = true;
+                if (!p.hasProperty(kParamValue))
+                    continue;
+                if (!std::isfinite(static_cast<double>(p.getProperty(kParamValue))))
+                    p.setProperty(kParamValue, 0.5, nullptr);
+                norm = std::clamp(static_cast<float>(p.getProperty(kParamValue)), 0.0f, 1.0f);
+            }
         }
         const juce::ValueTree program = state.getChildWithName(kProgramTag);
         Sources run = filesOf(program.getChildWithName(kRunTag), program.getProperty(kSource).toString());
@@ -1927,8 +2261,6 @@ namespace playground
                                   static_cast<int>(draft.files.size()) - 1);
         state.removeChild(program, nullptr);
         // The panel's own dials (a state from before them has none: each at its default, below).
-        std::array<float, kPanelControls> panelKept;
-        panelKept.fill(std::numeric_limits<float>::quiet_NaN());
         if (const juce::ValueTree panel = state.getChildWithName(kPanelTag); panel.isValid())
         {
             for (int k = 0; k < panel.getNumChildren() && k < 2 * kPanelControls; ++k)
@@ -1937,7 +2269,7 @@ namespace playground
                     const int c = static_cast<int>(dial.getProperty(kSlot, -1));
                     const double v = static_cast<double>(dial.getProperty(kParamValue, 0.5));
                     if (isPanelDial(c))
-                        panelKept[static_cast<std::size_t>(c - kHostControls)] =
+                        norms[static_cast<std::size_t>(c)] =
                             std::isfinite(v) ? std::clamp(static_cast<float>(v), 0.0f, 1.0f) : 0.5f;   // as a PARAM's
                 }
             state.removeChild(panel, nullptr);
@@ -2055,6 +2387,12 @@ namespace playground
         std::vector<std::string> samplesRefused;
         const Assets samples = assetsOfState(state, samplesRefused);
         state.removeChild(state.getChildWithName("ASSETS"), nullptr);
+        // One of them given twice (a damaged state) leaves none behind among the parameters, where the next session would
+        // be saved with it, ahead of its own.
+        for (const juce::Identifier& tag : { kProgramTag, kPanelTag, kChatTag, kMcpTag, kFolderTag, kMidiTag, kEditorTag,
+                                             juce::Identifier("ASSETS") })
+            for (juce::ValueTree more = state.getChildWithName(tag); more.isValid(); more = state.getChildWithName(tag))
+                state.removeChild(more, nullptr);
         replaceAssets(samples, Journal::Who::host, "");
         if (!samplesRefused.empty())
             journal_.note(Journal::Who::host, "left out of the saved state's samples: " + samplesRefused.front()
@@ -2107,6 +2445,8 @@ namespace playground
             ++draftRevision_;
             abKept_ = {};                                        // an A/B's: the session's program plays, as saved
             unloaded_ = {};
+            landing_.reset();
+            coming_ = { true, 0, run, norms };                   // a session saved from now on is this one
         }
         // A RUN still waiting (the user's, Claude's, a version's, an A/B side's) was of what the session replaced: taken
         // back, or it would compile after the session's program and play over it. One asked from now on is of the
@@ -2128,33 +2468,44 @@ namespace playground
         for (int k = 0; kept.isValid() && k < kept.getNumChildren() && k < static_cast<int>(circuits::Answers::kCapacity); ++k)
             if (const juce::ValueTree a = kept.getChild(k); a.hasType(kAnswerTag))
                 circuits::restore(a.getProperty(kKey).toString().toStdString(), a.getProperty(kText).toString().toStdString());
-        // The session's program, compiled now, its dials as the session has them.
-        const CompileStatus s = compiler_.compileNow(run, false);   // its dials come with it: no carry
-        seen_ = s.revision;
-        apply(s, false, true, Given{});
-        apvts_.replaceState(state);
-        for (int k = 0; k < kPanelControls; ++k)
-        {
-            // Not a gesture (writeDial): the values come with the session, as the host's parameters' do.
-            const int c = kHostControls + k;
-            const Control& d = s.controls[static_cast<std::size_t>(c)];
-            const float saved = panelKept[static_cast<std::size_t>(k)];
-            panelValues_[static_cast<std::size_t>(k)].store(std::isfinite(saved) ? saved : d.used ? normOf(d, d.def) : dialDefault01(c));
-        }
-        adoptMeaning(s);                                         // the values are the session's program's now
+        // The session's program, compiled now, its dials as the session has them, which it plays from its first block.
+        const CompileStatus s = compiler_.compileNow(run, false, [&](const CompileStatus& compiled, uint64_t) {
+            return carryOfState(compiled, norms, sounding);
+        });
         if (!s.ok)
+            hold_.program.store(0);                              // none of it comes
+        (void)apply(s, false, true, Given{}, load.count);
         {
-            // The program that played plays on, but a session saved from here is still this one (Processor.h's Unloaded).
+            // Those Claude set before the state (set_dial, tune_dials) are behind it.
+            const std::lock_guard<std::mutex> lock(dialMutex_);
+            pendingDials_.clear();
+        }
+        for (int c = 0; c < kMaxControls; ++c)
+        {
+            const auto i = static_cast<std::size_t>(c);
+            const Control& d = s.controls[i];
+            if (!std::isfinite(norms[i]))
+                norms[i] = d.used ? normOf(d, d.def) : dialDefault01(c);
+            loadNorms_[i].store(norms[i]);
+        }
+        loadNormsOf_.store(load.count);
+        apvts_.replaceState(state);
+        for (int c = kHostControls; c < kMaxControls; ++c)       // no gesture (writeDial): the values come with the
+            panelValues_[static_cast<std::size_t>(c - kHostControls)].store(norms[static_cast<std::size_t>(c)]);   // session
+        adoptMeaning(s);                                         // the values are the session's program's now
+        {
             const std::lock_guard<std::mutex> lock(programMutex_);
-            unloaded_.on = true;
-            unloaded_.request = s.request;
-            unloaded_.run = std::move(run);
-            for (std::size_t c = 0; c < unloaded_.norms.size(); ++c)
-                unloaded_.norms[c] = raw_[c]->load();
+            // One that did not compile leaves the program before it playing, but a session saved from here is still this
+            // one (Processor.h's Kept).
+            if (!s.ok)
+                unloaded_ = { true, s.request, std::move(run), norms };
+            coming_ = {};
         }
         journal_.dialsNote(Journal::Who::host, "loaded a saved state (the program, its files and its dials)");
         syncDials();
         abStateLoaded_.store(std::max<uint64_t>(1, s.request));
+        loadTook_.store(s.revision);
+        load.end();
         // The session's project's presets (restoreProjectBase read them into the cache), its preset the host's program.
         refreshPresets(true);
 
@@ -2681,8 +3032,54 @@ namespace playground
         return out;
     }
 
-    Processor::Given Processor::givenByName(const Controls& cs, const std::array<std::vector<std::string>, kMaxControls>& options,
-                                            const std::vector<projectstore::Dial>& dials)
+    // Read before it compiles, as dialsDue reads it: its .gui file's tapers too, which say what a normalised value means.
+    Processor::Kept Processor::comingOf(const Sources& files, const std::vector<projectstore::Dial>* dials, Controls* declaredOut,
+                                        DialOptions* named) const
+    {
+        Kept out;
+        out.on = true;
+        out.run = files;
+        const sandbox::Declared declared = sandbox::readProgram(files, product::kIsInstrument);
+        Controls controls = sandbox::controlsOf(declared.dials);
+        DialOptions options;
+        if (const auto gui = std::find_if(files.begin(), files.end(), [](const SourceFile& f) { return isGuiFile(f.name); });
+            gui != files.end())
+        {
+            std::vector<std::string> names;
+            for (const SourceFile& f : files)
+                names.push_back(f.name);
+            std::string notes;
+            options = readGuiSpec(*gui, controls, declared.fields, product::kIsInstrument, names, notes).options;
+        }
+        const Given given = dials != nullptr ? givenByName(controls, options, *dials) : Given{};
+        for (int c = 0; c < kMaxControls; ++c)
+        {
+            const auto i = static_cast<std::size_t>(c);
+            const Control& k = controls[i];
+            out.norms[i] = k.used             ? normOf(k, (given.slots & slotBit(c)) != 0 ? given.plain[i] : k.def)
+                           : dials != nullptr ? raw_[i]->load()
+                                              : dialDefault01(c);
+        }
+        if (declaredOut != nullptr)
+            *declaredOut = controls;
+        if (named != nullptr)
+            *named = std::move(options);
+        return out;
+    }
+
+    Processor::Given Processor::givenDefaults(const Controls& cs)
+    {
+        Given out;
+        for (int c = 0; c < kMaxControls; ++c)
+            if (const Control& k = cs[static_cast<std::size_t>(c)]; k.used)
+            {
+                out.plain[static_cast<std::size_t>(c)] = k.def;
+                out.slots |= slotBit(c);
+            }
+        return out;
+    }
+
+    Processor::Given Processor::givenByName(const Controls& cs, const DialOptions& options, const std::vector<projectstore::Dial>& dials)
     {
         Given out;
         for (const projectstore::Dial& d : dials)
@@ -2701,7 +3098,7 @@ namespace playground
     // Host gestures, on the message thread: each dial on the parameter of its name (a name the program lacks: none),
     // by its option's name first; a dial already there is not written.
     void Processor::setDialsByName(const Controls& cs, const std::array<std::vector<std::string>, kMaxControls>& options,
-                                   const std::vector<projectstore::Dial>& dials)
+                                   const std::vector<projectstore::Dial>& dials, uint64_t loads)
     {
         const Given given = givenByName(cs, options, dials);
         for (int c = 0; c < kMaxControls; ++c)
@@ -2712,14 +3109,14 @@ namespace playground
             const float to = normOf(k, given.plain[static_cast<std::size_t>(c)]);
             if (raw_[static_cast<std::size_t>(c)]->load() == to)
                 continue;
-            ownDials_.fetch_or(slotBit(c));                      // a version's or a preset's: its line says so
-            (void)writeDial(c, to);
+            if (!writeOwn(c, to, loads))                         // a version's or a preset's: its line says so
+                return;
         }
     }
 
     // Every dial at its default: a used slot's the program's fminus::default, an unused one the parameter's own (as a
     // new instance has them). Only those that are elsewhere move, each a host gesture.
-    void Processor::setDialsToDefaults(const Controls& cs)
+    void Processor::setDialsToDefaults(const Controls& cs, uint64_t loads)
     {
         for (int c = 0; c < kMaxControls; ++c)
         {
@@ -2727,8 +3124,8 @@ namespace playground
             const float to = k.used ? normOf(k, k.def) : dialDefault01(c);
             if (raw_[static_cast<std::size_t>(c)]->load() == to)
                 continue;
-            ownDials_.fetch_or(slotBit(c));                      // the example's: its line says so
-            (void)writeDial(c, to);
+            if (!writeOwn(c, to, loads))                         // the example's: its line says so
+                return;
         }
     }
 
@@ -2876,6 +3273,7 @@ namespace playground
             return false;
         }
         d.active = std::clamp(v.active, 0, static_cast<int>(d.files.size()) - 1);
+        Kept coming = comingOf(d.files, &v.dials);
         std::vector<midilearn::Mapping> left = learn_.mappings();
         // Its samples (none: none), decoded before it compiles with them (ProcessorAssets.cpp).
         std::vector<std::string> refused;
@@ -2900,6 +3298,7 @@ namespace playground
                 midiOpened_ = std::move(left);                   // what it leaves: no change of its own (saveVersion)
             else
                 midiOpened_.reset();
+            coming_ = std::move(coming);                         // a session saved from now on plays it
         }
         projectDials_ = v.dials;
         for (const projectstore::Answer& a : v.circuits)            // its netlists' answers, before it compiles
@@ -2908,8 +3307,11 @@ namespace playground
             learn_.setMappings(v.midi);                          // version with none leaves those there are)
         // The version as it was saved: compiled (its netlists' answers in, its program from its init), never a panel's
         // edit (Compiler.h).
-        const uint64_t id = compiler_.request(d.files, false);
-        dialsRequest_ = id;
+        const uint64_t id = compiler_.request(d.files, false, [this](uint64_t asked) {
+            dialsRequest_ = asked;
+            bring();                                             // it plays its own dials from its first block
+        });
+        comesWith(id);
         syncChatOwner(how, &p);                                  // another project: its chats (or the chat goes along)
         return true;
     }
@@ -2939,6 +3341,29 @@ namespace playground
             journal_.dialsNote(*who, "opened project \"" + p->name + "\", version " + std::to_string(v->number));
         refreshPresets(true);
         return true;
+    }
+
+    void Processor::comesWith(uint64_t request)
+    {
+        const std::lock_guard<std::mutex> lock(programMutex_);
+        coming_.request = request;
+    }
+
+    void Processor::comesAt(const std::vector<projectstore::Dial>& dials)
+    {
+        bring();
+        Kept now;
+        {
+            const std::lock_guard<std::mutex> lock(programMutex_);
+            now.on = coming_.on;
+            now.run = coming_.run;
+        }
+        if (!now.on)
+            return;
+        now = comingOf(now.run, &dials);
+        const std::lock_guard<std::mutex> lock(programMutex_);
+        if (coming_.on && coming_.run == now.run)
+            coming_.norms = now.norms;
     }
 
     // A state load: the project it names renamed in the Finder since, found by the id the session keeps, before its base,
@@ -3058,6 +3483,7 @@ namespace playground
         d.files = tidyFiles(files);
         if (d.files.empty())
             return;
+        Kept coming = comingOf(d.files, nullptr);
         {
             const std::lock_guard<std::mutex> lock(programMutex_);
             draft_ = d;
@@ -3070,14 +3496,18 @@ namespace playground
             projectAssets_ = assetsNow();                        // the samples stay: the user's, for the next program
             baseDials_.clear();
             midiOpened_.reset();
+            coming_ = std::move(coming);                         // a session saved from now on plays them
         }
         projectDials_.clear();
         dialsRequest_ = 0;
         setGuiPages({});
         syncChatOwner(ChatAgent::OwnerChange::open);             // no project: this instance's chats
         chat_.clearChecks();
-        const uint64_t id = compiler_.request(d.files, false);   // a fresh start: compiled, whatever changed
-        defaultsRequest_ = id;
+        const uint64_t id = compiler_.request(d.files, false, [this](uint64_t asked) {   // compiled, whatever changed
+            defaultsRequest_ = asked;
+            bring();
+        });
+        comesWith(id);
         userRun_.store(id);
         journal_.dialsNote(Journal::Who::user,
                            "started afresh from " + what + " (its files only, every dial at its default)");
@@ -3503,6 +3933,7 @@ namespace playground
             why = "\"" + p->name + "\" has no preset named \"" + preset + "\"";
             return false;
         }
+        const uint64_t loads = loads_.load();
         abSessionLoaded();                                       // a state loaded since: no compile of before it is on
         bool open = false;                                       // its way for these dials to wait for
         Controls cs;
@@ -3519,12 +3950,16 @@ namespace playground
             if (!openVersion(*p, p->latest(), why))
                 return false;
             projectDials_ = overlay(p->latest().dials, pr->dials);
+            comesAt(projectDials_);
         }
         else if (dialsRequest_ != 0)
+        {
             projectDials_ = overlay(projectDials_, pr->dials);   // a compile on its way: after it
+            comesAt(projectDials_);
+        }
         else
         {
-            setDialsByName(cs, options, pr->dials);
+            setDialsByName(cs, options, pr->dials, loads);
             abPreset(pr->dials);                                 // an A/B's as well: what plays next takes its own
         }
         syncOwnDials();                                          // the preset's dials: its line says so

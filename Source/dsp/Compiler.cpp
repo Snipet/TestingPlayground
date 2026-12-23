@@ -538,15 +538,18 @@ namespace playground
         }
     }
 
-    uint64_t Compiler::request(Sources files, bool panelEdits)
+    uint64_t Compiler::request(Sources files, bool panelEdits, const std::function<void(uint64_t)>& asked)
     {
         uint64_t id = 0;
         {
             const std::lock_guard<std::mutex> lock(mutex_);
+            id = ++nextId_;
+            if (asked)
+                asked(id);
             queued_ = std::move(files);
             queuedPanel_ = panelEdits;
             hasQueued_ = true;
-            id = queuedId_ = ++nextId_;
+            queuedId_ = id;
         }
         wake_.notify_all();
         return id;
@@ -567,7 +570,7 @@ namespace playground
         return true;
     }
 
-    CompileStatus Compiler::compileNow(Sources files, bool carry)
+    CompileStatus Compiler::compileNow(Sources files, bool carry, const DialCarrier& brings)
     {
         // Never an exception into the host (its state call, the message thread): one fails this compile in words, as a
         // RUN's does (fminus/Failure.h), and the program that played plays on.
@@ -596,7 +599,10 @@ namespace playground
             // Never the IR here (the calling thread may be the message thread): someone looking has it made on the
             // compiler's thread (tookProgram).
             const uint64_t landed = circuits::answers().landed();
-            s = land(build(engine_.rate(), std::move(files), id, tools, shaders_, false, nullptr, assets), landed, carry);
+            std::unique_ptr<Built> b = build(engine_.rate(), std::move(files), id, tools, shaders_, false, nullptr, assets);
+            if (!carry)
+                carryInto(*b, brings, id);
+            s = land(std::move(b), landed, carry);
         }
         catch (...)
         {
@@ -623,7 +629,7 @@ namespace playground
                 const std::lock_guard<std::mutex> lock(mutex_);
                 carrier = carrier_;
             }
-            carryInto(*b, carrier);                // just before the offer: the dials as they are now
+            carryInto(*b, carrier, b->status.request);   // just before the offer: the dials as they are now
         }
         const uint64_t id = b->status.request;
         const std::string program = fileOf(b->status);
@@ -864,7 +870,7 @@ namespace playground
                     s.errors += b->status.errors;      // the compile failed inside the plugin: said with the stop
                 if (b->patch && recipe_.program == st.program)   // (else another program plays now)
                 {
-                    carryInto(*b, carrier_);           // the dials as they are now, under mutex_ (as a refine's)
+                    carryInto(*b, carrier_, 0);        // the dials as they are now, under mutex_ (as a refine's)
                     engine_.offer(std::move(b->patch));
                     s.program = id;
                     s.restored = b->status.sources;
@@ -965,11 +971,11 @@ namespace playground
         carrier_ = std::move(carrier);
     }
 
-    void Compiler::carryInto(Built& b, const DialCarrier& carrier)
+    void Compiler::carryInto(Built& b, const DialCarrier& carrier, uint64_t request)
     {
         if (!b.patch || !carrier)
             return;
-        b.status.carry = carrier(b.status.controls, b.status.panel);
+        b.status.carry = carrier(b.status, request);
         b.patch->setCarry(b.status.carry);
     }
 
@@ -1330,7 +1336,8 @@ namespace playground
         for (const circuits::Job& j : playing_)
             if (const std::optional<std::string> answer = circuits::answers().find(j.key))
                 chosen += circuits::chosenNote(j.file, *answer, j.key);
-        carryInto(*b, carrier_);                   // the dials as they are now (a refine held since it compiled)
+        // The dials as they are now (a refine held since it compiled).
+        carryInto(*b, carrier_, status_.ok ? status_.request : 0);
         engine_.offer(std::move(b->patch));        // under mutex_: no RUN is queued between the look and the offer
         compiling_ = true;                         // nothing else offers before its status is out
         lock.unlock();

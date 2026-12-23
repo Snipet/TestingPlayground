@@ -1,4 +1,4 @@
-// PROBE name=plugin.state timeout=120
+// PROBE name=plugin.state timeout=240
 //
 // plugin.state: what a session keeps, and what a run does to the dials.
 //   ROUND   a processor running a program of two files (the second example, which includes a second file), its
@@ -43,7 +43,8 @@
 //           none once a state loaded after it, whether it was taken back or had compiled; and run_program, waiting on
 //           its own thread as the state loads, says that its program did not stay, never the session's status as its own
 //   EMPTY   a session saved without a program (an older version's) plays the first example
-//   NAN     a dial saved as NaN loads as 0.5
+//   NAN     a dial saved as NaN loads as 0.5; a host's NaN on a dial is saved as the last good value, which plays, and
+//           "nan" typed for a dial of ints is its default
 //   CIRCUITS a program with a netlist whose configuration is the self-test's (AutoClipper.h), refined (the tests off,
 //           Compiler::selfTestNow), saved: the state keeps the answer (<PROGRAM><CIRCUITS><ANSWER key text/>); loaded
 //           into a fresh processor with the store emptied (circuits::Answers::clearForTests), it restores the answer
@@ -63,6 +64,24 @@
 //   FILEVIEWS the netlists' views (EditorPort::fileViews: the view, the zoom, the centre, the pinned probes' nodes) kept in
 //           the editor's tree (<FILE> children) and read back the same; a file that is no netlist is not kept, nor more
 //           than four probes; a state from before them (no <FILE>) loads as it did, with none
+//   OPENED  a version opened, a fresh start, and either run again at once, play the dials they bring from their first
+//           block, before poll() has written them (silent at theirs, loud at the ones before); one run again as poll()
+//           looks ends at the version's dials too, whenever that look comes
+//   COMING  a session saved while a version (its .gui's log taper read) or a fresh start still compiles, or has compiled
+//           and poll() has not looked, holds that program at the dials it brings; a version that does not compile leaves
+//           the session what plays
+//   LOADING a state loaded as audio plays: its program plays the state's dials from its first block, wherever a block
+//           falls between the program and its values, and the program going out never plays them as its own; saved in the
+//           middle of a run's writes (from the host's callbacks), a session never pairs the run's program with the dials
+//           of the one before; loaded on another thread as poll() looks, over a version opened just before, with a program
+//           that compiles or does not, the dials are the state's; a dial Claude set before the load does not land on it,
+//           one set after it does
+//   STOPPED a run landed and not seen by poll(), the next one not compiling, or stopping as it begins (poll() looking
+//           meanwhile or not): the first one's program, which plays on, is taken, its dials written to the host
+//   XML     a state's text read (plugin/StateXml.h) as JUCE reads it, over states of awkward text, cut short and damaged;
+//           one nested deep (on a thread with a small stack), with a document type, an entity that names itself or
+//           entities of entities, or a comment, is refused, the plugin as it was; the time in proportion to the text
+//   TWICE   each element of a state given twice: what is changed after it loads is in the next session
 #include "Probe.h"
 
 #include "Audio.h"
@@ -75,6 +94,7 @@
 #include "plugin/EditorPort.h"
 #include "plugin/Processor.h"
 #include "plugin/ProjectStore.h"
+#include "plugin/StateXml.h"
 
 #include "Examples.h"
 #include "Library.h"
@@ -88,10 +108,13 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <limits>
 #include <memory>
+#include <random>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace pg = playground;
 
@@ -280,6 +303,28 @@ namespace
         }
     };
 
+    // The editor's RUN of `files` while the host plays, block after block, until the compiler is done with it; with `look`,
+    // poll() once as its first block has played: its carry is made, and its status is not out (it waits for the swap to
+    // end). Whether that look came.
+    bool runPlaying(HostRig& h, const pg::Sources& files, bool look)
+    {
+        pg::Meters m;
+        const uint64_t before = h.p.compiler().status().program;
+        h.p.editorPort().run(files);
+        bool looked = false;
+        while (h.p.compiler().busy())
+        {
+            (void)h.render(256.0 / kFs);
+            if (look && !looked && h.p.editorPort().meters(m) && m.program > before && h.p.compiler().busy())
+            {
+                h.p.poll();
+                looked = true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return looked;
+    }
+
     // PANEL's program: `count` float dials d1 to d<count>, each 0 to `top` at its number, the left d33 / 100 and the
     // right d<count> / 100 (the panel's first own dial and its last here), a panel.gui of those two knobs.
     pg::Sources panelDials(int count, int top = 100)
@@ -337,6 +382,48 @@ namespace
     };
 
     bool has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+    // The host's callbacks, each doing `on` (on the thread that makes them).
+    struct HostCalls final : juce::AudioProcessorListener
+    {
+        std::function<void()> on;
+        void audioProcessorParameterChanged(juce::AudioProcessor*, int, float) override { on(); }
+        void audioProcessorChanged(juce::AudioProcessor*, const ChangeDetails&) override { on(); }
+        void audioProcessorParameterChangeGestureBegin(juce::AudioProcessor*, int) override { on(); }
+        void audioProcessorParameterChangeGestureEnd(juce::AudioProcessor*, int) override { on(); }
+    };
+
+    // One dial, level (0 to 1, its default `def`), and `out` from it on both channels; `tag` in a comment.
+    pg::Sources levelled(const std::string& out, const std::string& tag, const std::string& def = "0.5")
+    {
+        pg::Sources files = carryProgram("    param float level [[fminus::range(0, 1)]] [[fminus::default(" + def + ")]];\n", out, out, "");
+        files.front().text = "// " + tag + "\n" + files.front().text;
+        files.pop_back();
+        return files;
+    }
+
+    double loudest(const probe::Stereo& x, double fromSeconds = 0.0)
+    {
+        return offBy(x.l, static_cast<std::size_t>(fromSeconds * kFs), x.l.size(), 0.0);
+    }
+
+    // A state's block holding `text`, as copyXmlToBinary makes one.
+    juce::MemoryBlock stateOf(const std::string& text)
+    {
+        juce::MemoryBlock out;
+        juce::MemoryOutputStream to(out, false);
+        to.writeInt(0x21324356);
+        to.writeInt(static_cast<int>(text.size()));
+        to.write(text.data(), text.size());
+        to.writeByte(0);
+        to.flush();
+        return out;
+    }
+    std::string textOfState(const juce::MemoryBlock& b)
+    {
+        return b.getSize() > 9 ? std::string(static_cast<const char*>(b.getData()) + 8, b.getSize() - 9) : std::string();
+    }
+    void load(pg::Processor& p, const juce::MemoryBlock& state) { p.setStateInformation(state.getData(), static_cast<int>(state.getSize())); }
 
     std::string withFirstParam(const std::string& name, double def)
     {
@@ -1229,6 +1316,511 @@ PROBE(plugin, state)
         c.poll();
         P.eq("fileviews.older_state_none", c.editorPort().fileViews().empty() ? 1 : 0, 1);
         P.eq("fileviews.older_state_loads", c.editorPort().draft() == b.editorPort().draft() ? 1 : 0, 1);
+    }
+
+    // OPENED, COMING
+    {
+        const juce::File dir = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                                   .getChildFile(juce::String(pg::product::kEnvPrefix) + "state-opened-" + juce::String(juce::Time::currentTimeMillis()));
+        dir.deleteRecursively();
+        pg::projectstore::setDirectoryForTests(dir);
+        const pg::Sources quiet = levelled("level[i]", "quiet"), loud = levelled("0.0f * level[i]", "before"),
+                          fresh = levelled("level[i]", "fresh", "0"), floats = carryFloats(10, 3000, false);
+        pg::SavedVersion saved;
+        std::string why;
+        {
+            HostRig a;
+            a.run(quiet);
+            a.p.poll();
+            a.set(0, 0.0f);
+            const bool one = a.p.editorPort().saveVersion("Opened", saved, why);
+            a.run(floats);
+            a.p.poll();
+            a.set(0, 9.68f);
+            a.set(1, 626.0f);
+            const bool two = a.p.editorPort().saveVersion("Opened", saved, why);
+            a.p.editorPort().setDraft({ pg::singleFile("no program"), 0 });
+            P.eq("opened.saved", one && two && a.p.editorPort().saveVersion("Opened", saved, why) && saved.number == 3 ? 1 : 0, 1);
+        }
+        // `loud` playing with its dial at 1, then what `begin` asks for: what plays before poll() has looked, the fade of
+        // the program before (an instrument's voices) left out, and the dial once it has.
+        const auto firstBlocks = [&](const char* what, const std::function<void(HostRig&)>& begin) {
+            HostRig h;
+            h.run(loud);
+            h.p.poll();
+            h.set(0, 1.0f);
+            h.render(0.05);
+            begin(h);
+            h.p.compiler().wait();
+            const double before = loudest(h.render(0.06));
+            h.p.poll();
+            const double after = loudest(h.render(0.05));
+            std::printf("opened, %s: %.6f before poll(), %.6f after, the dial at %.3f\n", what, before, after, static_cast<double>(h.value(0)));
+            return std::max({ before, after, std::fabs(static_cast<double>(h.value(0))) });
+        };
+        P.le("opened.version", firstBlocks("a version", [&](HostRig& h) { (void)h.p.editorPort().openProject("Opened", 1, why); }), 1e-6);
+        P.le("opened.afresh", firstBlocks("a fresh start", [&](HostRig& h) { h.p.editorPort().startAfresh(fresh, "a probe"); }), 1e-6);
+        P.le("opened.run_at_once", firstBlocks("a version run again", [&](HostRig& h) {
+                 (void)h.p.editorPort().openProject("Opened", 1, why);
+                 h.run(levelled("level[i]", "quiet, edited"));
+             }), 1e-6);
+        // Run again, poll() looking while the second program waits for its first blocks (its carry made from the values of
+        // the program before the version): the version's dials end in the units of the program that plays.
+        {
+            HostRig h;
+            h.run(loud);
+            h.p.poll();
+            h.render(0.05);
+            (void)h.p.editorPort().openProject("Opened", 2, why);
+            h.p.compiler().wait();
+            const bool looked = runPlaying(h, carryFloats(30, 50000, true), true);
+            h.p.settle();
+            std::printf("opened, looked at between: size %.4f, mass %.3f\n", static_cast<double>(h.value(0)), static_cast<double>(h.value(1)));
+            P.eq("opened.looked_at_between", looked && std::fabs(h.value(0) - 9.68f) < 1e-3f && std::fabs(h.value(1) - 626.0f) < 0.01f ? 1 : 0, 1);
+        }
+
+        // COMING
+        const auto opens = [](const juce::MemoryBlock& state, const pg::Sources& files, float first) {
+            pg::Processor b;
+            load(b, state);
+            b.poll();
+            const float v = pg::plainOf(b.control(0), b.getParameters()[0]->getValue());
+            std::printf("coming: opened again it plays %s, its first dial at %.4f\n",
+                        b.editorPort().running() == files ? "that program" : "another", static_cast<double>(v));
+            return b.editorPort().running() == files && std::fabs(v - first) < 1e-3f ? 1 : 0;
+        };
+        {
+            HostRig h;
+            h.run(loud);
+            h.p.poll();
+            h.set(0, 1.0f);
+            juce::MemoryBlock atOnce, landed, taken;
+            (void)h.p.editorPort().openProject("Opened", 2, why);
+            h.p.getStateInformation(atOnce);
+            h.p.compiler().wait();
+            h.p.getStateInformation(landed);
+            h.p.poll();
+            h.p.getStateInformation(taken);
+            P.eq("coming.version_at_once", opens(atOnce, floats, 9.68f), 1);
+            P.eq("coming.version_landed", opens(landed, floats, 9.68f), 1);
+            P.eq("coming.version_taken", opens(taken, floats, 9.68f), 1);
+            h.p.editorPort().startAfresh(levelled("level[i]", "example", "0.25"), "a probe");
+            h.p.getStateInformation(atOnce);
+            h.p.settle();
+            P.eq("coming.afresh_at_once", opens(atOnce, levelled("level[i]", "example", "0.25"), 0.25f), 1);
+            (void)h.p.editorPort().openProject("Opened", 3, why);
+            h.p.settle();
+            h.p.getStateInformation(taken);
+            P.eq("coming.broken_keeps_what_plays", !h.p.editorPort().status().ok
+                                                       ? opens(taken, levelled("level[i]", "example", "0.25"), 0.25f) : 0, 1);
+        }
+        pg::projectstore::setDirectoryForTests({});
+        dir.deleteRecursively();
+    }
+
+    // LOADING
+    {
+        const pg::Sources quiet = levelled("level[i]", "quiet"), loud = levelled("0.0f * level[i]", "before");
+        const auto stateWith = [](const pg::Sources& files, float level) {
+            HostRig a;
+            a.run(files);
+            a.p.poll();
+            a.set(0, level);
+            juce::MemoryBlock m;
+            a.p.getStateInformation(m);
+            return m;
+        };
+        const juce::MemoryBlock quietState = stateWith(quiet, 0.0f), loudState = stateWith(loud, 1.0f);
+        {
+            // A block at each of the host's callbacks in the load: after its program and before, between and after its values.
+            HostRig h;
+            h.run(loud);
+            h.p.poll();
+            h.set(0, 1.0f);
+            h.render(0.05);
+            double peak = 0.0;
+            int blocks = 0;
+            HostCalls calls;
+            calls.on = [&] {
+                peak = std::max(peak, loudest(h.render(256.0 / kFs)));
+                ++blocks;
+            };
+            h.p.addListener(&calls);
+            load(h.p, quietState);
+            h.p.removeListener(&calls);
+            const double after = loudest(h.render(0.1));
+            std::printf("loading: %d blocks in the load, up to %.6f; after it %.6f\n", blocks, peak, after);
+            P.ge("loading.blocks_between", blocks, 2);
+            P.le("loading.first_blocks", std::max(peak, after), 1e-6);
+        }
+        {
+            // The program going out: `quiet` at 0, taken a block ago, so that the state's (its dial at 1, itself silent)
+            // waits for that swap while the values are in.
+            HostRig h;
+            h.run(quiet);
+            h.p.poll();
+            h.set(0, 0.0f);
+            h.render(0.1);
+            h.run(levelled("level[i]", "quiet, again"));
+            h.p.poll();
+            h.render(256.0 / kFs);
+            load(h.p, loudState);
+            P.le("loading.going_out", loudest(h.render(0.1)), 1e-6);
+            P.near("loading.the_states_dial", static_cast<double>(h.value(0)), 1.0, 1e-6);
+            // Its dial moved before the next block, as an offline render's automation is: it plays there from its first
+            // block (an instrument's note; the effect's crossfade over).
+            load(h.p, quietState);
+            h.set(0, 0.5f);
+            const probe::Stereo moved = h.render(0.1);
+            P.le("loading.moved_since", offBy(moved.l, kInstrument ? 0 : static_cast<std::size_t>(0.03 * kFs), moved.l.size(), 0.5), 1e-6);
+        }
+        {
+            // A session saved at each callback of a run's writes: two dials whose ranges change, both at 8.
+            const auto two = [](int a, int b) {
+                return carryProgram("    param float one [[fminus::range(0, " + std::to_string(a) + ")]];\n    param float two [[fminus::range(0, "
+                                        + std::to_string(b) + ")]];\n", "0.0f * one[i]", "0.0f * two[i]", "");
+            };
+            HostRig h;
+            h.run(two(10, 20));
+            h.p.poll();
+            h.set(0, 8.0f);
+            h.set(1, 8.0f);
+            int saves = 0, torn = 0;
+            HostCalls calls;
+            calls.on = [&] {
+                juce::MemoryBlock m;
+                h.p.getStateInformation(m);
+                const juce::ValueTree t = pg::statexml::read(m.getData(), static_cast<int>(m.getSize()));
+                const juce::String text = t.getChildWithName("PROGRAM").getChildWithName("RUN").getChild(0).getProperty("text").toString();
+                const bool wide = text.contains("range(0, 40)");
+                const double a = static_cast<double>(t.getChildWithProperty("id", "p1").getProperty("value")) * (wide ? 40.0 : 10.0);
+                const double b = static_cast<double>(t.getChildWithProperty("id", "p2").getProperty("value")) * (wide ? 100.0 : 20.0);
+                ++saves;
+                torn += std::fabs(a - 8.0) > 1e-3 || std::fabs(b - 8.0) > 1e-3 ? 1 : 0;
+            };
+            h.p.addListener(&calls);
+            h.run(two(40, 100));
+            h.p.poll();
+            h.p.removeListener(&calls);
+            std::printf("loading: %d sessions saved in a run's writes, %d of them torn\n", saves, torn);
+            P.ge("loading.saved_between", saves, 6);
+            P.eq("loading.saved_whole", torn, 0);
+        }
+        {
+            // Claude's dial, set before the state and after it.
+            HostRig h;
+            h.run(quiet);
+            h.p.poll();
+            const auto set = [&](double v) { (void)h.p.chatAgent().mcpCall("set_dial", object({ { "name", "level" }, { "value", v } })); };
+            set(0.9);
+            load(h.p, quietState);
+            h.p.poll();
+            P.near("loading.dial_set_before", static_cast<double>(h.value(0)), 0.0, 1e-6);
+            set(0.7);
+            h.p.poll();
+            P.near("loading.dial_set_after", static_cast<double>(h.value(0)), 0.7, 1e-6);
+        }
+        {
+            // On a thread of the host's, this one polling as its program's status comes out, over a version opened just
+            // before (compiled, not looked at): the state's program compiles, or does not (its values are the session's all
+            // the same).
+            const juce::File dir = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                                       .getChildFile(juce::String(pg::product::kEnvPrefix) + "state-loading-" + juce::String(juce::Time::currentTimeMillis()));
+            dir.deleteRecursively();
+            pg::projectstore::setDirectoryForTests(dir);
+            pg::Processor p;
+            p.compiler().setFreezing(false);
+            pg::SavedVersion saved;
+            std::string why;
+            p.editorPort().setDraft({ loud, 0 });
+            runAndSettle(p, loud);
+            p.getParameters()[0]->setValueNotifyingHost(0.9f);
+            const bool stored = p.editorPort().saveVersion("Loading", saved, why);
+            const juce::MemoryBlock good = stateWith(quiet, 0.2f);
+            std::string text = textOfState(good);
+            for (std::size_t at = text.find("module "); at != std::string::npos; at = text.find("module ", at))
+                text.replace(at, 7, "modulo ");
+            const juce::MemoryBlock broken = stateOf(text);
+            int wrong = 0, wrongProgram = 0;
+            constexpr int kLoads = 60;
+            for (int k = 0; k < kLoads; ++k)
+            {
+                (void)p.editorPort().openProject("Loading", 1, why);
+                p.compiler().wait();
+                const uint64_t before = p.compiler().revision();
+                std::atomic<bool> done{ false };
+                std::thread host([&] {
+                    load(p, k % 3 == 2 ? broken : good);
+                    done.store(true);
+                });
+                while (p.compiler().revision() == before && !done.load())
+                {
+                }
+                while (!done.load())
+                    p.poll();
+                host.join();
+                p.settle();
+                p.poll();
+                wrong += std::fabs(p.getParameters()[0]->getValue() - 0.2f) > 1e-6f ? 1 : 0;
+                wrongProgram += k % 3 != 2 && !(p.editorPort().running() == quiet && p.editorPort().program() == p.editorPort().status().program) ? 1 : 0;
+            }
+            std::printf("loading: beside poll(), %d of %d with other dials, %d with another program\n", wrong, kLoads, wrongProgram);
+            P.eq("loading.version_stored", stored ? 1 : 0, 1);
+            P.eq("loading.beside_poll_dials", wrong, 0);
+            P.eq("loading.beside_poll_program", wrongProgram, 0);
+            pg::projectstore::setDirectoryForTests({});
+            dir.deleteRecursively();
+        }
+    }
+
+    // STOPPED
+    for (const int how : { 0, 1, 2 })                            // the next one: does not compile; stops; stops, looked at
+    {
+        HostRig h;
+        h.run(carryFloats(10, 3000, false));
+        h.p.poll();
+        h.set(0, 9.68f);
+        h.set(1, 626.0f);
+        h.render(0.1);
+        const pg::Sources wider = carryFloats(30, 50000, true);
+        // It stops in its third block, the swap to it under way: the Engine goes back to the program before.
+        pg::Sources next = carryProgram("    param float size [[fminus::range(0.05, 60)]];\n    int spins;\n    int played;\n",
+                                        "size[i] * 0.01f", "0.0f", "");
+        const std::string at = "        for (int i = 0; i < n; ++i)\n";
+        next.front().text.replace(next.front().text.find(at), 0,
+                                  how == 0 ? "        no program;\n"
+                                           : "        played = played + n;\n        if (played > 600)\n            while (1)\n"
+                                             "                spins = spins + 1;\n");
+        h.p.editorPort().run(wider);
+        h.p.compiler().wait();                                   // landed, poll() has not looked
+        const bool looked = runPlaying(h, next, how == 2);
+        h.p.settle();
+        const pg::CompileStatus s = h.p.editorPort().status();
+        std::printf("stopped %d: poll() looked as it began: %d; %ssize %.4f, mass %.3f\n", how, looked ? 1 : 0, s.errors.c_str(),
+                    static_cast<double>(h.value(0)), static_cast<double>(h.value(1)));
+        const std::string row = "stopped." + std::string(how == 0 ? "does_not_compile" : how == 1 ? "stops" : "looked_at");
+        P.eq(row + ".plays_on", !s.ok && s.stopped == (how != 0) && h.p.editorPort().running() == wider
+                                    && h.p.editorPort().program() == s.program && looked == (how == 2) ? 1 : 0, 1);
+        P.near(row + ".size", static_cast<double>(h.value(0)), 9.68, 1e-3);
+        P.near(row + ".mass", static_cast<double>(h.value(1)), 626.0, 0.01);
+        juce::MemoryBlock m;
+        h.set(0, 5.0f);
+        h.p.getStateInformation(m);
+        pg::Processor b;
+        load(b, m);
+        P.near(row + ".session_follows", static_cast<double>(pg::plainOf(b.control(0), b.getParameters()[0]->getValue())), 5.0, 1e-3);
+    }
+
+    // NAN: a host's NaN on a dial at 0.9, saved; and "nan" typed in a host for a dial of ints
+    {
+        pg::Processor p;
+        runAndSettle(p, levelled("level[i]", "nan"));
+        p.getParameters()[0]->setValueNotifyingHost(0.9f);
+        p.poll();
+        p.getParameters()[0]->setValueNotifyingHost(std::numeric_limits<float>::quiet_NaN());
+        p.poll();
+        juce::MemoryBlock m;
+        p.getStateInformation(m);
+        pg::Processor b;
+        load(b, m);
+        P.near("nan.saved_as_it_played", static_cast<double>(b.getParameters()[0]->getValue()), 0.9, 1e-6);
+        runAndSettle(p, carryOptions("\"KEYS\" \"CAR\" \"PITCH\"", 3));
+        const juce::AudioProcessorParameter& drive = *p.getParameters()[0];
+        P.eq("nan.typed_for_an_int", drive.getValueForText("nan") == 0.0f && drive.getValueForText("inf") == 0.0f
+                                         && drive.getValueForText("2") == 1.0f ? 1 : 0, 1);
+    }
+
+    // XML
+    {
+        // States of awkward text: every escape JUCE writes, text that looks like markup and like escapes, controls, characters
+        // of two, three and four bytes, line ends of each kind; a netlist and its view, a page, a name.
+        pg::Sources awkward = levelled("level[i]", "xml");
+        std::string controls;
+        for (char c = 1; c < 32; ++c)
+            controls += c;
+        awkward.push_back({ "quotes.fm", "\"a\" 'b' & &amp; &#10; &#x41; &lt;x&gt; <b a=\"1\"/> </FILE> <!-- c --> <![CDATA[ d ]]> <!DOCTYPE e> ?> \t\r\n\n\r end " });
+        awkward.push_back({ "bytes.fm", controls + "\x7f \xC2\x80\xC2\x85\xC2\xA0 \xC3\xA9\xC3\x9F \xE2\x80\xA8\xE2\x82\xAC\xEF\xBF\xBD\xEF\xBF\xBE \xF0\x9F\x8E\xB9\xF4\x8F\xBF\xBF" });
+        awkward.push_back({ "empty.fm", "" });
+        awkward.push_back({ "pedal.cir", "* pedal: \"R1\" & <C1>\nR1 in out 1k\n" });
+        pg::Processor p;
+        runAndSettle(p, awkward);
+        p.editorPort().setDraft({ awkward, 2 });
+        p.editorPort().setGuiPages({ "Osc \"1\" & <2>", "\xC3\x89t\xC3\xA9" });
+        p.editorPort().setFileViews({ { "pedal.cir", true, 1.25f, -3.5f, 2.0f, { "in", "out" } } });
+        juce::MemoryBlock whole, plain;
+        p.getStateInformation(whole);
+        { pg::Processor q; q.getStateInformation(plain); }
+        // As JUCE reads it: 2 the same tree, 1 both refused, 0 this one alone refused, -1 another tree (or one JUCE refused).
+        const auto against = [](const juce::MemoryBlock& state) {
+            const int size = static_cast<int>(state.getSize());
+            const std::unique_ptr<juce::XmlElement> xml = juce::AudioProcessor::getXmlFromBinary(state.getData(), size);
+            const juce::ValueTree ours = pg::statexml::read(state.getData(), size);
+            if (xml == nullptr || !ours.isValid())
+                return !ours.isValid() ? (xml == nullptr ? 1 : 0) : -1;
+            return ours.isEquivalentTo(juce::ValueTree::fromXml(*xml)) ? 2 : -1;
+        };
+        P.eq("xml.awkward_same", against(whole), 2);
+        P.eq("xml.plain_same", against(plain), 2);
+        {
+            pg::Processor b;
+            load(b, whole);
+            P.eq("xml.awkward_loads", b.editorPort().running() == awkward && b.editorPort().draft() == pg::Draft{ awkward, 2 }
+                                          && b.editorPort().guiPages() == p.editorPort().guiPages()
+                                          && b.editorPort().fileViews() == p.editorPort().fileViews() ? 1 : 0, 1);
+        }
+        // Cut short, then a character changed, taken out or put in, but in an escape (JUCE makes a character of a damaged
+        // one's bytes, often one there is none of; this one leaves it as it stands), and no '&' put in (which JUCE reads
+        // on from to the next ';', out of its value and across the elements): JUCE's tree, or both refuse it.
+        std::array<int, 4> cuts{}, changed{};
+        const std::string text = textOfState(whole);
+        const auto inEscape = [&](std::size_t at) {
+            const std::size_t open = text.rfind('&', at);
+            return open != std::string::npos && at - open < 12 && text.find(';', open) >= at;
+        };
+        std::mt19937 random(7);
+        for (int k = 0; k < 400; ++k)
+            ++cuts[static_cast<std::size_t>(against(stateOf(text.substr(0, 1 + random() % text.size()))) + 1)];
+        for (int k = 0; k < 1500; ++k)
+        {
+            std::string t = text;
+            const std::size_t where = random() % t.size();
+            static const char kBytes[] = "<>;\"'/= !?#xa0\n";
+            const char c = kBytes[random() % (sizeof kBytes - 1)];
+            const unsigned how = random() % 3u;
+            if (inEscape(where) || (where > 0 && inEscape(where - 1)))
+                continue;
+            if (how == 0)
+                t[where] = c;
+            else if (how == 1)
+                t.erase(where, 1);
+            else
+                t.insert(where, 1, c);
+            ++changed[static_cast<std::size_t>(against(stateOf(t)) + 1)];
+        }
+        std::printf("xml: cut short: %d as JUCE, %d refused by both, %d by this one alone, %d another; a character changed: %d, %d, %d, %d\n",
+                    cuts[3], cuts[2], cuts[1], cuts[0], changed[3], changed[2], changed[1], changed[0]);
+        P.eq("xml.cut_never_another", cuts[0], 0);
+        P.eq("xml.changed_never_another", changed[0], 0);
+        P.eq("xml.changed_refused_alone", changed[1], 0);
+        P.ge("xml.changed_read", changed[3], 300);
+
+        // Those no plugin wrote, on a thread with a small stack.
+        runAndSettle(p, levelled("level[i]", "stays"));
+        p.getParameters()[0]->setValueNotifyingHost(0.375f);
+        const pg::Draft draft = p.editorPort().draft();
+        const auto nested = [](int depth) {
+            std::string x = "<PARAMETERS>";
+            for (int k = 0; k < depth; ++k)
+                x += "<Q>";
+            for (int k = 0; k < depth; ++k)
+                x += "</Q>";
+            return x + "</PARAMETERS>";
+        };
+        std::string laughs = "<!DOCTYPE PARAMETERS [<!ENTITY a0 \"" + std::string(1000, 'z') + "\">";
+        for (int k = 1; k <= 9; ++k)
+        {
+            std::string ten;
+            for (int j = 0; j < 10; ++j)
+                ten += "&a" + std::to_string(k - 1) + ";";
+            laughs += " <!ENTITY a" + std::to_string(k) + " \"" + ten + "\">";
+        }
+        const std::string names = [] {
+            std::string x = "<PARAMETERS>";
+            for (int k = 0; k < 100000; ++k)
+                x += "<n" + std::to_string(k) + "/>";
+            return x + "</PARAMETERS>";
+        }();
+        struct OnSmallStack final : juce::Thread
+        {
+            explicit OnSmallStack(std::function<void()> f) : juce::Thread("a host's", 512u * 1024u), run_(std::move(f)) {}
+            void run() override { run_(); }
+            std::function<void()> run_;
+        };
+        int stays = 0, count = 0;
+        for (const std::string& x : { nested(100000), nested(80), std::string("<!DOCTYPE PARAMETERS [<!ENTITY a \"&Xa;\">]><PARAMETERS x=\"&a;\"/>"),
+                                      laughs + "]><PARAMETERS x=\"&a9;\"/>", std::string("<PARAMETERS><!-- a comment --></PARAMETERS>"), names,
+                                      std::string("<OTHER/>"), std::string("<PARAMETERS") })
+        {
+            const juce::MemoryBlock state = stateOf(x);
+            OnSmallStack host([&] { load(p, state); });
+            host.startThread();
+            host.waitForThreadToExit(-1);
+            p.poll();
+            ++count;
+            stays += p.editorPort().running() == levelled("level[i]", "stays") && p.editorPort().draft() == draft
+                             && p.getParameters()[0]->getValue() == 0.375f ? 1 : 0;
+        }
+        P.eq("xml.refused_stays", stays, count);
+        P.eq("xml.nested_64_read", pg::statexml::read(stateOf(nested(63)).getData(), static_cast<int>(stateOf(nested(63)).getSize())).isValid() ? 1 : 0, 1);
+
+        // The time: a text whose every other character is escaped, and one four times as long (its square, 16).
+        const auto readMs = [](std::size_t length) {
+            std::string t = "<PARAMETERS a=\"";
+            for (std::size_t k = 0; k < length; ++k)
+                t += k % 2 == 0 ? "x" : "&#10;";
+            const juce::MemoryBlock state = stateOf(t + "\"/>");
+            double best = 1.0e9;
+            for (int k = 0; k < 5; ++k)
+            {
+                const double from = probe::threadMs();
+                const juce::ValueTree tree = pg::statexml::read(state.getData(), static_cast<int>(state.getSize()));
+                best = std::min(best, probe::threadMs() - from);
+                if (tree.getProperty("a").toString().length() != static_cast<int>(length))
+                    return 1.0e9;
+            }
+            return best;
+        };
+        const double some = readMs(250000), more = readMs(1000000);
+        std::printf("xml: 250,000 characters read in %.2f ms, 1,000,000 in %.2f ms\n", some, more);
+        P.le("xml.time_in_proportion", more / std::max(some, 1.0e-3), 9.0);
+    }
+
+    // TWICE
+    {
+        pg::Processor a;
+        const pg::Sources files = levelled("level[i]", "twice");
+        runAndSettle(a, files);
+        a.editorPort().setDraft({ files, 0 });
+        a.editorPort().setExplorerWidth(200);
+        a.editorPort().setGuiPages({ "One" });
+        a.poll();
+        juce::MemoryBlock saved;
+        a.getStateInformation(saved);
+        int kept = 0, tried = 0;
+        for (const char* tag : { "PROGRAM", "EDITOR", "PANEL", "CHAT", "PARAM" })
+        {
+            std::unique_ptr<juce::XmlElement> xml = juce::AudioProcessor::getXmlFromBinary(saved.getData(), static_cast<int>(saved.getSize()));
+            juce::XmlElement* one = xml != nullptr ? xml->getChildByName(tag) : nullptr;
+            if (one == nullptr)
+                continue;
+            ++tried;
+            xml->addChildElement(new juce::XmlElement(*one));
+            juce::MemoryBlock twice, again;
+            juce::AudioProcessor::copyXmlToBinary(*xml, twice);
+            pg::Processor b;
+            load(b, twice);
+            b.poll();
+            pg::Draft d = b.editorPort().draft();
+            d.files.front().text += "// the user's edit\n";
+            b.editorPort().setDraft(d);
+            b.editorPort().setExplorerWidth(333);
+            b.editorPort().setGuiPages({ "Two" });
+            b.getParameters()[0]->setValueNotifyingHost(0.875f);
+            b.getStateInformation(again);
+            pg::Processor c;
+            load(c, again);
+            const juce::ValueTree t = pg::statexml::read(again.getData(), static_cast<int>(again.getSize()));
+            int same = 0;
+            for (const juce::ValueTree& child : t)
+                same += juce::String(tag) != "PARAM" ? (child.hasType(tag) ? 1 : 0) : child.getProperty("id").toString() == "p1" ? 1 : 0;
+            const bool all = c.editorPort().draft() == d && c.editorPort().explorerWidth() == 333
+                             && c.editorPort().guiPages() == std::vector<std::string>{ "Two" }
+                             && c.getParameters()[0]->getValue() == 0.875f && same == 1;
+            std::printf("twice: <%s>: the next session %s, %d of it\n", tag, all ? "has the changes" : "LOST THEM", same);
+            kept += all ? 1 : 0;
+        }
+        P.eq("twice.tried", tried, 5);
+        P.eq("twice.changes_kept", kept, tried);
     }
     return P.finish();
 }
