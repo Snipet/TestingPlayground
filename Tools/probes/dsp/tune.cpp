@@ -20,7 +20,9 @@
 //            check from its snapshot or the defaults passes, and from a snapshot it fails names the dial moved since; at
 //            two rates, a program whose init stops at one of them has the checks there not measured, naming the access
 //            that stopped it, and the other's measured, whichever comes first, and with no check but those there still says so
-//            (never that it does not compile)
+//            (never that it does not compile); a value that misses its bound, or a target's tolerance, by less than the text's
+//            usual decimals is said with as many as tell the two apart (tune_dials' outcome and a sweep's column too), and
+//            one that meets it as ever
 //   TUNE     tune_dials finds a level for an RMS, a release for a release time (an instrument), a gain for a gain and
 //            a drive for a THD+N (an effect), each goal met within its budget; two dials at once; goals met already
 //            take one render; an int, a name the program has not and an empty request are refused; progress can stop
@@ -29,7 +31,8 @@
 //            a goal that takes one); a goal flat but over the top fifth of a dial (a click there gone) is found within the
 //            budget, and one out of reach spends it, saying so; a dial whose range a float cannot hold ends the search
 //            (every point of it is one seen); from a silent start (the level dial at 0) a goal its silence leaves
-//            unmeasured is searched for
+//            unmeasured is searched for; of two targets, met together only where both are a little off, the render that
+//            met them is the one kept, though the start, one hit and the other just missed, scores less
 //   SWEEP    tune_dials' sweep: the level dial over three values, a row each in their order, its metric 10 dB apart,
 //            one render each, nothing set, the same twice; a judged goal marks each cell and names the values that meet
 //            every goal, or the nearest; an int's A/B (the synth's saw brighter than its sine); an unknown dial (every
@@ -312,6 +315,38 @@ namespace
 
     // tune_dials' hard starts. `clear` over 0.8: the sound steps no more (a step to 0.4 at 0.5 s below it), the same
     // everywhere under it; `level` (0 at its default: silence) a gain; a tremolo of 3 Hz as deep as `depth`.
+    // Its output is its dial, a constant: the DC and the peaks are the level.
+    const char* kLevelVoice = R"(module Voice
+{
+    param float level [[fminus::range(0, 1)]] [[fminus::default(0.2)]];
+    bool held;
+    void start(float note, float velocity) { held = true; }
+    void stop() { held = false; }
+    bool process(float* restrict left, float* restrict right, int n)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            left[i] = level[i];
+            right[i] = level[i];
+        }
+        return held;
+    }
+};
+)";
+    const char* kLevelEffect = R"(module Effect
+{
+    param float level [[fminus::range(0, 1)]] [[fminus::default(0.2)]];
+    void process(float* restrict left, float* restrict right, int n)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            left[i] = level[i];
+            right[i] = level[i];
+        }
+    }
+};
+)";
+
     const char* kHardVoice = R"(module Voice
 {
     param float clear [[fminus::range(0, 1)]] [[fminus::default(0.1)]];
@@ -796,6 +831,61 @@ PROBE(dsp, tune)
         P.eq("checks.rate_that_stops_alone", !alone[0].measured && whyAlone.empty()
                                                  && alone[0].text.rfind("not measured: at 192000 Hz the program does not play: ", 0) == 0
                                                  && alone[0].text.find("191999") != std::string::npos ? 1 : 0, 1);
+    }
+
+    // ---- CHECKS, TUNE: a value beside its goal, in the decimals that say which side of it it is ------------------------
+    {
+        const pg::Sources level = pg::singleFile(kInstrument ? kLevelVoice : kLevelEffect);
+        const char* peak = kInstrument ? "peak_db" : "sine_peak_db";
+        ms::Request brief;
+        brief.holdSeconds = 0.1f;
+        brief.tailSeconds = 0.0f;
+        const auto said = [&](ms::Goal g, float dial) {
+            ms::Request r = brief;
+            r.dials["level"] = dial;
+            const std::vector<ms::CheckResult> got = ms::evaluate(level, { { "Level", std::move(g), r, ms::DialsFrom::defaults, {} } }, {});
+            std::printf("a level of %.5f: %s: %s\n", static_cast<double>(dial), got[0].pass ? "pass" : "FAIL", got[0].text.c_str());
+            return (got[0].pass ? "pass " : "FAIL ") + got[0].text;
+        };
+        // 0.5024 is -5.979 dBFS, 0.50003 -6.020 dBFS.
+        P.eq("checks.bound_missed_by_little", said(atMost(peak, -6.0), 0.5024f) == "FAIL -5.98 dBFS; at most -6.00 dBFS" ? 1 : 0, 1);
+        P.eq("checks.target_missed_by_little", said(target(peak, -5.0, 1.0), 0.50003f) == "FAIL -6.02 dBFS; -5.00 dBFS, within 1.00 dBFS" ? 1 : 0, 1);
+        P.eq("checks.missed_by_much_as_ever", said(atMost(peak, -6.1), 0.5024f) == "FAIL -6.0 dBFS; at most -6.1 dBFS" ? 1 : 0, 1);
+        P.eq("checks.met_as_ever", said(atMost(peak, -5.97), 0.5024f) == "pass -6.0 dBFS; at most -6.0 dBFS" ? 1 : 0, 1);
+        P.eq("checks.silent_as_ever", said(atLeast(peak, -6.0), 0.0f) == "FAIL silent; at least -6.0 dBFS" ? 1 : 0, 1);
+        ms::TuneRequest q;
+        q.render = brief;
+        q.render.dials["level"] = 0.5024f;
+        q.dials = { "level" };
+        q.goals = { atMost(peak, -6.0) };
+        q.budget = 1;
+        const ms::TuneResult t = ms::tune(level, q);
+        q.sweep = { 0.4f, 0.5024f };
+        const ms::TuneResult s = ms::tune(level, q);
+        std::printf("tuned: %s%s\nswept: %s%s\n", t.error.c_str(), t.text.c_str(), s.error.c_str(), s.text.c_str());
+        P.eq("tune.missed_by_little", t.text.find("- " + std::string(peak) + " -5.98 dBFS (at most -6.00 dBFS): NOT met; it was -5.98 dBFS.")
+                                              != std::string::npos ? 1 : 0, 1);
+        P.eq("sweep.missed_by_little", s.text.find("level | " + std::string(peak) + " (at most -6.00 dBFS)\n0.4 | -7.96 dBFS, met\n"
+                                                   "0.5024 | -5.98 dBFS, NOT met\n") != std::string::npos ? 1 : 0, 1);
+
+        // Two targets on the level: 0.2 within 0.06, and, counted for little, 0.29 within 0.05. The start, 0.2, hits the
+        // first and misses the second, and scores less than any level from 0.24 to 0.26, where both are met: 0.25 is the
+        // search's third point. That render ends the search and is the one kept.
+        ms::TuneRequest both;
+        both.render = brief;
+        both.dials = { "level" };
+        both.goals = { target("dc", 0.2, 0.06), target("dc", 0.29, 0.05) };
+        both.goals[1].weight = 0.05;
+        const ms::TuneResult b = ms::tune(level, both);
+        std::printf("tune two targets met together: %s%s(score %.3f, the start's %.3f)\n", b.error.c_str(), b.text.c_str(), b.bestScore, b.startScore);
+        P.eq("tune.every_goal_met_kept", b.error.empty() && b.bestMet.size() == 2 && b.bestMet[0] && b.bestMet[1] && b.improved
+                                             && b.text.find("2 of 2 goals met (1 as the dials were)") != std::string::npos ? 1 : 0, 1);
+        P.near("tune.every_goal_met_dial", b.best.count("level") != 0 ? static_cast<double>(b.best.at("level")) : 0.0, 0.25, 1e-6);
+        P.ge("tune.every_goal_met_scores_more", b.bestScore, b.startScore + 0.1);
+        // None met within the budget: the least score, as ever; the start kept is no improvement.
+        both.budget = 2;
+        const ms::TuneResult less = ms::tune(level, both);
+        P.eq("tune.least_score_kept", !less.improved && less.best == less.start && less.renders <= 2 ? 1 : 0, 1);
     }
 
     // ---- TUNE ----------------------------------------------------------------------------------------------------------

@@ -171,9 +171,15 @@ namespace playground::measure
                           + stopped + "):\n" + name
                           + (k.type == ControlType::real && k.unit[0] != '\0' && k.scale == 1.0f ? " (" + std::string(k.unit) + ")" : "");
             bool anyJudged = false;
+            std::vector<int> more;                       // a column's decimals past the usual ones (moreDecimals)
             for (const Goal& g : request.goals)
             {
-                t += " | " + g.metric + (judged(g) ? " (" + goalText(g) + ")" : "");
+                std::vector<double> column;
+                for (const TuneResult::SweepRow& row : out.sweep)
+                    if (const auto it = row.values.find(g.metric); it != row.values.end())
+                        column.push_back(it->second);
+                more.push_back(judged(g) ? moreDecimals(g, column) : 0);
+                t += " | " + g.metric + (judged(g) ? " (" + goalText(g, more.back()) + ")" : "");
                 anyJudged = anyJudged || judged(g);
             }
             t += "\n";
@@ -183,10 +189,11 @@ namespace playground::measure
             {
                 const TuneResult::SweepRow& row = out.sweep[i];
                 t += dialValue(k, row.value);
-                for (const Goal& g : request.goals)
+                for (std::size_t j = 0; j < request.goals.size(); ++j)
                 {
+                    const Goal& g = request.goals[j];
                     const auto it = row.values.find(g.metric);
-                    t += " | " + (it == row.values.end() ? std::string("not measured") : valueText(g.metric, it->second));
+                    t += " | " + (it == row.values.end() ? std::string("not measured") : valueText(g.metric, it->second, more[j]));
                     if (judged(g))
                         t += measure::met(g, it == row.values.end() ? std::nan("") : it->second) ? ", met" : ", NOT met";
                 }
@@ -325,9 +332,11 @@ namespace playground::measure
             Metrics values;
         };
         std::vector<Seen> seen;
+        // The render kept: one that meets every goal before one that does not (a target met within its tolerance has a
+        // penalty still, so a render that misses a goal by a little may score less), then the least score.
         Point best;
         Metrics bestValues;
-        bool allMet = false;
+        bool allMet = false;                             // the best met every goal: the search ends there
         // A goal whose metric the render leaves unmeasured for what no dial changes, and why (Result::unmeasured: its
         // window, its notes): left out of the score and of the goals met, and named in the outcome. One left unmeasured
         // by a silence (Result::silent) stays in the search, scored as badly as one can; the best render's reasons.
@@ -377,13 +386,14 @@ namespace playground::measure
             }
             ++out.renders;
             seen.push_back({ x, score, m.values });
-            if (out.renders == 1 || score < best.score)
+            if (out.renders == 1 || (every && !allMet) || (every == allMet && score < best.score))
             {
                 best = { x, score };
                 bestValues = m.values;
                 bestUnmeasured = m.unmeasured;
+                allMet = every;
+                out.improved = out.renders > 1;
             }
-            allMet = allMet || every;
             if (request.progress && !request.progress(out.renders, budget))
                 out.stopped = true;
             if (request.seconds > 0.0 && std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() >= request.seconds)
@@ -531,13 +541,16 @@ namespace playground::measure
                 t += "- " + g.metric + " (" + goalText(g) + "): not measured, " + why->second + ": left out of the search.\n";
                 continue;
             }
-            const auto value = [&](const Metrics& m) {
+            const auto at = [&](const Metrics& m) {
                 const auto it = m.find(g.metric);
-                return it == m.end() ? std::string("not measured") : valueText(g.metric, it->second);
+                return it == m.end() ? std::nan("") : it->second;
             };
+            const std::array<double, 2> values{ at(out.bestValues), at(out.startValues) };
+            const int more = moreDecimals(g, values);
+            const auto value = [&](double v) { return std::isnan(v) ? std::string("not measured") : valueText(g.metric, v, more); };
             const auto why = bestUnmeasured.find(g.metric);   // silent at the best too
-            t += "- " + g.metric + " " + value(out.bestValues) + (why != bestUnmeasured.end() ? ", " + why->second : std::string())
-               + " (" + goalText(g) + "): " + (out.bestMet[j] ? "met" : "NOT met") + "; it was " + value(out.startValues) + ".\n";
+            t += "- " + g.metric + " " + value(values[0]) + (why != bestUnmeasured.end() ? ", " + why->second : std::string())
+               + " (" + goalText(g, more) + "): " + (out.bestMet[j] ? "met" : "NOT met") + "; it was " + value(values[1]) + ".\n";
         }
         int unmet = 0;                                   // the measured goals not met
         for (std::size_t j = 0; j < request.goals.size(); ++j)

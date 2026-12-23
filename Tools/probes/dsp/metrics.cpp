@@ -81,7 +81,9 @@
 //            a base under twice the zone (base_hz 10; a phrase of sixteenth notes from C3, each held 0.075 s; the
 //            effect's hold_seconds 0.1) not measured, saying why (and the phrase's wobble_db: no note held long enough
 //            for a frame); an effect's sine passed nothing, a cubic shaper distorting but on the orders, a line of its
-//            own its share
+//            own its share; a silent program none of the power, and no line named
+//   INPUT    an effect's own input (a recording's, a file's) with a NaN and an infinity in it: its levels, its centroid and
+//            its bands as with 0 there, which is what the effect got, and the report says how many
 //   WOBBLE   wobble_db at 48 and 192 kHz: a steady sound and a tremolo about 0, harmonics a comb sweeps over at least
 //            1 dB, white noise under 1 dB; an effect's steady tone through a pass, a fixed comb, a 20 ms echo, an
 //            allpass, a 37 ms feedback comb and a tremolo about 0 (the echo and the allpass under a tenth of the
@@ -876,6 +878,27 @@ module Voice
 };
 )";
     }
+
+    // No sound.
+    const char* kSilentProgram = kInstrument ? R"(module Voice
+{
+    bool held;
+    void start(float note, float velocity) { held = true; }
+    void stop() { held = false; }
+    bool process(float* restrict left, float* restrict right, int n) { return held; }
+};
+)" : R"(module Effect
+{
+    void process(float* restrict left, float* restrict right, int n)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            left[i] = 0;
+            right[i] = 0;
+        }
+    }
+};
+)";
 
     ms::Result measured(const pg::Sources& files, double rate, ms::Request r)
     {
@@ -2202,6 +2225,47 @@ PROBE(dsp, metrics)
                                              "that (6 bins of 0.05 s Blackman-Harris frames; a longer hold_seconds would narrow it")
                          && has(low.report, "Off the orders of 220 Hz in the sine's output: not measured, ") ? 1 : 0, 1);
         }
+    }
+
+    {
+        ms::Request r;
+        r.holdSeconds = 0.5f;
+        r.tailSeconds = 0.1f;
+        r.want = { "off_order_db" };
+        const ms::Result none = measured(pg::singleFile(kSilentProgram), 48000.0, r);
+        std::printf("the orders of a silence:\n%s", none.report.c_str());
+        P.eq("orders.silence_names_no_line", at(none.values, "off_order_db") == -240.0 && has(none.report, ": none of the power")
+                                                 && !has(none.report, "strongest") ? 1 : 0, 1);
+    }
+
+    // ---- INPUT: an effect's own input that holds samples that are no numbers -------------------------------------------
+    if constexpr (!kInstrument)
+    {
+        const auto ownInput = [&](float a, float b) {
+            auto in = std::make_shared<ms::Input>();
+            for (int i = 0; i < 24000; ++i)
+                in->l.push_back(0.25f * static_cast<float>(std::sin(i * 0.03)));
+            in->r = in->l;
+            in->l[1000] = a;
+            in->r[2000] = b;
+            ms::Request r;
+            r.holdSeconds = 0.1f;
+            r.tailSeconds = 0.0f;
+            r.input = in;
+            r.want = { "sine_gain_db" };
+            r.spectrum = ms::Bands::octave;
+            const std::string report = measured(pg::singleFile(kPassEffect), 48000.0, r).report;
+            return report.substr(std::min(report.find("Its own input, "), report.size()));
+        };
+        const std::string clean = ownInput(0.0f, 0.0f);
+        std::string odd = ownInput(std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity());
+        std::printf("its own input:\n%sand with a NaN and an infinity in it:\n%s", clean.c_str(), odd.c_str());
+        const std::string note = " (2 of its samples were not numbers: the effect got 0 there)";
+        const std::size_t noted = odd.find(note);
+        P.eq("input.no_numbers_said", noted != std::string::npos && !has(clean, "not number") ? 1 : 0, 1);
+        if (noted != std::string::npos)
+            odd.erase(noted, note.size());
+        P.eq("input.levels_as_with_zeros", odd == clean && has(clean, ": in peak -12.0 dBFS, RMS -15.") ? 1 : 0, 1);
     }
 
     // ---- WOBBLE: wobble_db ---------------------------------------------------------------------------------------------

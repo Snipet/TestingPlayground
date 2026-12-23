@@ -44,6 +44,8 @@
 //   GRID    CLICK's phase reset with the phase a double in a 2-D array: the element is the culprit, with the line that
 //           writes it by its two indexes, its values a double's; a double beside it that moves 1e-6 a sample is no
 //           culprit
+//   VAST    a double near the end of its range (-1.6e308, then 1.6e308), whose values' sum and distance a double does not
+//           hold: its mean and its largest jump are numbers, its bars the lowest and then the highest
 //   LONG    CLICK's counter watched over a render of 300 s held (a call that returns numbers: Measure.h, "How long a
 //           render may be"): not stopped, its range whole (0 to 10006), in a time printed and bounded
 //   EXPORT  trace's export (Export.h): SHA-256's own test vectors (FIPS 180-4's, a million a's in odd pieces); CLICK's
@@ -1453,6 +1455,16 @@ PROBE(dsp, debug)
     const ms::TraceResult raw = ms::trace(pg::singleFile(clickProgram), rawReq);
     print("RAW", raw);
     P.eq("raw.around", anyHas(raw.lines, "count from 0.100 s (sample 4,796), a sample each: 4797 4798 4799 4800 4801 4802 4803 4804") ? 1 : 0, 1);
+    // A moment past the render's end has none, and the answer says so, however far.
+    for (const auto& [moment, words] : { std::pair<double, const char*>{ 400.0, "400.00 s" }, std::pair<double, const char*>{ 1e300, "1e+300 s" } })
+    {
+        rawReq.around = moment;
+        const ms::TraceResult past = ms::trace(pg::singleFile(clickProgram), rawReq);
+        print("RAW past the end", past);
+        P.eq(std::string("raw.past_the_end_") + (moment > 1e6 ? "far" : "said"),
+             past.error.empty() && !anyHas(past.lines, "a sample each")
+                     && anyHas(past.lines, std::string("No raw values: around (") + words + ") is past the render's end (") ? 1 : 0, 1);
+    }
 
     // ---- LONG: a field watched over 300 s ---------------------------------------------------------------------------------
     {
@@ -1972,6 +1984,35 @@ PROBE(dsp, debug)
         for (std::size_t k = 1; k < a.size(); ++k)
             worst = std::max(worst, std::fabs(a[k] - a[k - 1] - 1e-6));
         P.le("double.around_steps", worst, 1e-9);
+    }
+
+    // ---- VAST: a double whose values' sum, and distance, are past a double's range --------------------------------------
+    {
+        const std::string fields = "    double d;\n    int t;\n";
+        const std::string body = "    {\n        for (int i = 0; i < n; ++i)\n        {\n            t += 1;\n"
+                                 "            d = t <= 12000 ? -1.6e308 : 1.6e308;\n            left[i] = 0;\n            right[i] = 0;\n        }\n";
+        const std::string program = kInstrument
+            ? "module Voice\n{\n" + fields + "    bool held;\n    void start(float note, float velocity) { held = true; t = 0; d = -1.6e308; }\n"
+              "    void stop() { held = false; }\n    bool process(float* restrict left, float* restrict right, int n)\n" + body
+              + "        return held;\n    }\n};\n"
+            : "module Effect\n{\n" + fields + "    void process(float* restrict left, float* restrict right, int n)\n" + body + "    }\n};\n";
+        ms::TraceRequest q = held(ms::TraceFind::none, 0.5);
+        q.fields = { "d" };
+        const ms::TraceResult r = ms::trace(pg::singleFile(program), q);
+        print("VAST", r);
+        std::string line;
+        for (const std::string& l : r.lines)
+            if (l.rfind("d: min ", 0) == 0)
+                line = l;
+        const auto in = [&](const char* s) { return line.find(s) != std::string::npos; };
+        P.eq("vast.numbers", in("d: min -1.6e+308, max 1.6e+308, mean ") && in("largest jump 1.798e+308 at 0.250 s") && in("never non-finite")
+                                 && !in("inf") && !in("nan") ? 1 : 0, 1);
+        // Its bars, each three bytes, U+2581 (the lowest) to U+2588; none falls.
+        std::vector<int> bars;
+        for (std::size_t i = 0; i + 2 < line.size(); ++i)
+            if (line[i] == '\xe2' && line[i + 1] == '\x96')
+                bars.push_back(static_cast<unsigned char>(line[i + 2]) - 0x81);
+        P.eq("vast.bars", bars.size() > 20 && bars.front() == 0 && bars.back() == 7 && std::is_sorted(bars.begin(), bars.end()) ? 1 : 0, 1);
     }
 
     // ---- GRID: a click whose culprit is a double in a 2-D array, written by its two indexes ------------------------------

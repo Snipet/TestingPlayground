@@ -120,6 +120,25 @@ namespace playground::measure
 
         bool finite(double v) noexcept { return std::isfinite(v); }
 
+        // The mean of finite values: their sum over their count, or, once a double holds that sum no more (a runaway's
+        // values near its end, 1.8e308), the mean kept as they came, which stays among them.
+        struct Mean
+        {
+            double sum = 0.0, kept = 0.0;
+            std::size_t count = 0;
+
+            void add(double v) noexcept
+            {
+                const auto n = static_cast<double>(++count);
+                sum += v;
+                kept += v / n - kept / n;
+            }
+            double value() const noexcept
+            {
+                return count == 0 ? 0.0 : finite(sum) ? sum / static_cast<double>(count) : kept;
+            }
+        };
+
         // A field's value as text: an int's or a bool's whole; a double's to 12 digits, the precision it is kept for.
         std::string val(const Patch::Field& f, double v)
         {
@@ -395,7 +414,8 @@ namespace playground::measure
                 {
                     const Field& f = map_[watch_[w]];
                     Watch out;
-                    double sum = 0.0, badValue = 0.0;
+                    Mean mean;
+                    double badValue = 0.0;
                     const auto take = [&](int slot) {
                         const double v = patch_.read(f, slot);
                         if (!finite(v))
@@ -406,12 +426,14 @@ namespace playground::measure
                         }
                         out.lo = out.count == 0 ? v : std::min(out.lo, v);
                         out.hi = out.count == 0 ? v : std::max(out.hi, v);
-                        sum += v;
+                        mean.add(v);
                         ++out.count;
                         const std::size_t at = (slot < 0 ? slots_ - 1 : static_cast<std::size_t>(slot)) * watch_.size() + w;
-                        if (lastCall_[at] != kStart && lastCall_[at] + 1 == ci && std::fabs(v - last_[at]) > jumpSize[w])
+                        // Between two finite values, a finite jump: past a double's range, its largest.
+                        const double jump = std::min(std::fabs(v - last_[at]), std::numeric_limits<double>::max());
+                        if (lastCall_[at] != kStart && lastCall_[at] + 1 == ci && jump > jumpSize[w])
                         {
-                            jumpSize[w] = std::fabs(v - last_[at]);
+                            jumpSize[w] = jump;
                             jumpAt[w] = c.at;
                         }
                         last_[at] = v;
@@ -422,7 +444,7 @@ namespace playground::measure
                     else
                         for (const int slot : picked_)
                             take(slot);
-                    out.v = out.count > 0 ? sum / out.count : out.bad ? badValue : 0.0;
+                    out.v = out.count > 0 ? mean.value() : out.bad ? badValue : 0.0;
                     watched.push_back(out);
                 }
             }
@@ -1540,8 +1562,7 @@ namespace playground::measure
             if (calls == 0)
                 return {};
             constexpr std::size_t kParts = 32;
-            std::vector<double> mean(kParts, 0.0);
-            std::vector<int> count(kParts, 0);
+            std::vector<Mean> mean(kParts);
             std::vector<char> bad(kParts, 0);
             for (std::size_t c = 0; c < calls; ++c)
             {
@@ -1549,28 +1570,28 @@ namespace playground::measure
                 const Pass1::Watch& v = p.watched[c * watchCount + w];
                 bad[k] = static_cast<char>(bad[k] != 0 || v.bad);
                 if (v.count > 0)
-                {
-                    mean[k] += v.v;
-                    ++count[k];
-                }
+                    mean[k].add(v.v);
             }
             double lo = std::numeric_limits<double>::infinity(), hi = -lo;
             for (std::size_t k = 0; k < kParts; ++k)
-                if (count[k] > 0)
+                if (mean[k].count > 0)
                 {
-                    mean[k] /= count[k];
-                    lo = std::min(lo, mean[k]);
-                    hi = std::max(hi, mean[k]);
+                    lo = std::min(lo, mean[k].value());
+                    hi = std::max(hi, mean[k].value());
                 }
+            const double scale = finite(hi - lo) ? 1.0 : 0.5;    // halves, where a double does not hold their distance
             std::string out;
             for (std::size_t k = 0; k < kParts; ++k)
             {
                 if (bad[k] != 0)
                     out += "!";
-                else if (count[k] == 0)
+                else if (mean[k].count == 0)
                     out += "\xc2\xb7";
                 else
-                    out += kBars[hi > lo ? std::clamp(static_cast<int>((mean[k] - lo) / (hi - lo) * 7.0 + 0.5), 0, 7) : 0];
+                {
+                    const double share = hi > lo ? (mean[k].value() * scale - lo * scale) / (hi * scale - lo * scale) : 0.0;
+                    out += kBars[std::clamp(static_cast<int>(share * 7.0 + 0.5), 0, 7)];
+                }
             }
             return out;
         }
@@ -1581,8 +1602,8 @@ namespace playground::measure
             const std::size_t W = watch.size();
             for (std::size_t w = 0; w < W; ++w)
             {
-                double lo = 0.0, hi = 0.0, sum = 0.0, first = 0.0, last = 0.0;
-                std::size_t n = 0;
+                double lo = 0.0, hi = 0.0, first = 0.0, last = 0.0;
+                Mean mean;
                 long badFrom = -1;
                 for (std::size_t c = 0; c < p.calls.size(); ++c)
                 {
@@ -1591,23 +1612,22 @@ namespace playground::measure
                         badFrom = static_cast<long>(p.calls[c].at);
                     if (v.count == 0)
                         continue;
-                    lo = n == 0 ? v.lo : std::min(lo, v.lo);
-                    hi = n == 0 ? v.hi : std::max(hi, v.hi);
-                    if (n == 0)
+                    lo = mean.count == 0 ? v.lo : std::min(lo, v.lo);
+                    hi = mean.count == 0 ? v.hi : std::max(hi, v.hi);
+                    if (mean.count == 0)
                         first = v.v;
                     last = v.v;
-                    sum += v.v;
-                    ++n;
+                    mean.add(v.v);
                 }
                 const Field& f = x.map[watch[w]];
                 std::string line = f.path + lookWords(f) + ": ";
-                if (n == 0 && badFrom < 0)
+                if (mean.count == 0 && badFrom < 0)
                 {
                     line += kInstrument ? "no value (no voice of that choice sounded)" : "no value";
                     out.push_back(line);
                     continue;
                 }
-                line += "min " + val(f, lo) + ", max " + val(f, hi) + ", mean " + meanVal(f, n > 0 ? sum / static_cast<double>(n) : 0.0) + ", first "
+                line += "min " + val(f, lo) + ", max " + val(f, hi) + ", mean " + meanVal(f, mean.value()) + ", first "
                       + val(f, first) + ", last " + val(f, last);
                 line += badFrom < 0 ? std::string("; never non-finite") : "; non-finite from " + seconds(static_cast<double>(badFrom) / x.rate);
                 if (p.jumpSize[w] > 0.0)
@@ -2034,7 +2054,8 @@ namespace playground::measure
             const std::size_t W = watch.size();
             if (q.around >= 0.0)
             {
-                const auto centre = static_cast<std::size_t>(std::llround(q.around * rate));
+                // A moment as far as the render's end and the points (a number of any size is asked for).
+                const auto centre = static_cast<std::size_t>(std::llround(std::min(q.around * rate, static_cast<double>(sound.l.size() + points))));
                 const std::size_t w0 = std::min(sound.l.size(), centre > points / 2 ? centre - points / 2 : 0);
                 const std::size_t w1 = std::min(sound.l.size(), w0 + points);
                 if (w1 > w0)
@@ -2070,6 +2091,9 @@ namespace playground::measure
                         out.lines.push_back("  " + map[watch[w]].path + " from " + when(w0, rate) + ", a sample each: " + joined(vals, " "));
                     }
                 }
+                else
+                    out.lines.push_back("No raw values: around (" + (q.around < 1.0e6 ? seconds(q.around) : num(q.around) + " s") + ") is past the render's end ("
+                                        + seconds(static_cast<double>(sound.l.size()) / rate) + ").");
             }
             else if (!p1.calls.empty())
             {
