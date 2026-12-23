@@ -10,7 +10,8 @@
 //           file left out and named, a file that starts with a byte order mark without it, and said, the folder sync's read-only copies left out (host.fm as the plugin's, a library
 //           file as the library's, another's copy); one file by its path; ~ for the home folder; nothing brought in,
 //           all or none, when one file is not text (a NUL byte, bytes that are not UTF-8), is past 256 KB, or has a
-//           name the editor cannot take; a relative path, a file that is no program file, a path that is nowhere, and
+//           name the editor cannot take; a file whose name is no UTF-8 (Linux): refused by its name as a program file,
+//           left out as any other; a relative path, a file that is no program file, a path that is nowhere, and
 //           a folder of no program file refused; the folder's files never changed; a folder with a panel's shader and
 //           the .sh file it includes: all four of its files brought in (the editor's kinds, Sources.h's isProgramFile)
 //   TO      the editor's files written to a new folder of the name given in the plugin's Programs folder (the probe's
@@ -39,6 +40,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <memory>
 #include <string>
@@ -256,6 +259,24 @@ PROBE(plugin, import)
         write(src.getChildFile("my song.fm"), "// x\n");
         refused("from.bad_name", src.getFullPathName(), "'my song.fm' cannot name a file in the editor");
         src.getChildFile("my song.fm").deleteFile();
+#if defined(__linux__)
+        // Names from another system, in Latin-1: a program file's the editor cannot take, another's left out.
+        {
+            const std::string folder = src.getFullPathName().toStdString() + "/", tail(150, 'y');
+            const std::string named = folder + "Id\xE9" "e \xE0 tester" + tail + ".fm", other = folder + "\xE0 lire" + tail + ".txt";
+            std::ofstream(std::filesystem::path(named)) << "// x\n";
+            std::ofstream(std::filesystem::path(other)) << "x\n";
+            refused("from.name_no_utf8", src.getFullPathName(), tail + ".fm' cannot name a file in the editor");
+            std::filesystem::remove(named);
+            reset();
+            t = call(object({ { "from", src.getFullPathName() } }), &error);
+            P.eq("from.other_no_utf8", !error && fileOf(p.editorPort().draft(), "filters.fm") != nullptr && has(t, " lire" + tail + ".txt") ? 1 : 0, 1);
+            std::filesystem::remove(other);
+        }
+#else
+        for (const char* row : { "from.name_no_utf8", "from.other_no_utf8" })
+            probe::skip(P, row, "a file's name is Unicode on this system");
+#endif
         refused("from.relative", "song/program.fm", "whole (" + std::string(pg::kWholePath) + ")");
         refused("from.not_program", src.getChildFile("README.md").getFullPathName(), "README.md is not a program file");
         refused("from.nowhere", src.getChildFile("missing").getFullPathName(), "there is no file or folder");

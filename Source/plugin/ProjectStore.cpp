@@ -7,6 +7,7 @@
 #include "plugin/Json.h"
 #include "fminus/Failure.h"
 #include "fminus/Xdg.h"
+#include "text/Folder.h"
 #include "text/JuceText.h"
 
 #include "Product.h"
@@ -197,7 +198,7 @@ namespace playground::projectstore
                 return {};
             const juce::File spelt = directory().getChildFile(str(tidy) + extension);
             juce::File other;
-            for (const juce::File& f : directory().findChildFiles(juce::File::findFiles, false, juce::String("*") + extension))
+            for (const juce::File& f : filesIn(directory(), extension))
             {
                 if (f.getFileName() == spelt.getFileName())
                     return f;
@@ -899,8 +900,8 @@ namespace playground::projectstore
             const juce::File dir = directory();
             if (!dir.isDirectory())
                 return;
-            const juce::Array<juce::File> legacy = dir.findChildFiles(juce::File::findFiles, false, juce::String("*") + kLegacyExtension);
-            if (legacy.isEmpty())
+            const std::vector<juce::File> legacy = filesIn(dir, kLegacyExtension);
+            if (legacy.empty())
                 return;
             const Writing writing;
             for (const juce::File& f : legacy)

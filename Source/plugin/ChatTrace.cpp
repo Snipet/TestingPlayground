@@ -23,6 +23,7 @@
 #include "dsp/Export.h"
 #include "fminus/Lang.h"
 #include "fminus/Numbers.h"
+#include "text/Folder.h"
 #include "text/JuceText.h"
 
 #include "Product.h"
@@ -165,8 +166,8 @@ namespace playground
             const int64_t needs = wavSize * (input ? 2 : 1)
                                 + (csv ? static_cast<int64_t>(r.log.rows() * (24 + 18 * r.log.columns.size())) : 0);
             int64_t held = 0;
-            for (const juce::DirectoryEntry& e : juce::RangedDirectoryIterator(dir, false, "*", juce::File::findFiles))
-                held += e.getFileSize();
+            for (const juce::File& f : filesIn(dir))
+                held += f.getSize();
             if (held + needs > kMaxFolderBytes)
             {
                 why = "the renders folder (" + dir.getFullPathName().toStdString() + ") holds " + sizeText(held) + " and this needs "
