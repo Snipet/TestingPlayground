@@ -1163,7 +1163,7 @@ To add one, add a file there whose first line is `// <Title>: what it is`.
   address (`https://...`, `ssh://...` or `you@host:path`) and a branch (`main` unless you say), and **Connect** makes a
   working folder, one commit for each version the project keeps (its note the message, its save time the date, a
   `Playground-Version: N` trailer), and pushes them: an empty repository only (one with commits is refused: use **Add
-  from Git**). Linked, the card shows the remote and branch, what there is to do ("3 versions to push", "2 commits to
+  from Git**; a Connect that was cut off as it pushed can be pressed again). Linked, the card shows the remote and branch, what there is to do ("3 versions to push", "2 commits to
   pull", "Up to date, checked 14:02"), the folder and the last eight commits. **Push** commits each version saved since
   and pushes, never forcing: when the remote has moved it says so ("pull first") and pushes nothing. **Pull** fetches
   and, when only the remote moved, reads the remote's project from its commit (one that is not a project of this

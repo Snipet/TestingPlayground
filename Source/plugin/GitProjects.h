@@ -30,8 +30,9 @@
 // never left half-moved.
 //
 //   connect  a commit a kept version, oldest first (its note the message, its save the date, a Playground-Version
-//            trailer), the remote added, its branch looked at (one with commits refused: not empty), then pushed; a push cut
-//            off once the remote had taken it is linked all the same
+//            trailer), the remote added, its branch looked at (one with commits that are none of these is refused: not
+//            empty), then pushed. The commits of a project as it was are the same again, so a Connect that ended once the
+//            remote had its push (Cancel, a line that dropped) is pressed again
 //   push     a commit a version newer than the one last committed, then the push (never forced: a remote that moved
 //            is "behind: pull first", its counts fetched)
 //   pull     fetch, then nothing new, or a fast-forward: the remote's tree read from the fetched commit (nothing in the
@@ -103,8 +104,8 @@ namespace playground::gitprojects
     // a merge commit of your tree over both. takeTheirs: their side saved as the newest version ("Took theirs, <sha7>"),
     // yours staying the version before, and a merge commit of their tree. The tree is a side's for the project's files
     // alone: of the others in the repository (a licence, notes) each side's changes are in it, the kept side's where both
-    // changed one, and one of the user's in the folder that it would write over and that is not committed there is named,
-    // the press refused with nothing saved. Each saves first, then makes the commit in the
+    // changed one, and one of the user's in the folder that it would write over (or that has the name of a folder it
+    // brings) and that is not committed there is named, the press refused with nothing saved. Each saves first, then makes the commit in the
     // object store and fast-forwards the folder to it: cut off between, the versions are saved and the link still says
     // diverged, so pressing it again finishes it (the folder, never left half-merged, needs nothing cleared). theirsOf:
     // their side read from the fetched commit, in memory, for COMPARE (nothing written).

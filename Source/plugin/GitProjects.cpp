@@ -234,8 +234,8 @@ namespace playground::gitprojects
         // The working folder of a link that is gone (tidied away) made again: the remote cloned under its name, on the link's
         // branch, at the link's commit, so that the press goes on as if it had never gone. Only when nothing of the name is
         // there, and only when the remote has that commit: one that never reached it went with the folder, and what the
-        // link says is committed would be passed over (so it is with two sides apart, which are not looked at). True when there is nothing to do or it is made; false with `out`, and
-        // nothing left of what this call made.
+        // link says is committed would be passed over (so it is with two sides apart, which are not looked at). True when
+        // there is nothing to do or it is made; false with `out`, and nothing left of what this call made.
         bool folderAgain(const Env& env, Linked& k, Outcome& out)
         {
             fs::path root;
@@ -651,7 +651,9 @@ namespace playground::gitprojects
         // repository that are no project's (a licence, the user's notes in the folder) are neither side's to give up, so of
         // those what `left` made, changed or took away since `base` (the commit both came from; "" none) comes too, where
         // `kept` has it as `base` does. `projects`: the paths that are a project's, on either side or in `base`. Refused when
-        // one of those files in the folder would be written over and is not committed there. "" with `failure`.
+        // one of those files in the folder would be written over and is not committed there, or when one there has the name of
+        // a folder this tree brings: git writes over one its ignore rules cover with no word, and stops at another only once
+        // both sides are saved. "" with `failure`.
         std::string sideWhole(const git::Context& c, const std::string& kept, const std::string& left, const std::string& base,
                               const std::vector<std::string>& projects, git::Outcome& failure)
         {
@@ -725,6 +727,23 @@ namespace playground::gitprojects
                 for (const std::string& path : found)
                     if (present(files::pathOf(c.folder) / files::pathOf(path)))      // gone: nothing to lose
                         differ.push_back(path);
+            }
+            for (const auto& [path, file] : whole)
+            {
+                if (at(here, path) != nullptr)
+                    continue;
+                for (std::size_t slash = path.find('/'); slash != std::string::npos; slash = path.find('/', slash + 1))
+                {
+                    const std::string folder = path.substr(0, slash);
+                    std::error_code ec;
+                    const fs::file_status there = fs::symlink_status(files::pathOf(c.folder) / files::pathOf(folder), ec);
+                    if (fs::is_directory(there))
+                        continue;
+                    if (fs::exists(there)                // else nothing is there, nor below it
+                        && std::none_of(here.begin(), here.end(), [&](const auto& f) { return projectstore::sameName(f.first, folder); }))
+                        differ.push_back(folder);
+                    break;
+                }
             }
             std::sort(differ.begin(), differ.end());
             differ.erase(std::unique(differ.begin(), differ.end()), differ.end());
@@ -950,10 +969,11 @@ namespace playground::gitprojects
             return goesOn;
         }
 
-        // What every press on a linked project begins with: the project and its link, its working folder (made again when it is
-        // gone), the folder's ignore lines (one linked before them has none), the folder on the link's branch (a commit made on another would never be pushed), and
-        // what was committed there taken in. False with `out` when the press ends here.
-        bool begin(const Env& env, const std::string& project, Linked& k, git::Context& c, Outcome& out)
+        // What every press on a linked project begins with: the project and its link, its working folder (one that is gone
+        // made again by a press that `reaches` the remote anyway: Push, Pull and Check), the folder's ignore lines (one linked
+        // before them has none), the folder on the link's branch (a commit made on another would never be pushed), and what was
+        // committed there taken in. False with `out` when the press ends here.
+        bool begin(const Env& env, const std::string& project, bool reaches, Linked& k, git::Context& c, Outcome& out)
         {
             std::string why;
             if (!linkOfProject(project, k, why))
@@ -961,7 +981,7 @@ namespace playground::gitprojects
                 out = failed(why);
                 return false;
             }
-            if (!folderAgain(env, k, out))
+            if (reaches && !folderAgain(env, k, out))
                 return false;
             if (!workingFolder(k.link, k.folder, why))
             {
@@ -1148,17 +1168,21 @@ namespace playground::gitprojects
         fs::path root, folder;
         if (!gitRoot(root, why))
             return failed("Not linked: " + why);
-        // The remote's branch looked at by its address before any folder is made: one with commits is refused, and so is
-        // a remote that cannot be reached, with nothing made.
+        // The remote's branch looked at by its address before any folder is made: a remote that cannot be reached is refused
+        // with nothing made. `tip`: the commit the branch has there already, if any.
         say(env, "Looking at " + shortRemote(remote) + "...");
+        std::string tip;
         {
             const git::Outcome h = git::call(contextOf(env, files::utf8Of(root)), { "ls-remote", "--heads", "--", remote, "refs/heads/" + branch },
                                              true);
             if (!h.ok)
                 return gitFailed(env, h, "Not linked: " + shortRemote(remote) + " could not be reached.");
-            if (h.out.find("refs/heads/" + branch) != std::string::npos)
-                return failed("This repository is not empty (its branch " + branch
-                              + " has commits). Use Add from Git to make a project of it, or give an empty repository.");
+            // "<id>\t<ref>" a line.
+            if (const std::size_t ref = h.out.find("\trefs/heads/" + branch + "\n"); ref != std::string::npos)
+            {
+                const std::size_t line = h.out.rfind('\n', ref) + 1;     // npos + 1 is the first line's
+                tip = h.out.substr(line, ref - line);
+            }
         }
         if (!freshFolder(root, folderBase(project, id), folder))
             return failed("Not linked: no folder could be made in " + files::utf8Of(root) + ".");
@@ -1181,23 +1205,17 @@ namespace playground::gitprojects
         g.ok = true;
         if (!commitNew(env, c, *p, link, made, why, g))
             return undo(!g.ok ? gitFailed(env, g, "Not linked:") : failed("Not linked: " + why + "."));
+        // Commits there are refused, but for this project's own: a Connect that ended once the remote had its push (Cancel, a
+        // line that dropped, a links file that could not be written) made these very commits, the dates in them the versions'.
+        if (!tip.empty() && !git::isAncestor(c, tip, "HEAD"))
+            return undo(cancelled(env) ? stopped()
+                                       : failed("This repository is not empty (its branch " + branch
+                                                + " has commits). Use Add from Git to make a project of it, or give an empty repository."));
         if (git::Outcome a = git::addRemote(c, kRemote, remote); !a.ok)
             return undo(gitFailed(env, a, "Not linked:"));
         say(env, "Pushing to " + shortRemote(remote) + "...");
         if (git::Outcome s = git::push(c, kRemote, branch, true); !s.ok)
-        {
-            // Git ended (Cancel, the time limit, a line that dropped) may have pushed all the same, and a remote with commits is
-            // refused from then on: it is asked, whatever was cancelled, for a few seconds at most, and with this project's
-            // commit there it is linked.
-            git::Context after = c;
-            after.cancel = nullptr;
-            after.networkMs = std::min(c.networkMs, 5000);
-            bool there = false;
-            std::string theirs;
-            if (!git::remoteHas(after, kRemote, branch, there, &theirs).ok || !there || theirs != link.commit)
-                return undo(gitFailed(env, s, "Not linked: the push to " + shortRemote(remote) + " failed."));
-            (void)git::push(after, kRemote, branch, true);        // nothing to send: what git notes here of a push
-        }
+            return undo(gitFailed(env, s, "Not linked: the push to " + shortRemote(remote) + " failed."));
         link.ahead = link.behind = 0;
         link.syncedMs = link.checkedMs = now();
         recentOf(c, link);
@@ -1205,7 +1223,8 @@ namespace playground::gitprojects
             return undo(failed("Not linked: " + why + "."));
         Outcome o;
         o.ok = true;
-        o.words = "Linked to " + shortRemote(remote) + " (" + branch + "): " + plural(made, "version", "versions") + " pushed.";
+        o.words = "Linked to " + shortRemote(remote) + " (" + branch + "): " + plural(made, "version", "versions")
+                + (tip.empty() ? " pushed." : " there.");
         return o;
     }
 
@@ -1264,7 +1283,7 @@ namespace playground::gitprojects
         Linked k;
         git::Context c;
         Outcome o;
-        return begin(env, project, k, c, o) ? told(k, pushLinked(env, c, k)) : o;
+        return begin(env, project, true, k, c, o) ? told(k, pushLinked(env, c, k)) : o;
     }
 
     static Outcome checkLinked(const Env& env, const git::Context& c, Linked& k)
@@ -1300,7 +1319,7 @@ namespace playground::gitprojects
         Linked k;
         git::Context c;
         Outcome o;
-        return begin(env, project, k, c, o) ? told(k, checkLinked(env, c, k)) : o;
+        return begin(env, project, true, k, c, o) ? told(k, checkLinked(env, c, k)) : o;
     }
 
     static Outcome pullLinked(const Env& env, const git::Context& c, Linked& k)
@@ -1404,7 +1423,7 @@ namespace playground::gitprojects
         Linked k;
         git::Context c;
         Outcome o;
-        return begin(env, project, k, c, o) ? told(k, pullLinked(env, c, k)) : o;
+        return begin(env, project, true, k, c, o) ? told(k, pullLinked(env, c, k)) : o;
     }
 
     // Keep mine or Take theirs with nothing apart: the user's merge in the folder settled it as the press began, or nothing
@@ -1437,11 +1456,25 @@ namespace playground::gitprojects
             out.theirs = projecttree::read(commitGetter(c, theirs), &out.why);
             out.base = base.empty() ? std::nullopt : sharedAt(c, base);
             std::vector<std::string> projects = k.link.written;
-            for (const std::optional<projecttree::Tree>* side : { &out.theirs, &out.base })
-                if (side->has_value())
-                    for (const std::string& f : projecttree::filesOf((*side)->version))
-                        projects.push_back(f);
-            out.whole = sideWhole(c, mine ? "HEAD" : theirs, mine ? theirs : "HEAD", base, projects, g);
+            const auto add = [&](const std::optional<projecttree::Tree>& side, const std::string& rev) {
+                std::vector<std::string> files;
+                if (side)
+                    files = projecttree::filesOf(side->version);
+                else if (g.ok && !rev.empty())
+                {
+                    // One that reads as no project names none: those that could be a project's, by where and what they are.
+                    g = git::files(c, rev, files);
+                    files.erase(std::remove_if(files.begin(), files.end(), [](const std::string& f) {
+                                    return f.rfind("samples/", 0) != 0
+                                        && (f.find('/') != std::string::npos || !isProgramFile(juceText(f).toLowerCase().toStdString()));
+                                }), files.end());
+                }
+                projects.insert(projects.end(), files.begin(), files.end());
+            };
+            add(out.theirs, theirs);
+            add(out.base, base);
+            if (g.ok)
+                out.whole = sideWhole(c, mine ? "HEAD" : theirs, mine ? theirs : "HEAD", base, projects, g);
         }
         if (cancelled(env))
             failure = stopped();
@@ -1459,7 +1492,7 @@ namespace playground::gitprojects
         Linked k;
         git::Context c;
         std::string why;
-        if (Outcome o; !begin(env, project, k, c, o))
+        if (Outcome o; !begin(env, project, false, k, c, o))
         {
             o.ok = o.ok || k.mineOnTop;
             return o;
@@ -1517,7 +1550,7 @@ namespace playground::gitprojects
         Linked k;
         git::Context c;
         std::string why;
-        if (Outcome o; !begin(env, project, k, c, o))
+        if (Outcome o; !begin(env, project, false, k, c, o))
             return o;
         if (k.link.theirs.empty())
             return settledAlready(k);
