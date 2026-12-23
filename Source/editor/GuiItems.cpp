@@ -606,21 +606,36 @@ namespace playground::ui
 
     funkgui::Rect GuiControlItem::menuBox() const noexcept { return { cell_.x, cell_.y + kGuiLabelH, cell_.w, 22.0f }; }
 
-    // Its values as a dropdown's radio set, under its box, the value now highlighted when it opens.
+    // Its values as a dropdown's radio set, under its box, the value now highlighted when it opens. The answer is the
+    // parameter's whose list it was, by its name, and the value's of the name chosen: with another parameter in the slot
+    // by then, or no value of that name, nothing.
     void GuiControlItem::openMenu(funkgui::GestureController& g, funkgui::HostServices& h)
     {
         funkgui::MenuRequest request;
         const int n = std::min(value_.count(), kMaxMenuOptions);
+        std::vector<std::string> names;
         for (int k = 0; k < n; ++k)
-            request.items.push_back(dropdown::choice(k + 1, value_.nameOf(k), k == value_.index()));
+        {
+            names.push_back(value_.nameOf(k));
+            request.items.push_back(dropdown::choice(k + 1, names.back(), k == value_.index()));
+        }
         const int now = value_.index();
         dropdown::dropdownMenu(request, menuBox(), now >= 0 && now < n ? now + 1 : 0);
         if (menuTheme_)
             request.theme = menuTheme_();
         funkgui::GestureController* gestures = &g;
-        h.showMenu(request, [this, gestures, n](int chosen) {
-            if (chosen >= 1 && chosen <= n)
-                gestures->tap(value_.port(), value_.normOfIndex(chosen - 1));
+        h.showMenu(request, [this, gestures, names, of = value_.control()](int chosen) {
+            const Control& has = value_.control();
+            if (chosen < 1 || chosen > static_cast<int>(names.size()) || !has.used || !sameName(of, has))
+                return;
+            const std::string& name = names[static_cast<std::size_t>(chosen - 1)];
+            const int count = std::min(value_.count(), kMaxMenuOptions);
+            int k = chosen - 1;                          // where it was, else where that name is now
+            if (k >= count || value_.nameOf(k) != name)
+                for (k = 0; k < count && value_.nameOf(k) != name;)
+                    ++k;
+            if (k < count)
+                gestures->tap(value_.port(), value_.normOfIndex(k));
         });
     }
 
@@ -1447,6 +1462,24 @@ namespace playground::ui
         pressed_ = false;
         keyHeld_ = 0.0f;
         end();
+    }
+
+    void PointerSink::letGo(uint64_t slots)
+    {
+        const int of[] = { p_.x, p_.y, p_.down };
+        bool ended = false;
+        for (std::size_t k = kX; k <= kDown; ++k)
+            if (of[k] >= 0 && (slots & slotBit(of[k])) != 0)
+                if (const auto at = std::find(open_.begin(), open_.end(), port(k)); at != open_.end())
+                {
+                    (*at)->endGesture();
+                    open_.erase(at);
+                    ended = true;
+                }
+        if (ended)
+            release();
+        if (p_.hover >= 0 && (slots & slotBit(p_.hover)) != 0)
+            hoverOn_ = nullptr;                          // what it wrote high was the dial's before
     }
 
     void PointerSink::leave()

@@ -19,6 +19,8 @@
 //   GUI     a .gui file's knob: its right-click opens the same menu; learned, its dot and its footer line; learning, its
 //           ring; its switch: a right-click and a screen reader's menu action both open the menu, writing nothing, its
 //           press still flipping it
+//   LANDS   a dial's menu open while a run lands: closed when another dial has its slot then (nothing learned), left as it
+//           was on the same dial, whose Learn learns it
 //   EFFECT  the effect's dial: a right-click opens the host's menu, as before (the effect learns no MIDI)
 #include "Probe.h"
 
@@ -489,6 +491,44 @@ PROBE(gui, midi)
             P.eq("gui.switch_press_flips", item && processor.ports()[2]->value01() != was && host.pendingMenu() == nullptr ? 1 : 0, 1);
         }
         (void)port.forgetAllMidi();
+    }
+
+    // ---- LANDS -------------------------------------------------------------------------------------------------------
+    {
+        const std::string was = program(false);
+        const auto with = [&](const std::string& before, const std::string& param) {
+            std::string t = was;
+            return t.insert(t.find(before), param);
+        };
+        const std::string drive = "    param float drive [[fminus::range(0, 48)]] [[fminus::default(6)]];\n";
+        const std::string end = "    void start(";
+        run(processor, pg::singleFile(was));
+        pg::ui::Panel panel(processor.ports(), port);
+        funkgui::HeadlessHost host(panel, 0, 2.0f);
+        settle(processor, host);
+        const auto land = [&](const std::string& text) {
+            port.setDraft({ pg::singleFile(text), 0 });
+            port.run(pg::singleFile(text));
+            settle(processor, host);
+        };
+        const auto open = [&] {
+            const auto at = panel.centreOfDial(1);
+            if (at)
+                host.click(at->x, at->y, funkgui::Mods{ false, false, false, true });
+            host.tick(1);
+            return host.pendingMenu() != nullptr;
+        };
+        const bool shown = open();
+        land(with(end, drive));                          // below: resonance keeps its slot
+        P.eq("lands.same_dial_menu_stays", shown && host.pendingMenu() != nullptr ? 1 : 0, 1);
+        P.eq("lands.same_dial_learns", host.chooseMenuItem("Learn MIDI CC") && port.midi().learning == 1 ? 1 : 0, 1);
+        port.cancelMidiLearn();
+        const bool again = open();
+        land(with("    param float resonance", drive));  // above: resonance's slot is drive's
+        const bool closed = host.pendingMenu() == nullptr;
+        (void)host.chooseMenuItem("Learn MIDI CC");
+        host.tick(1);
+        P.eq("lands.other_dial_menu_closes", again && closed && port.midi().learning < 0 ? 1 : 0, 1);
     }
 
     pg::projectstore::setDirectoryForTests({});

@@ -716,6 +716,37 @@ namespace playground::ui
         bool moveFocus(int dir);
         void setFocus(int item);
         void refresh(double nowSec);                     // the port's status, draft and dials, when they changed
+        // What the user holds or has open on a dial is that dial's, by its name: its drag, a wheel's burst, a pad's or a
+        // pointer element's press, its MIDI menu, a .gui dropdown's list. A program that lands with another dial in the
+        // slot ends each there (letGo, as refresh() takes the program's dials), one end for each gesture begun; a dial of
+        // the same name goes on in the hand. What the hand wrote in the slot since the new program took its dials
+        // (CompileStatus::carry, made just before its first block; the status comes after it) was the old dial's: the
+        // slot takes the value the carry gives it. Every event that may write a dial (a press, a drag, a release, a
+        // double-click, the wheel, a key, a screen reader's action, a menu's answer) takes a program that landed since
+        // the last frame first (takeLanded), so none of them writes over it: a press, a double-click, the wheel and a
+        // screen reader's action are for the dials drawn there, and do nothing where others are by then
+        // (takeLandedAt, dialsOf); the focus, and so the keys, go with the dial to its new slot, to none when it is gone.
+        void letGo(const Controls& next, const DialCarry& carry);
+        void takeLanded();
+        bool takeLandedAt(funkgui::Point at);            // ... for an event at a point: false when it does nothing
+        std::string dialsOf(int item) const;             // the names of the dials an item's input writes, "" for none
+        void followFocus(const std::string& dials);      // the focus to the item of those dials, none when there is none
+        struct Hand                                      // around what such an event does: the slots it writes, and the
+        {                                                // values it leaves there, noted (handedSlots_, handed_)
+            explicit Hand(Panel& p);
+            ~Hand();
+            Hand(const Hand&) = delete;
+            Hand& operator=(const Hand&) = delete;
+            Panel& panel;
+            std::array<float, kMaxControls> was{};
+        };
+        funkgui::ParamPort* portOf(int slot) const;      // a slot's port, null for none
+        uint64_t handedSlots_ = 0;                       // slotBit, since the last program with other dials landed
+        std::array<float, kMaxControls> handed_{};
+        bool burstOver_ = false;                         // the wheel's burst went with its dial: the rest of it (each
+        double burstAt_ = 0.0;                           // event within kWheelIdle of the last) turns nothing else
+        int dialMenuSlot_ = -1;                          // the dial menu opened last: its slot, its request (menuSerial_)
+        uint32_t dialMenuSerial_ = 0;
         void openExamples();
         void openLibrary();
         uint32_t nextSeed();                             // RANDOM's: from the clock and a count
@@ -1142,6 +1173,18 @@ namespace playground::ui
         uint64_t seenStatus_ = 0, seenDraft_ = 0;
         uint64_t syncedFiles_ = 0;                       // the files' revision last given to the port
         Draft given_;                                    // the port's draft as the editor last gave or merged it
+        // Typing stays in the file typed in: while the user types in the editor (its last key less than kTypingHold
+        // seconds ago, a button held in it, or a tab's name or a part's field open) a draft that shows another file (the
+        // one Claude edited) leaves the tab shown; that file (asked_) shows once they pause, unless they went to another
+        // tab since (askedOver_: the one they typed in). What else they do there meanwhile (a click, a selection
+        // dragged, the wheel, a shortcut) is no pause: the hold runs on from it (keepTyping), but it starts none.
+        static constexpr double kTypingHold = 2.0;
+        double typedAt_ = -1.0e9;                        // the hold runs from here (the host's clock)
+        bool typingPress_ = false;                       // the last press came while it ran: it runs on from the release
+        std::string asked_, askedOver_;
+        bool typing() const;
+        void keepTyping();
+        void showAsked();
         bool pushedFiles_ = false;                       // ... by a schematic gesture since the last refresh
         bool edited_ = false;                            // the files differ from the program's that plays
         Sources running_;                                // the files of the program that plays, as statuses say them

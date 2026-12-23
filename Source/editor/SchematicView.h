@@ -243,6 +243,7 @@ namespace playground::ui
         // The file shown in Schematic view: its tab's editor, its name and its state (FilesItem's; null: none shown).
         void show(funkgui::TextEditor* ed, const std::string& file, SchematicFile* state);
         bool showing() const noexcept { return ed_ != nullptr && st_ != nullptr; }
+        bool showingFile(const std::string& file) const noexcept { return showing() && file_ == file; }   // a menu's answer
         const std::string& file() const noexcept { return file_; }
         void setArea(const funkgui::Rect& editorRect);   // the tab editor's rect: toolbar, canvas, info strip
         void leave();                                    // the view goes: a gesture cancels, the tool ends
@@ -448,6 +449,7 @@ namespace playground::ui
         Hit hitAt(funkgui::Point p) const;
         Run runAt(int net, cir::UnitEdge e) const;
         std::vector<Run> runsOf(int net) const;
+        bool holdsRun(const Run& r) const;               // its net has every edge of it still
         // One gesture; false (and a notice, or the refusal in `why`) when refused; the parts and nets it changed.
         bool commit(const std::vector<cir::Op>& ops, std::string* why = nullptr, std::vector<std::string>* touched = nullptr);
         bool pasteText(const std::string& text, cir::Pt at);    // a paste op of `text` at `at`, the pasted parts selected

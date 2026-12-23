@@ -3532,6 +3532,7 @@ PROBE(plugin, chat)
                 host.tick(2);
                 processor.poll();
                 P.eq("replace.one_undo_step", tab >= 0 && fileText("a.fm") == aLevel && fileText("b.fm") == bText && fileText("pedal.cir") == cirText ? 1 : 0, 1);
+                host.tick(130);                          // the key's pause: a write's file shows at once again (Panel::typing)
                 processor.editorPort().setDraft(rd);
                 sync();
             }

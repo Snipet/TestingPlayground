@@ -1471,18 +1471,22 @@ namespace playground::ui
         float stripExtras() const { return (canAdd() ? kNewTabW + kTabGap : 0.0f) + TabStrip::kMenuW + kTabGap; }
         // The strip's area: the bar and the gap under it down to the editor (the strip's scroll bar is in that gap).
         funkgui::Rect stripArea() const { return { bar_.x, bar_.y, bar_.w, std::max(bar_.h, editorBounds_.y - bar_.y) }; }
-        // The files dropdown's menu: every file, the one shown checked; a choice shows it (brought into view).
+        // The files dropdown's menu: every file, the one shown checked; a choice shows the file of that name (brought into
+        // view), whatever tabs came or went meanwhile.
         void openFilesMenu(funkgui::HostServices& h)
         {
             funkgui::MenuRequest request;
+            std::vector<std::string> names;
             for (int i = 0; i < count(); ++i)
+            {
+                names.push_back(name(i));
                 request.items.push_back(dropdown::choice(i + 1, name(i), i == active_ && !irShown()));
+            }
             dropdown::dropdownMenu(request, filesMenuRect(), irShown() ? 0 : active_ + 1);
             request.minWidth = std::max(request.minWidth, 160.0f);
-            const int at = count();
-            h.showMenu(request, [this, at](int chosen) {
-                if (chosen >= 1 && chosen <= at && chosen <= count())
-                    select(chosen - 1);
+            h.showMenu(request, [this, names](int chosen) {
+                if (chosen >= 1 && chosen <= static_cast<int>(names.size()))
+                    select(find(names[static_cast<std::size_t>(chosen - 1)]));
             });
         }
         // Ctrl-Tab and Ctrl-Shift-Tab: the next file's tab, or the one before, wrapping (the files only: from the IR
@@ -3286,6 +3290,7 @@ namespace playground::ui
                 panel->dirty_ = true;
                 if (panel->menuSerial_ == serial)
                     panel->menuOpen_ = false;
+                panel->takeLanded();                     // the answer finds the dials that play now
                 if (then)
                     then(id);
             });
@@ -3884,10 +3889,7 @@ namespace playground::ui
         else
             fi.assist().setPanelSwitch([this] { return codePanelShown(); }, [this] { toggleCodePanel(); });
         fi.setCircuitHooks([this]() -> const std::vector<lang::CircuitBinding>& { return circuitDials_; },
-                           [this](int slot) -> funkgui::ParamPort* {
-                               const int i = slot >= 0 && slot < kMaxControls ? itemOfSlot_[static_cast<std::size_t>(slot)] : -1;
-                               return i >= 0 ? static_cast<DialItem&>(*items_[static_cast<std::size_t>(i)]).model().port() : nullptr;
-                           },
+                           [this](int slot) { return portOf(slot); },
                            [this](int slot) {
                                return slot >= 0 && slot < kMaxControls ? controls_[static_cast<std::size_t>(slot)] : Control{};
                            },
@@ -4468,8 +4470,7 @@ namespace playground::ui
     {
         if (host_ == nullptr || slot < 0 || slot >= kMaxControls)
             return;
-        const int item = itemOfSlot_[static_cast<std::size_t>(slot)];
-        funkgui::ParamPort* param = item >= 0 ? static_cast<DialItem&>(*items_[static_cast<std::size_t>(item)]).model().port() : nullptr;
+        funkgui::ParamPort* param = portOf(slot);
         // A host's own parameter menu (its automation, its own MIDI learn): a host parameter's, in a host's window (the
         // Standalone has none to show).
         const bool hostMenu = param != nullptr && !isPanelDial(slot) && port_.windowButtons().width <= 0.0f;
@@ -4507,7 +4508,11 @@ namespace playground::ui
         }
         request.anchor = { at.x, at.y, 1.0f, 1.0f };
         request.theme = productTheme(funkgui::Theme::byIndex(host_->themeIndex()));
-        host_->showMenu(request, [this, slot, at, param](int chosen) {
+        // The answer is this dial's, by its name: with another in the slot by then, nothing.
+        const bool shown = host_->showMenu(request, [this, slot, at, param, of = k](int chosen) {
+            const Control& now = controls_[static_cast<std::size_t>(slot)];
+            if (!now.used || !sameName(of, now))
+                return;
             switch (chosen)
             {
                 case kLearn:     (void)port_.learnMidi(slot); break;
@@ -4523,6 +4528,121 @@ namespace playground::ui
             syncMidi();
             dirty_ = true;
         });
+        if (shown)
+        {
+            dialMenuSlot_ = slot;
+            dialMenuSerial_ = menuSerial_;
+        }
+    }
+
+    // ---- what is held on a dial (Panel.h) ------------------------------------------------------------------------------
+    funkgui::ParamPort* Panel::portOf(int slot) const
+    {
+        const int item = slot >= 0 && slot < kMaxControls ? itemOfSlot_[static_cast<std::size_t>(slot)] : -1;
+        return item >= 0 ? static_cast<DialItem&>(*items_[static_cast<std::size_t>(item)]).model().port() : nullptr;
+    }
+
+    Panel::Hand::Hand(Panel& p) : panel(p)
+    {
+        for (int c = 0; c < kMaxControls; ++c)
+            if (const funkgui::ParamPort* port = panel.portOf(c))
+                was[static_cast<std::size_t>(c)] = port->value01();
+    }
+
+    Panel::Hand::~Hand()
+    {
+        for (int c = 0; c < kMaxControls; ++c)
+            if (const funkgui::ParamPort* port = panel.portOf(c))
+                if (const float now = port->value01(); now != was[static_cast<std::size_t>(c)])
+                {
+                    panel.handed_[static_cast<std::size_t>(c)] = now;
+                    panel.handedSlots_ |= slotBit(c);
+                }
+    }
+
+    void Panel::takeLanded()
+    {
+        if (host_ != nullptr && port_.statusRevision() != seenStatus_)
+            refresh(host_->nowSeconds());
+    }
+
+    bool Panel::takeLandedAt(funkgui::Point at)
+    {
+        if (port_.statusRevision() == seenStatus_)
+            return true;
+        const std::string drawn = dialsOf(itemAt(at));
+        takeLanded();
+        return dialsOf(itemAt(at)) == drawn;
+    }
+
+    std::string Panel::dialsOf(int item) const
+    {
+        uint64_t slots = guiView_->writes(item);
+        for (int c = 0; c < kMaxControls && item >= 0; ++c)
+            if (itemOfSlot_[static_cast<std::size_t>(c)] == item)
+                slots |= slotBit(c);
+        std::string names;
+        for (int c = 0; c < kMaxControls; ++c)
+            if (const Control& k = controls_[static_cast<std::size_t>(c)]; (slots & slotBit(c)) != 0 && k.used)
+                names.append(k.name).append(1, ' ');
+        return names;
+    }
+
+    void Panel::followFocus(const std::string& dials)
+    {
+        for (std::size_t i = 0; i < items_.size(); ++i)
+            if (items_[i]->shown() && items_[i]->focusable() && dialsOf(static_cast<int>(i)) == dials)
+            {
+                setFocus(static_cast<int>(i));
+                return;
+            }
+        setFocus(-1);
+    }
+
+    void Panel::letGo(const Controls& next, const DialCarry& carry)
+    {
+        uint64_t others = 0;                             // the slots with another dial, or none, from now on
+        for (int c = 0; c < kMaxControls; ++c)
+        {
+            const Control &was = controls_[static_cast<std::size_t>(c)], &now = next[static_cast<std::size_t>(c)];
+            if (was.used && (!now.used || !sameName(was, now)))
+                others |= slotBit(c);
+        }
+        if (others == 0)
+            return;
+        // A drag's, a burst's or a press's inside its gesture, still open, so the host sees one begin and one end (a
+        // port's gestures nest).
+        const uint64_t hands = std::exchange(handedSlots_, 0) & others & carry.slots;
+        for (int c = 0; c < kMaxControls && hands != 0; ++c)
+        {
+            const auto i = static_cast<std::size_t>(c);
+            funkgui::ParamPort* p = (hands & slotBit(c)) != 0 ? portOf(c) : nullptr;
+            if (p == nullptr || p->value01() != handed_[i] || p->value01() == carry.fromNorm[i])
+                continue;                                // not the hand's, or the carry writes it (or has)
+            p->beginGesture();
+            p->setValue01(normOf(next[i], carry.plain[i]));
+            p->endGesture();
+        }
+        const auto slotOf = [&](const funkgui::ParamPort* p) {   // p's slot, when another dial has it now
+            for (int c = 0; c < kMaxControls && p != nullptr; ++c)
+                if ((others & slotBit(c)) != 0 && portOf(c) == p)
+                    return c;
+            return -1;
+        };
+        if (const int c = gestures_ ? slotOf(gestures_->dragParam()) : -1; c >= 0)
+        {
+            gestures_->endDrag();
+            items_[static_cast<std::size_t>(itemOfSlot_[static_cast<std::size_t>(c)])]->pointerUp({}, *gestures_);   // the dial's own drag
+        }
+        if (gestures_ && slotOf(gestures_->wheelParam()) >= 0)
+        {
+            gestures_->poll(std::numeric_limits<double>::infinity());   // the burst ends now
+            burstOver_ = host_ != nullptr;
+            burstAt_ = host_ != nullptr ? host_->nowSeconds() : 0.0;
+        }
+        const int menu = !menuOpen_ ? -1 : menuSerial_ == dialMenuSerial_ ? dialMenuSlot_ : guiView_->menuSlot();
+        if (menu >= 0 && (others & slotBit(menu)) != 0 && host_ != nullptr)
+            host_->dismissMenus();
     }
 
     std::string Panel::dialSpecLine(int slot) const
@@ -5979,6 +6099,104 @@ namespace playground::ui
         dirty_ = true;
     }
 
+    namespace
+    {
+        // `base` as two hands changed it since, line by line, both changes in it when they do not overlap (the same
+        // change made by both is one): lines put in beside a line the other changed do not, two hands' at one place do.
+        // None when they overlap.
+        std::optional<std::string> mergedText(const std::string& base, const std::string& mine, const std::string& theirs)
+        {
+            using Lines = std::vector<std::string_view>;
+            struct Hunk                                  // the base's lines [from, to), and what stands in their place
+            {
+                std::size_t from = 0, to = 0;
+                Lines lines;
+                bool operator==(const Hunk&) const = default;
+            };
+            const auto split = [](std::string_view text) {   // every part between newlines, the last (it may be empty) too
+                Lines out;
+                for (std::size_t at = 0;;)
+                {
+                    const std::size_t end = text.find('\n', at);
+                    out.push_back(text.substr(at, end == std::string_view::npos ? end : end - at));
+                    if (end == std::string_view::npos)
+                        return out;
+                    at = end + 1;
+                }
+            };
+            const Lines lines = split(base);
+            std::vector<Hunk> hunks;
+            const auto add = [&](const std::string& text) {
+                const Lines now = split(text);
+                bool open = false;
+                std::size_t at = 0;                      // the base's lines passed
+                for (const textdiff::Edit& e : textdiff::diff(lines, now))
+                {
+                    if (e.op == textdiff::Op::same)
+                    {
+                        at = e.a + 1;
+                        open = false;
+                        continue;
+                    }
+                    if (!std::exchange(open, true))
+                        hunks.push_back({ at, at, {} });
+                    if (e.op == textdiff::Op::removed)
+                        hunks.back().to = ++at;
+                    else
+                        hunks.back().lines.push_back(now[e.b]);
+                }
+            };
+            add(mine);
+            add(theirs);
+            std::stable_sort(hunks.begin(), hunks.end(),
+                             [](const Hunk& a, const Hunk& b) { return a.from != b.from ? a.from < b.from : a.to < b.to; });
+            Lines out;
+            std::size_t at = 0;
+            const Hunk* last = nullptr;
+            for (const Hunk& h : hunks)
+            {
+                if (last != nullptr && h == *last)
+                    continue;
+                if (last != nullptr && (h.from < at || (h.from == last->from && h.to == last->to)))
+                    return std::nullopt;
+                out.insert(out.end(), lines.begin() + static_cast<std::ptrdiff_t>(at), lines.begin() + static_cast<std::ptrdiff_t>(h.from));
+                out.insert(out.end(), h.lines.begin(), h.lines.end());
+                at = h.to;
+                last = &h;
+            }
+            out.insert(out.end(), lines.begin() + static_cast<std::ptrdiff_t>(at), lines.end());
+            std::string text;
+            for (std::size_t i = 0; i < out.size(); ++i)
+                text.append(i > 0 ? "\n" : "").append(out[i]);
+            return text;
+        }
+    }
+
+    bool Panel::typing() const
+    {
+        return host_ != nullptr && !out_ && focus_ == editorItem_ && !files().irShown()
+            && (host_->nowSeconds() - typedAt_ < kTypingHold || pressed_ == editorItem_ || files().renaming()
+                || files().schematic().editing());
+    }
+
+    void Panel::keepTyping()
+    {
+        if (typing())
+            typedAt_ = host_->nowSeconds();
+    }
+
+    // The file a draft showed while the user typed in another, once they pause (Panel.h, "Typing stays").
+    void Panel::showAsked()
+    {
+        if (asked_.empty() || out_ || typing())
+            return;
+        const int i = files().find(std::exchange(asked_, std::string()));
+        if (i < 0 || files().irShown() || files().name(files().active()) != askedOver_)
+            return;
+        files().select(i);
+        dirty_ = true;
+    }
+
     bool Panel::mergeDraft()
     {
         const uint64_t r = port_.draftRevision();        // read first: a write after it is merged next time
@@ -5986,8 +6204,23 @@ namespace playground::ui
             return false;
         Draft d = port_.draft();
         const Draft remote = d;
+        const auto shownBy = [](const Draft& x) {
+            return x.active >= 0 && x.active < static_cast<int>(x.files.size()) ? x.files[static_cast<std::size_t>(x.active)].name : std::string();
+        };
         bool kept = false;
-        std::string crossed;                             // a file typed in that the draft changed too
+        std::string crossed;                             // a file typed in that the draft changed too, in the same lines
+        // The text of a file both changed since `g`, the typing and the draft's each in lines of its own: both. Else
+        // the draft's shows, the typing an undo away.
+        const auto both = [&](const std::string& g, const std::string& t, SourceFile& f) {
+            using funkgui::TextEditor;
+            if (std::optional<std::string> text = mergedText(TextEditor::sanitise(g), t, TextEditor::sanitise(f.text)))
+            {
+                f.text = std::move(*text);
+                kept = true;
+            }
+            else if (crossed.empty())
+                crossed = f.name;
+        };
         if (files().revision() != syncedFiles_)          // typed since the editor last gave its files
         {
             const Draft now = files().draft();
@@ -6010,6 +6243,8 @@ namespace playground::ui
                         f.name = t.name;
                         if (f.text == g.text)
                             f.text = t.text;
+                        else if (t.text != g.text && f.text != t.text)
+                            both(g.text, t.text, f);
                         kept = true;
                     }
             }
@@ -6020,9 +6255,8 @@ namespace playground::ui
                     f.text = t->text;                    // the draft left it: the typing stays, and goes to the port
                     kept = true;
                 }
-                else if (g != nullptr && t != nullptr && t->text != g->text && f.text != g->text && f.text != t->text
-                         && crossed.empty())
-                    crossed = f.name;                    // both changed it: the draft's shows, the typing an undo away
+                else if (g != nullptr && t != nullptr && t->text != g->text && f.text != g->text && f.text != t->text)
+                    both(g->text, t->text, f);
             // A tab closed since that the draft carries as it was given: it stays closed. One the draft changed stays
             // (neither side's change is lost). The tab the draft shows stays shown, by name.
             const std::string drafted = d.files.empty() ? std::string()
@@ -6041,9 +6275,7 @@ namespace playground::ui
                         d.active = static_cast<int>(i);
             }
             // A tab added since that the draft lacks: it stays, after the draft's files, and stays shown when it was.
-            const std::string shown = now.active >= 0 && now.active < static_cast<int>(now.files.size())
-                                          ? now.files[static_cast<std::size_t>(now.active)].name
-                                          : std::string();
+            const std::string shown = shownBy(now);
             for (const SourceFile& t : now.files)
                 if (named(given_, t.name) == nullptr && named(d, t.name) == nullptr && d.files.size() < kMaxFiles)
                 {
@@ -6054,6 +6286,28 @@ namespace playground::ui
                 }
             d.active = std::clamp(d.active, 0, std::max(0, static_cast<int>(d.files.size()) - 1));
         }
+        // While the user types, the file typed in stays shown (by its name, or at its place under a new one).
+        if (typing())
+        {
+            const auto at = static_cast<std::size_t>(files().active());
+            const std::string& in = files().name(files().active());
+            const auto has = [&d](const std::string& name) {
+                return std::find_if(d.files.begin(), d.files.end(), [&](const SourceFile& f) { return f.name == name; });
+            };
+            auto stays = has(in);
+            if (stays == d.files.end() && at < d.files.size() && files().find(d.files[at].name) < 0)
+                stays = d.files.begin() + static_cast<std::ptrdiff_t>(at);
+            if (const std::string shows = shownBy(d); stays != d.files.end() && stays->name != shows)
+            {
+                if (shows != shownBy(given_))            // the draft's writer showed it (else it left the tab as it was)
+                    asked_ = shows;
+                d.active = static_cast<int>(stays - d.files.begin());
+                kept = true;
+            }
+            askedOver_ = stays != d.files.end() ? stays->name : std::string();   // (it went: the draft's tab shows)
+        }
+        else
+            asked_.clear();                              // the draft's tab shows now
         seenDraft_ = r;
         files().merge(d);
         given_ = remote;
@@ -6211,6 +6465,7 @@ namespace playground::ui
             textChanged = true;
             dirty_ = true;
         }
+        showAsked();
         // The files as typed, and the tab shown, to the processor (it outlives this window), never over a write that
         // came since the merge above (Claude's, on its worker): that one merges first.
         if (!out_ && files().revision() != syncedFiles_)
@@ -6270,6 +6525,8 @@ namespace playground::ui
             if (!own && s.refined)
                 spec.tapTable = 0;                       // the refine reads the panel's fields by its own taps
             ++controlsRevision_;
+            const std::string focused = dialsOf(focus_);
+            letGo(cs, own ? s.carry : DialCarry{});      // held on a slot that has another dial now
             for (int c = 0; c < kMaxControls; ++c)
                 if (const int i = itemOfSlot_[static_cast<std::size_t>(c)]; i >= 0)
                     static_cast<DialItem&>(*items_[static_cast<std::size_t>(i)])
@@ -6304,6 +6561,8 @@ namespace playground::ui
             panelProgram_ = s.program != 0 ? s.program : port_.program();   // what plays (a refine's too)
             if (!sameDials)
                 layout();
+            if (!focused.empty() && dialsOf(focus_) != focused)
+                followFocus(focused);
             statusChanged = true;
             dirty_ = true;                               // its messages, its dials, its interface
         }
@@ -7916,6 +8175,7 @@ namespace playground::ui
             files().assist().closeFind();
             seenDraft_ = port_.draftRevision();
             given_ = port_.draft();
+            asked_.clear();
             files().merge(given_, true);
             syncedFiles_ = files().revision();
             problems_.clear();
@@ -8851,6 +9111,9 @@ namespace playground::ui
         std::swap(syncedFiles_, other.syncedFiles_);
         std::swap(seenDraft_, other.seenDraft_);
         std::swap(pushedFiles_, other.pushedFiles_);
+        std::swap(typedAt_, other.typedAt_);
+        std::swap(asked_, other.asked_);
+        std::swap(askedOver_, other.askedOver_);
         std::swap(irViewing_, other.irViewing_);
         std::swap(irSeen_, other.irSeen_);
         std::swap(probeOwner_, other.probeOwner_);
@@ -9886,6 +10149,7 @@ namespace playground::ui
         hasPointer_ = true;
         windowPress_ = false;
         guiBarClick_ = false;
+        typingPress_ = typing();
         // The middle button (FunkGui F1) reaches only an item that takes it (Item::takesButtons: the Schematic view's
         // canvas pans or zooms with it), its drag and release with it; anywhere else, a card included, it does nothing.
         if (e.button == funkgui::Button::middle)
@@ -9976,6 +10240,12 @@ namespace playground::ui
             ++layoutRevision_;                           // the interface's accessibility items moved
             return;
         }
+        if (!takeLandedAt(pointer_))
+        {
+            pressed_ = -1;
+            closingPress_ = true;                        // its double-click ends here too
+            return;
+        }
         pressed_ = itemAt(pointer_);
         // Send (or Stop) clicked leaves the caret in the message box: the button with the focus and no ring would take
         // the next Space or Return as a press (a stop), and the next letters would go to the host. Tabbed to, it keeps
@@ -9993,7 +10263,10 @@ namespace playground::ui
             touched_ = pressed_;
             const uint32_t sent = sends_;
             const bool overlay = pressed_ == editorItem_ && files().overlayAt(pointer_);
-            items_[static_cast<std::size_t>(pressed_)]->pointerDown(e, *gestures_, *host_);
+            {
+                const Hand hand(*this);
+                items_[static_cast<std::size_t>(pressed_)]->pointerDown(e, *gestures_, *host_);
+            }
             if (pressed_ == chatViewItem_)
                 reshowChat();                            // a thinking row opened or closed
             // The press that sent made the button Stop under the pointer: the rest of its click (a double-click's
@@ -10074,8 +10347,12 @@ namespace playground::ui
                 ++layoutRevision_;                       // the interface's accessibility items moved
             return;
         }
+        takeLanded();
         if (pressed_ >= 0 && gestures_)
+        {
+            const Hand hand(*this);
             items_[static_cast<std::size_t>(pressed_)]->pointerDrag(e, *gestures_);
+        }
         dirty_ = true;
     }
 
@@ -10101,8 +10378,14 @@ namespace playground::ui
             pressed_ = -1;
             return;
         }
+        takeLanded();
         if (pressed_ >= 0 && gestures_)
+        {
+            const Hand hand(*this);
             items_[static_cast<std::size_t>(pressed_)]->pointerUp(e, *gestures_);
+        }
+        if (typingPress_ && pressed_ == editorItem_)
+            keepTyping();
         pressed_ = -1;
         dirty_ = true;
     }
@@ -10129,10 +10412,13 @@ namespace playground::ui
             afterProjects(true);
             return;
         }
+        if (!takeLandedAt({ e.x, e.y }))
+            return;
         const int i = itemAt({ e.x, e.y });
         if (i >= 0 && gestures_)
         {
             touched_ = i;
+            const Hand hand(*this);
             items_[static_cast<std::size_t>(i)]->doubleClick(e, *gestures_);
         }
         dirty_ = true;
@@ -10176,6 +10462,18 @@ namespace playground::ui
         }
         if (offer_.contains({ e.x, e.y }, width_, height_))
             return true;                                 // its box is its own: nothing behind it turns or scrolls
+        if (!takeLandedAt({ e.x, e.y }) && host_ != nullptr)
+        {
+            burstOver_ = true;
+            burstAt_ = host_->nowSeconds();
+        }
+        if (burstOver_ && host_ != nullptr)
+        {
+            const double now = host_->nowSeconds();
+            burstOver_ = now - std::exchange(burstAt_, now) < funkgui::GestureController::kWheelIdle;
+            if (burstOver_)
+                return true;
+        }
         const int i = itemAt({ e.x, e.y });
         // A .gui interface taller or wider than its area scrolls, but for a control under the pointer (it takes the
         // wheel itself).
@@ -10197,6 +10495,9 @@ namespace playground::ui
         touched_ = i;
         if (i == chatViewItem_)
             ++chatA11y_;                                 // what the conversation shows moved
+        if (i == editorItem_)
+            keepTyping();
+        const Hand hand(*this);
         return items_[static_cast<std::size_t>(i)]->wheel(e, *gestures_, host_->nowSeconds());
     }
 
@@ -10210,6 +10511,8 @@ namespace playground::ui
         if (i < 0)
             return false;
         touched_ = i;
+        if (i == editorItem_)
+            keepTyping();
         return items_[static_cast<std::size_t>(i)]->magnify(e);
     }
 
@@ -10305,6 +10608,7 @@ namespace playground::ui
             afterPicker(true);
             return true;
         }
+        keepTyping();                                    // a shortcut in the middle of typing is no pause
         // RUN, from anywhere in the panel; Cmd-S, a new version of the project open.
         if (e.key == funkgui::Key::enter && (e.mods.cmd || e.mods.ctrl))
         {
@@ -10390,7 +10694,10 @@ namespace playground::ui
             // at once, so that a guarded write of Claude's (edit_file, edit_circuit) sees the key and runs again on it.
             const bool editing = t == editorItem_ && !out_;
             if (editing)
+            {
+                typedAt_ = host_ != nullptr ? host_->nowSeconds() : typedAt_;
                 (void)mergeDraft();
+            }
             if (gestures_ && items_[static_cast<std::size_t>(t)]->key(e, *gestures_))
             {
                 if (editing)
@@ -10426,8 +10733,13 @@ namespace playground::ui
             ring_ = false;
             return true;
         }
+        const bool focused = focus_ >= 0;
+        takeLanded();
+        if (focused && focus_ < 0)
+            return true;                                 // its dial went with the program before: the key was for it
         if (focus_ < 0 || !gestures_ || !items_[static_cast<std::size_t>(focus_)]->shown())
             return false;                                // an item hidden since it took the focus takes no key
+        const Hand hand(*this);
         return items_[static_cast<std::size_t>(focus_)]->key(e, *gestures_);
     }
 
@@ -10747,9 +11059,28 @@ namespace playground::ui
             afterPicker(true);
             return;
         }
-        for (const auto& item : items_)
-            if (item->shown() && item->a11yAction(id, a, value, *gestures_))
-                break;
+        if (port_.statusRevision() != seenStatus_)       // a dial's id is its slot's: for the dial read there, or nothing
+        {
+            std::vector<funkgui::A11yItem> read;
+            int of = -1;
+            for (std::size_t i = 0; i < items_.size() && of < 0; ++i)
+                if (read.clear(); items_[i]->shown())
+                {
+                    items_[i]->accessibility(read);
+                    if (std::any_of(read.begin(), read.end(), [id](const funkgui::A11yItem& x) { return x.id == id; }))
+                        of = static_cast<int>(i);
+                }
+            const std::string dials = dialsOf(of);
+            takeLanded();
+            if (dialsOf(of) != dials)
+                return;
+        }
+        {
+            const Hand hand(*this);
+            for (const auto& item : items_)
+                if (item->shown() && item->a11yAction(id, a, value, *gestures_))
+                    break;
+        }
         if (id >= kChatA11yBase && id < kChatA11yBase + (1u << 24))
             reshowChat();
         dirty_ = true;
