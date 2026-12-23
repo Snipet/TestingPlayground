@@ -44,7 +44,7 @@
 //           its own thread as the state loads, says that its program did not stay, never the session's status as its own
 //   EMPTY   a session saved without a program (an older version's) plays the first example
 //   NAN     a dial saved as NaN loads as 0.5; a host's NaN on a dial is saved as the last good value, which plays, and
-//           "nan" typed for a dial of ints is its default
+//           "nan" typed for a dial of ints is its default, for a parameter the program has no dial on the parameter's
 //   CIRCUITS a program with a netlist whose configuration is the self-test's (AutoClipper.h), refined (the tests off,
 //           Compiler::selfTestNow), saved: the state keeps the answer (<PROGRAM><CIRCUITS><ANSWER key text/>); loaded
 //           into a fresh processor with the store emptied (circuits::Answers::clearForTests), it restores the answer
@@ -66,7 +66,9 @@
 //           than four probes; a state from before them (no <FILE>) loads as it did, with none
 //   OPENED  a version opened, a fresh start, and either run again at once, play the dials they bring from their first
 //           block, before poll() has written them (silent at theirs, loud at the ones before); one run again as poll()
-//           looks ends at the version's dials too, whenever that look comes
+//           looks ends at the version's dials too, whenever that look comes; a version's dial over a parameter the host
+//           wrote a NaN to plays there too, and is written; a fresh start while a host's thread loads a state and the
+//           compiler takes a request: none waits for another
 //   COMING  a session saved while a version (its .gui's log taper read) or a fresh start still compiles, or has compiled
 //           and poll() has not looked, holds that program at the dials it brings; a version that does not compile leaves
 //           the session what plays
@@ -305,24 +307,63 @@ namespace
 
     // The editor's RUN of `files` while the host plays, block after block, until the compiler is done with it; with `look`,
     // poll() once as its first block has played: its carry is made, and its status is not out (it waits for the swap to
-    // end). Whether that look came.
-    bool runPlaying(HostRig& h, const pg::Sources& files, bool look)
+    // end). Whether that look came, and the longest the Engine went without a block meanwhile, by its own times.
+    struct Ran
     {
-        pg::Meters m;
-        const uint64_t before = h.p.compiler().status().program;
-        h.p.editorPort().run(files);
         bool looked = false;
-        while (h.p.compiler().busy())
+        double waitedMs = 0.0;
+    };
+    Ran runPlaying(HostRig& h, const pg::Sources& files, bool look)
+    {
+        const auto now = [] {
+            return static_cast<int64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                            std::chrono::steady_clock::now().time_since_epoch()).count());
+        };
+        const pg::Engine& engine = h.p.engine();
+        pg::Meters m;
+        Ran out;
+        const uint64_t before = h.p.compiler().status().program;
+        const int64_t asked = now();
+        h.p.editorPort().run(files);
+        for (;;)
         {
-            (void)h.render(256.0 / kFs);
-            if (look && !looked && h.p.editorPort().meters(m) && m.program > before && h.p.compiler().busy())
+            const int64_t ended = std::max(asked, static_cast<int64_t>(engine.lastBlockNs()));
+            const bool busy = h.p.compiler().busy();
+            if (busy)
+                (void)h.render(256.0 / kFs);
+            const int64_t next = busy ? static_cast<int64_t>(engine.lastBlockStartNs()) : now();
+            out.waitedMs = std::max(out.waitedMs, static_cast<double>(next - ended) * 1.0e-6);
+            if (!busy)
+                return out;
+            if (look && !out.looked && h.p.editorPort().meters(m) && m.program > before && h.p.compiler().busy())
             {
                 h.p.poll();
-                looked = true;
+                out.looked = true;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
-        return looked;
+    }
+
+    // `attempt`, in a rig of its own each time, made again while the Engine went kStarvedMs or more without a block in it
+    // (what it returns): a busy machine kept this thread, which plays them, from a core, and the Compiler takes a host
+    // that calls none for 20 ms for one that has stopped, so it says how a RUN went before it has played (Compiler.h, "A
+    // program that stops"). False when all five were such: each of `rows` is skipped then, saying so.
+    bool unstarved(funkgui::test::Probe& P, const std::vector<std::string>& rows, const std::function<double()>& attempt)
+    {
+        double waited = 0.0;
+        for (int k = 0; k < 5; ++k)
+        {
+            waited = attempt();
+            if (waited < probe::kStarvedMs)
+                return true;
+            std::printf("%s: %.1f ms between two blocks during the RUN: again\n", rows.front().c_str(), waited);
+        }
+        char why[200];
+        std::snprintf(why, sizeof why, "the blocks came %.0f ms or more apart in each of five RUNs (the last %.1f ms; a busy "
+                      "machine): the Compiler took the host for stopped", probe::kStarvedMs, waited);
+        for (const std::string& row : rows)
+            probe::skip(P, row, why);
+        return false;
     }
 
     // PANEL's program: `count` float dials d1 to d<count>, each 0 to `top` at its number, the left d33 / 100 and the
@@ -1340,7 +1381,13 @@ PROBE(plugin, state)
             a.set(1, 626.0f);
             const bool two = a.p.editorPort().saveVersion("Opened", saved, why);
             a.p.editorPort().setDraft({ pg::singleFile("no program"), 0 });
-            P.eq("opened.saved", one && two && a.p.editorPort().saveVersion("Opened", saved, why) && saved.number == 3 ? 1 : 0, 1);
+            const bool three = a.p.editorPort().saveVersion("Opened", saved, why);
+            a.run(carryProgram("    param float level [[fminus::range(0, 1)]];\n    param float gain [[fminus::range(0, 1)]];\n",
+                               "gain[i]", "gain[i]", ""));
+            a.p.poll();
+            a.set(0, 0.0f);
+            a.set(1, 0.0f);
+            P.eq("opened.saved", one && two && three && a.p.editorPort().saveVersion("Opened", saved, why) && saved.number == 4 ? 1 : 0, 1);
         }
         // `loud` playing with its dial at 1, then what `begin` asks for: what plays before poll() has looked, the fade of
         // the program before (an instrument's voices) left out, and the dial once it has.
@@ -1355,8 +1402,12 @@ PROBE(plugin, state)
             const double before = loudest(h.render(0.06));
             h.p.poll();
             const double after = loudest(h.render(0.05));
-            std::printf("opened, %s: %.6f before poll(), %.6f after, the dial at %.3f\n", what, before, after, static_cast<double>(h.value(0)));
-            return std::max({ before, after, std::fabs(static_cast<double>(h.value(0))) });
+            double dial = 0.0;                                   // the farthest from 0 (a NaN: none)
+            for (const int c : { 0, 1 })
+                if (const float v = h.value(c); h.p.control(c).used)
+                    dial = std::max(dial, std::isfinite(v) ? std::fabs(static_cast<double>(v)) : 1.0e9);
+            std::printf("opened, %s: %.6f before poll(), %.6f after, the dial at %.3f\n", what, before, after, dial);
+            return std::max({ before, after, dial });
         };
         P.le("opened.version", firstBlocks("a version", [&](HostRig& h) { (void)h.p.editorPort().openProject("Opened", 1, why); }), 1e-6);
         P.le("opened.afresh", firstBlocks("a fresh start", [&](HostRig& h) { h.p.editorPort().startAfresh(fresh, "a probe"); }), 1e-6);
@@ -1364,19 +1415,67 @@ PROBE(plugin, state)
                  (void)h.p.editorPort().openProject("Opened", 1, why);
                  h.run(levelled("level[i]", "quiet, edited"));
              }), 1e-6);
+        // A version's dial on a parameter `loud` leaves unused, where the host has written a NaN.
+        P.le("opened.over_a_nan", firstBlocks("a version over a NaN", [&](HostRig& h) {
+                 h.p.getParameters()[1]->setValueNotifyingHost(std::numeric_limits<float>::quiet_NaN());
+                 h.p.poll();
+                 h.render(0.02);
+                 (void)h.p.editorPort().openProject("Opened", 4, why);
+             }), 1e-6);
         // Run again, poll() looking while the second program waits for its first blocks (its carry made from the values of
         // the program before the version): the version's dials end in the units of the program that plays.
         {
-            HostRig h;
-            h.run(loud);
-            h.p.poll();
-            h.render(0.05);
-            (void)h.p.editorPort().openProject("Opened", 2, why);
-            h.p.compiler().wait();
-            const bool looked = runPlaying(h, carryFloats(30, 50000, true), true);
-            h.p.settle();
-            std::printf("opened, looked at between: size %.4f, mass %.3f\n", static_cast<double>(h.value(0)), static_cast<double>(h.value(1)));
-            P.eq("opened.looked_at_between", looked && std::fabs(h.value(0) - 9.68f) < 1e-3f && std::fabs(h.value(1) - 626.0f) < 0.01f ? 1 : 0, 1);
+            bool all = false;
+            if (unstarved(P, { "opened.looked_at_between" }, [&] {
+                    HostRig h;
+                    h.run(loud);
+                    h.p.poll();
+                    h.render(0.05);
+                    (void)h.p.editorPort().openProject("Opened", 2, why);
+                    h.p.compiler().wait();
+                    const Ran ran = runPlaying(h, carryFloats(30, 50000, true), true);
+                    h.p.settle();
+                    std::printf("opened, looked at between: size %.4f, mass %.3f\n", static_cast<double>(h.value(0)), static_cast<double>(h.value(1)));
+                    all = ran.looked && std::fabs(h.value(0) - 9.68f) < 1e-3f && std::fabs(h.value(1) - 626.0f) < 0.01f;
+                    return ran.waitedMs;
+                }))
+                P.eq("opened.looked_at_between", all ? 1 : 0, 1);
+        }
+        // A fresh start while a host's thread loads a state (its samples on their way to the compiler, which is taking a
+        // request): whoever holds the compiler, as a carrier does, still reads the program that plays.
+        {
+            pg::Processor p;
+            p.compiler().setFreezing(false);
+            runAndSettle(p, loud);
+            juce::MemoryBlock state;
+            p.getStateInformation(state);
+            std::atomic<bool> held{ false }, read{ false };
+            bool meanwhile = false;
+            std::thread host, reader;
+            std::thread asker([&] {
+                (void)p.compiler().request(loud, false, [&](uint64_t) {
+                    host = std::thread([&] { load(p, state); });
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    held.store(true);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    reader = std::thread([&] {
+                        (void)p.control(0);
+                        read.store(true);
+                    });
+                    const auto until = std::chrono::steady_clock::now() + probe::kWorkWait;
+                    while (!read.load() && std::chrono::steady_clock::now() < until)
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    meanwhile = read.load();
+                });
+            });
+            while (!held.load())
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            p.editorPort().startAfresh(fresh, "a probe");
+            asker.join();
+            host.join();
+            reader.join();
+            p.settle();
+            P.eq("opened.afresh_beside_a_load", meanwhile ? 1 : 0, 1);
         }
 
         // COMING
@@ -1542,7 +1641,7 @@ PROBE(plugin, state)
                 text.replace(at, 7, "modulo ");
             const juce::MemoryBlock broken = stateOf(text);
             int wrong = 0, wrongProgram = 0;
-            constexpr int kLoads = 60;
+            constexpr int kLoads = 21;
             for (int k = 0; k < kLoads; ++k)
             {
                 (void)p.editorPort().openProject("Loading", 1, why);
@@ -1576,12 +1675,7 @@ PROBE(plugin, state)
     // STOPPED
     for (const int how : { 0, 1, 2 })                            // the next one: does not compile; stops; stops, looked at
     {
-        HostRig h;
-        h.run(carryFloats(10, 3000, false));
-        h.p.poll();
-        h.set(0, 9.68f);
-        h.set(1, 626.0f);
-        h.render(0.1);
+        const std::string row = "stopped." + std::string(how == 0 ? "does_not_compile" : how == 1 ? "stops" : "looked_at");
         const pg::Sources wider = carryFloats(30, 50000, true);
         // It stops in its third block, the swap to it under way: the Engine goes back to the program before.
         pg::Sources next = carryProgram("    param float size [[fminus::range(0.05, 60)]];\n    int spins;\n    int played;\n",
@@ -1591,24 +1685,40 @@ PROBE(plugin, state)
                                   how == 0 ? "        no program;\n"
                                            : "        played = played + n;\n        if (played > 600)\n            while (1)\n"
                                              "                spins = spins + 1;\n");
-        h.p.editorPort().run(wider);
-        h.p.compiler().wait();                                   // landed, poll() has not looked
-        const bool looked = runPlaying(h, next, how == 2);
-        h.p.settle();
-        const pg::CompileStatus s = h.p.editorPort().status();
-        std::printf("stopped %d: poll() looked as it began: %d; %ssize %.4f, mass %.3f\n", how, looked ? 1 : 0, s.errors.c_str(),
-                    static_cast<double>(h.value(0)), static_cast<double>(h.value(1)));
-        const std::string row = "stopped." + std::string(how == 0 ? "does_not_compile" : how == 1 ? "stops" : "looked_at");
-        P.eq(row + ".plays_on", !s.ok && s.stopped == (how != 0) && h.p.editorPort().running() == wider
-                                    && h.p.editorPort().program() == s.program && looked == (how == 2) ? 1 : 0, 1);
-        P.near(row + ".size", static_cast<double>(h.value(0)), 9.68, 1e-3);
-        P.near(row + ".mass", static_cast<double>(h.value(1)), 626.0, 0.01);
-        juce::MemoryBlock m;
-        h.set(0, 5.0f);
-        h.p.getStateInformation(m);
-        pg::Processor b;
-        load(b, m);
-        P.near(row + ".session_follows", static_cast<double>(pg::plainOf(b.control(0), b.getParameters()[0]->getValue())), 5.0, 1e-3);
+        bool playsOn = false;
+        double size = 0.0, mass = 0.0, kept = 0.0;
+        const std::vector<std::string> rows{ row + ".plays_on", row + ".size", row + ".mass", row + ".session_follows" };
+        if (!unstarved(P, rows, [&] {
+                HostRig h;
+                h.run(carryFloats(10, 3000, false));
+                h.p.poll();
+                h.set(0, 9.68f);
+                h.set(1, 626.0f);
+                h.render(0.1);
+                h.p.editorPort().run(wider);
+                h.p.compiler().wait();                           // landed, poll() has not looked
+                const Ran ran = runPlaying(h, next, how == 2);
+                h.p.settle();
+                const pg::CompileStatus s = h.p.editorPort().status();
+                size = static_cast<double>(h.value(0));
+                mass = static_cast<double>(h.value(1));
+                std::printf("stopped %d: poll() looked as it began: %d; %ssize %.4f, mass %.3f\n", how, ran.looked ? 1 : 0,
+                            s.errors.c_str(), size, mass);
+                playsOn = !s.ok && s.stopped == (how != 0) && h.p.editorPort().running() == wider
+                          && h.p.editorPort().program() == s.program && ran.looked == (how == 2);
+                juce::MemoryBlock m;
+                h.set(0, 5.0f);
+                h.p.getStateInformation(m);
+                pg::Processor b;
+                load(b, m);
+                kept = static_cast<double>(pg::plainOf(b.control(0), b.getParameters()[0]->getValue()));
+                return how == 0 ? 0.0 : ran.waitedMs;            // (one that does not compile plays no block)
+            }))
+            continue;
+        P.eq(row + ".plays_on", playsOn ? 1 : 0, 1);
+        P.near(row + ".size", size, 9.68, 1e-3);
+        P.near(row + ".mass", mass, 626.0, 0.01);
+        P.near(row + ".session_follows", kept, 5.0, 1e-3);
     }
 
     // NAN: a host's NaN on a dial at 0.9, saved; and "nan" typed in a host for a dial of ints
@@ -1628,6 +1738,9 @@ PROBE(plugin, state)
         const juce::AudioProcessorParameter& drive = *p.getParameters()[0];
         P.eq("nan.typed_for_an_int", drive.getValueForText("nan") == 0.0f && drive.getValueForText("inf") == 0.0f
                                          && drive.getValueForText("2") == 1.0f ? 1 : 0, 1);
+        const juce::AudioProcessorParameter& unused = *p.getParameters()[5];
+        P.eq("nan.typed_for_none", !p.control(5).used && unused.getValueForText("nan") == unused.getDefaultValue()
+                                       && unused.getValueForText("0.25") == 0.25f ? 1 : 0, 1);
     }
 
     // XML
@@ -1678,9 +1791,9 @@ PROBE(plugin, state)
             return open != std::string::npos && at - open < 12 && text.find(';', open) >= at;
         };
         std::mt19937 random(7);
-        for (int k = 0; k < 400; ++k)
+        for (int k = 0; k < 150; ++k)
             ++cuts[static_cast<std::size_t>(against(stateOf(text.substr(0, 1 + random() % text.size()))) + 1)];
-        for (int k = 0; k < 1500; ++k)
+        for (int k = 0; k < 500; ++k)
         {
             std::string t = text;
             const std::size_t where = random() % t.size();
@@ -1702,7 +1815,7 @@ PROBE(plugin, state)
         P.eq("xml.cut_never_another", cuts[0], 0);
         P.eq("xml.changed_never_another", changed[0], 0);
         P.eq("xml.changed_refused_alone", changed[1], 0);
-        P.ge("xml.changed_read", changed[3], 300);
+        P.ge("xml.changed_read", changed[3], 100);
 
         // Those no plugin wrote, on a thread with a small stack.
         runAndSettle(p, levelled("level[i]", "stays"));

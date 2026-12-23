@@ -566,7 +566,9 @@ namespace playground
                                       const Assets& reuse, std::vector<std::string>& refused);
 
         // The program: what plays, the editor's draft, the dials. Message thread, and a host's state calls. Declared
-        // before the parameters, whose names and texts read controls_ (control()).
+        // before the parameters, whose names and texts read controls_ (control()). The carrier (carryFor) takes it under
+        // the Compiler's mutex, which a change of the samples takes under assetsMutex_: so whoever holds it neither calls
+        // the Compiler nor takes assetsMutex_ (assetsNow() comes before it).
         mutable std::mutex programMutex_;
         Sources running_;
         Sources previous_;                                       // what played before running_ (chatPrevious): a run's
@@ -784,7 +786,9 @@ namespace playground
         // first block: poll() writes the same to the host once it has seen it. The request `request`'s, and any after it
         // (`later`) until poll() has taken one: `dials` by name, every dial at its default (`afresh`), or both sides' of
         // an A/B as they are when it lands (`shared`: abShared, in place of `dials`). And while an A/B is on or ending
-        // (`ab`), what a program past `after` and none of its own requests' takes: those Close puts back (`over`).
+        // (`ab`), what a program past `after` and none of its own requests' takes: those Close puts back (`over`); and one
+        // played again after a side stopped, which answers no request: with each side its own dials, those of the side
+        // whose program it is (`sides`), else `over`.
         // bring() makes it anew from the message thread's fields above and below, whenever they change; a state load
         // empties it.
         struct Brings
@@ -796,6 +800,12 @@ namespace playground
             uint64_t after = 0;
             std::vector<uint64_t> own;
             std::vector<projectstore::Dial> over;
+            struct Side
+            {
+                Sources files;
+                std::vector<projectstore::Dial> dials;
+            };
+            std::vector<Side> sides;
         };
         Brings brings_;
         void bring();
@@ -919,7 +929,7 @@ namespace playground
         std::array<std::atomic<float>, kMaxControls> loadNorms_{};
         std::atomic<uint64_t> loadNormsOf_{ 0 };
         // From the carry of a state loaded as the audio runs until the audio thread plays its program, or one after it
-        // (`program`; 0: none on its way): the values the carry was made from (a NaN: none) and whose controls they are
+        // (`program`; 0: none on its way): the values the carry was made from (normNow's) and whose controls they are
         // in, which the audio thread goes on with meanwhile (readParameters; but for a dial moved since the load), so
         // that the program going out never plays the state's values as its own.
         struct Hold
@@ -1011,6 +1021,8 @@ namespace playground
         // panelValues_, the host told its state changed (no parameter moved). Whether it moved.
         bool writeDial(int c, float norm);
         float dialDefault01(int c) const;                        // an unused slot's value (a new instance's)
+        float normNow(std::size_t c) const;                      // slot c's normalised value as it plays: the host's, or,
+                                                                 // that a NaN, the last good one (polled_)
         // The values' meaning (the dials' carry, apply()): the program whose controls the host's values are in, its
         // controls and options, the carries made (each a ticket) and the last one written. The audio thread and
         // chatDialValue read meaningProgram_ before the values (release after apply's writes); the rest under

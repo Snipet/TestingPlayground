@@ -163,7 +163,7 @@ namespace playground
         // The request the program that plays answers (a refine of it carries it: abLanded).
         uint64_t nowRequest = compiler_.status().request;
         for (int c = 0; c < kMaxControls; ++c)
-            norms[static_cast<std::size_t>(c)] = raw_[static_cast<std::size_t>(c)]->load();
+            norms[static_cast<std::size_t>(c)] = normNow(static_cast<std::size_t>(c));
         // The dials of both sides, by name: the editor's files' (dialsDue), and what a compile on its way brings besides.
         run.currentDials = dialsDue(run.currentFiles);
         run.beforeDials = dialsNow();

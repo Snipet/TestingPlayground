@@ -299,7 +299,11 @@ namespace playground
                 const Control c = owner_.control(slot_);
                 const juce::String t = text.trim().toLowerCase();
                 if (!c.used)
-                    return std::clamp(t.getFloatValue(), 0.0f, 1.0f);
+                {
+                    const float v = t.getFloatValue();           // ("nan" and "inf" are floats to JUCE)
+                    return std::isfinite(v) ? std::clamp(v, 0.0f, 1.0f)
+                                             : static_cast<const juce::AudioProcessorParameter*>(this)->getDefaultValue();
+                }
                 const std::vector<std::string> names = owner_.controlOptions(slot_);
                 for (std::size_t k = 0; k < names.size(); ++k)
                     if (!names[k].empty() && t == juce::String(names[k]).toLowerCase())
@@ -308,7 +312,7 @@ namespace playground
                     return t == "on" || t == "yes" || t == "true" || t.getFloatValue() >= 0.5f ? 1.0f : 0.0f;
                 if (c.type == ControlType::integer)
                 {
-                    const float v = t.getFloatValue();           // ("nan" and "inf" are floats to JUCE)
+                    const float v = t.getFloatValue();
                     return normOf(c, std::isfinite(v) ? v : c.def);
                 }
                 const float plain = parseValue(c, t.toRawUTF8());
@@ -580,8 +584,7 @@ namespace playground
         for (int c = 0; c < kMaxControls; ++c)                   // the first block starts on the dials as they are
         {
             const auto i = static_cast<std::size_t>(c);
-            const float v = raw_[i]->load();                     // (a host's NaN: the last good one, as readParameters)
-            values_[i] = std::clamp(std::isfinite(v) ? v : polled_[i].load(), 0.0f, 1.0f);
+            values_[i] = std::clamp(normNow(i), 0.0f, 1.0f);
         }
         prepared_ = true;
     }
@@ -1299,10 +1302,11 @@ namespace playground
         const DialOptions& options = compiled.panel.options;
         // An A/B's same dials for both, as they are now, and whether the program is the one that plays already.
         std::optional<std::vector<projectstore::Dial>> shared;
-        bool same = false;
+        bool listening = false, same = false;
         {
             const std::lock_guard<std::mutex> lock(programMutex_);
-            if (abKept_.on)
+            listening = abKept_.on;
+            if (listening)
             {
                 if (!abKept_.dials)
                     shared = abShared();
@@ -1324,6 +1328,13 @@ namespace playground
             else if (!same)
                 given = givenByName(controls, options, b.over);
         }
+        else if (request == 0 && b.ab && listening && !same)
+        {
+            // Played again after the one that took its place stopped: as poll() will write it (abOver, abStopped).
+            const auto side = std::find_if(b.sides.begin(), b.sides.end(),
+                                           [&](const Brings::Side& k) { return cir::sameProgram(k.files, compiled.sources); });
+            given = givenByName(controls, options, shared ? *shared : side != b.sides.end() ? side->dials : b.over);
+        }
         DialCarry k;
         k.ticket = ++carryTickets_;
         k.from = goingIn_ ? goingIn_->program : meaningProgram_.load(std::memory_order_relaxed);
@@ -1333,10 +1344,10 @@ namespace playground
         {
             const auto i = static_cast<std::size_t>(c);
             const Control& to = controls[i];
-            const float v = goingIn_ ? goingIn_->norms[i] : raw_[i]->load();
-            if (!to.used || !std::isfinite(v))
-                continue;                                        // (a host's NaN: the last good value plays on)
-            const float norm = std::clamp(v, 0.0f, 1.0f);        // as readParameters gives it to the Engine
+            if (!to.used)
+                continue;
+            // As readParameters gives it to the Engine.
+            const float norm = std::clamp(goingIn_ ? goingIn_->norms[i] : normNow(i), 0.0f, 1.0f);
             const Control& from = means[i];
             k.fromNorm[i] = norm;
             k.plain[i] = (given.slots & slotBit(c)) != 0 ? given.plain[i]
@@ -1381,9 +1392,9 @@ namespace playground
             const Control& to = compiled.controls[i];
             if (to.used && !std::isfinite(in.norms[i]))
                 in.norms[i] = normOf(to, to.def);
-            const float v = held ? hold_.norms[i].load() : goingIn_ ? goingIn_->norms[i] : raw_[i]->load();
+            const float v = held ? hold_.norms[i].load() : goingIn_ ? goingIn_->norms[i] : normNow(i);
             hold_.norms[i].store(v, std::memory_order_relaxed);
-            if (!to.used || !std::isfinite(v))
+            if (!to.used)
                 continue;
             k.fromNorm[i] = std::clamp(v, 0.0f, 1.0f);
             k.plain[i] = plainOf(to, std::clamp(in.norms[i], 0.0f, 1.0f));
@@ -1393,6 +1404,12 @@ namespace playground
         hold_.meaning.store(k.from, std::memory_order_relaxed);
         hold_.program.store(sounding ? compiled.program : 0, std::memory_order_release);
         return k;
+    }
+
+    float Processor::normNow(std::size_t c) const
+    {
+        const float v = raw_[c]->load();
+        return std::isfinite(v) ? v : polled_[c].load();
     }
 
     void Processor::waitForDials(std::unique_lock<std::mutex>& lock)
@@ -1416,9 +1433,9 @@ namespace playground
         {
             const auto i = static_cast<std::size_t>(c);
             const Control& to = controls[i];
-            const float v = raw_[i]->load();
+            const float v = normNow(i);
             w.was[i] = w.norms[i] = v;
-            if (!to.used || !std::isfinite(v))
+            if (!to.used)
                 continue;
             const float norm = std::clamp(v, 0.0f, 1.0f);
             float plain = 0.0f;
@@ -1431,7 +1448,7 @@ namespace playground
                 plain = k.plain[i];
             else
                 continue;                                        // moved since (the host's, the user's): theirs stands
-            if (plainOf(to, norm) == plain)
+            if (plainOf(to, norm) == plain && std::isfinite(raw_[i]->load()))
                 continue;                                        // the host's value plays it already: no gesture
             w.norms[i] = normOf(to, plain);
             w.slots |= slotBit(c);
@@ -1449,7 +1466,7 @@ namespace playground
         for (int c = 0; c < kMaxControls; ++c)
         {
             const auto i = static_cast<std::size_t>(c);
-            if ((w.slots & slotBit(c)) == 0 || ((w.given & slotBit(c)) == 0 && raw_[i]->load() != w.was[i]))
+            if ((w.slots & slotBit(c)) == 0 || ((w.given & slotBit(c)) == 0 && normNow(i) != w.was[i]))
                 continue;
             if (!writeOwn(c, w.norms[i], loads))
                 break;
@@ -1550,6 +1567,9 @@ namespace playground
             b.after = ab_.st.on ? ab_.seenRequest : abEnding_;
             b.own = ab_.requests;
             b.over = ab_.st.on ? ab_.beforeDials : abEndingDials_;
+            if (ab_.st.on && ab_.st.ownDials)
+                for (std::size_t k = 0; k < 2; ++k)
+                    b.sides.push_back({ ab_.st.sides[k].files, ab_.dials[k] });
         }
         const std::lock_guard<std::mutex> lock(meaningMutex_);
         brings_ = std::move(b);
@@ -2931,8 +2951,7 @@ namespace playground
             if (it == dials.end())
                 continue;
             ++found;
-            const float norm = raw_[static_cast<std::size_t>(c)]->load();
-            const float plain = std::isfinite(norm) ? plainOf(k, norm) : k.def;
+            const float plain = plainOf(k, normNow(static_cast<std::size_t>(c)));
             const float saved = projectstore::valueOf(*it, k, options[static_cast<std::size_t>(c)]);
             if (std::fabs(plain - saved) > 1.0e-4f * std::max(1.0e-6f, std::fabs(k.max - k.min)))
                 return { found, false };
@@ -2992,8 +3011,7 @@ namespace playground
         for (std::size_t c = 0; c < controls_.size(); ++c)
             if (const Control& k = controls_[c]; k.used)
             {
-                const float norm = raw_[c]->load();
-                const float plain = std::isfinite(norm) ? plainOf(k, norm) : k.def;
+                const float plain = plainOf(k, normNow(c));
                 out.push_back({ k.name, plain, optionAt(k, plain, panel_.options[c]) });
             }
         return out;
@@ -3484,6 +3502,7 @@ namespace playground
         if (d.files.empty())
             return;
         Kept coming = comingOf(d.files, nullptr);
+        Assets samples = assetsNow();                            // outside programMutex_, as project() takes it
         {
             const std::lock_guard<std::mutex> lock(programMutex_);
             draft_ = d;
@@ -3493,7 +3512,7 @@ namespace playground
             ++projectOpens_;
             projectPreset_.clear();
             projectFiles_ = d.files;                             // nothing to lose yet, as in a new instance
-            projectAssets_ = assetsNow();                        // the samples stay: the user's, for the next program
+            projectAssets_ = std::move(samples);                 // the samples stay: the user's, for the next program
             baseDials_.clear();
             midiOpened_.reset();
             coming_ = std::move(coming);                         // a session saved from now on plays them
@@ -4395,8 +4414,9 @@ namespace playground
             listening = abKept_.on;
         }
         const CompileStatus s = compiler_.answer(compiler_.request(files, panelEdits()));
-        // A run that ends the user's A/B takes that one's dials when poll() takes it (abOver), not its carry's: the run's
-        // result, its checks and the next tool read them after that (asked as chatProjects asks for an open's).
+        // A run that ends the user's A/B plays with the dials Close puts back, which poll() writes to the host once it takes
+        // it (abOver): the run's result, its checks and the next tool read them from there, so after that (asked as
+        // chatProjects asks for an open's).
         for (int k = 0; k < 5 && listening && s.request != 0 && s.ok && !chat_.stopping(); ++k)
         {
             bool taken = false;

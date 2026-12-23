@@ -274,8 +274,7 @@ namespace playground
                             continue;
                         saved = projectstore::valueOf(*it, k, options[static_cast<std::size_t>(c)]);
                     }
-                    const float norm = raw_[static_cast<std::size_t>(c)]->load();
-                    const float plain = std::isfinite(norm) ? plainOf(k, norm) : k.def;
+                    const float plain = plainOf(k, normNow(static_cast<std::size_t>(c)));
                     if (std::fabs(plain - saved) > 1.0e-4f * std::max(1.0e-6f, std::fabs(k.max - k.min)))
                         moved.push_back(k.name);
                 }

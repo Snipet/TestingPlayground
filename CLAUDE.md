@@ -505,7 +505,8 @@ place (its `products/<key>.cmake`, and its names in the docs).
   brings dials of its own (a version's or a preset's, a fresh start's defaults, an A/B side's, those a program that ends
   an A/B takes) has them in its carry (`brings_`, which `bring()` makes from the message thread's `dialsRequest_` and its
   siblings, set before the request can compile: `Compiler::request`'s `asked`), so they play from the first block too;
-  `poll()`'s `given` writes the same ones. A new kind of request that brings dials goes into both. The Engine
+  `poll()`'s `given` writes the same ones. So has the program played again after an A/B's side stopped (`abStopped`),
+  which answers no request. A new kind of request that brings dials goes into both. The Engine
   plays a slot's carried value while `setControls`' meaning is the carry's `from` and the slot's value is still
   `fromNorm`; `apply` writes the carried values (one gesture each; a slot the host or the user moved since left as it
   is, one that plays its value already not written; only the newest carry writes, and only once: a program applied while
@@ -514,10 +515,11 @@ place (its `products/<key>.cmake`, and its names in the docs).
   is held while the host is told of a dial (another of its threads may hold the host's own in a state load);
   `goingIn_` says what is being written, and a carrier waits for it a quarter second at most. A program that landed
   since the last `poll()` and is hidden behind a RUN that failed after it is taken from `offers_`. The carrier never calls
-  the Compiler (a refine asks under its mutex). chatDialValue says the carried value until `apply` has run, so run_program
-  reports what plays. Projects and presets keep a value's name with its number (`projectstore::Dial::label`, an added
-  field; a version saved again unchanged gains the names it lacked). `plugin.state` CARRY and OPENED and
-  `plugin.projects` LABEL check.
+  the Compiler (a refine asks under its mutex), and it takes `programMutex_`: so nothing that holds that one calls the
+  Compiler or takes `assetsMutex_`, under which a change of the samples calls it (`assetsNow()` comes first).
+  chatDialValue says the carried value until `apply` has run, so run_program reports what plays. Projects and presets
+  keep a value's name with its number (`projectstore::Dial::label`, an added field; a version saved again unchanged
+  gains the names it lacked). `plugin.state` CARRY and OPENED and `plugin.projects` LABEL check.
 - **A state's load, beside `poll()`** (`setStateInformation`: the message thread's, or a thread of the host's; neither
   waits for the other): the load applies its own program (`compileNow(files, false, ...)`, its values the carry's,
   `carryOfState`, so that it plays them from its first block while the program going out keeps those before, `Hold`),
@@ -531,8 +533,8 @@ place (its `products/<key>.cmake`, and its names in the docs).
   and the dials it brings (`coming_`, from the moment its files are the draft; `comingOf` reads its declarations, a .gui
   file's tapers with them, before it compiles); while `apply` writes a program's dials, their values as they will be
   (`landing_`); after a state whose program does not compile, that state's files and values, though the program before
-  it plays, until another runs (`unloaded_`); during an A/B, `abKept_`; a host's NaN the last good value.
-  `plugin.state` COMING, LOADING, BROKEN and STOPPED check.
+  it plays, until another runs (`unloaded_`); during an A/B, `abKept_`; a host's NaN the last good value, as the
+  carry and a project's version take it (`normNow`). `plugin.state` COMING, LOADING, BROKEN and STOPPED check.
 - **The panel's own dials** (Controls.h's `kHostControls`, `kPanelControls`, `isPanelDial`): a program has 64 dials,
   `kMaxControls`: its first 32 parameters the host's P1 to P32, the next 32 (then its circuits' dials, after the
   params as before) the panel's alone. Everything but the host treats both alike: the Engine, Patch, the carry, the

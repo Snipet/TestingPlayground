@@ -7,8 +7,8 @@
 // (plugin.state XML holds the two together): elements and attributes, the escapes in their values, white space and the
 // text between elements passed over. It refuses the whole state, as JUCE does one cut short, for any markup that starts
 // with "<!" (a document type, a comment: JUCE writes none), for elements nested past kMaxDepth (the plugin's nest four
-// deep) and for more names than kMaxNames (each distinct one is kept by JUCE for good; a full session has some
-// thousands).
+// deep) and for more names than kMaxNames (JUCE keeps every name in one sorted array, so each new one moves those after
+// it: a text of nothing but names would take time in the square of its length; a full session has some thousands).
 #pragma once
 
 #include "text/JuceText.h"
