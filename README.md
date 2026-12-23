@@ -1083,8 +1083,8 @@ To add one, add a file there whose first line is `// <Title>: what it is`.
   closes; what another instance or another host changed meanwhile stays).
   Categories stay in each project's file (no folders on disk: a project's name is its file's, unique in the one
   folder, so moving files between folders would let two projects share a name and make a category change a move).
-  The field names what **Save** saves: a project (a
-  new version of the project named, or a new project) or, while the presets are chosen from, a preset of the project
+  The field names what **Save** saves: a project (a new version of the project named, or a new project; a new one of a
+  name Windows keeps for a device, `Aux`, is `Aux_`) or, while the presets are chosen from, a preset of the project
   open. **Open** opens the chosen project or version, **Apply** the chosen preset, **Delete** deletes the chosen
   project, version or preset. Saving into another project, opening over changes no version holds, replacing a preset
   and deleting each ask first (a second click; a double-click or a held Return asks and answers nothing). **Cmd-S**
@@ -1320,7 +1320,8 @@ To add one, add a file there whose first line is `// <Title>: what it is`.
   Placeholder Bass, Placeholder Pad) are in `Tools/probes/fixtures/factory-set/`, in the same shape.
 - **The files' tabs**, over the text, in a strip joined to the editor: the tab shown has the editor's own ground and
   opens into it; the others are their names, a thin line between them. A click shows a file; a double-click edits its
-  name in place (Return keeps it, Escape cancels; letters, digits, `_`, `-` and `.`, and no two the same); **+** adds a
+  name in place (Return keeps it, Escape cancels; letters, digits, `_`, `-` and `.`, not starting or ending with a `.`,
+  no two the same, and none that Windows keeps for a device: `con.fm`, `aux.fm`, `nul.fm` and their like); **+** adds a
   file (up to sixteen), its name ready to type (an older build, which held twelve, opens a session or a project version
   of more files with its first twelve); a tab's **x** (on the tab shown, and on one under the pointer) closes its file,
   asking first when it has text. The program's tab cannot be closed. A tab whose file the last run's errors name has a

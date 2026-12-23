@@ -163,7 +163,7 @@ namespace playground::gitprojects
                 base.erase(base.begin());
             if (base.empty())
                 base = "Project";
-            return base + "-" + id.substr(0, 8);
+            return offDevice(base + "-" + id.substr(0, 8));
         }
 
         // What works when the working folder cannot be made again: every version kept is in the project.

@@ -41,9 +41,10 @@ namespace playground::assets
     // Whether it may name a sample: a valid file name (Sources.h's validFileName) that is an audio file's.
     bool validName(std::string_view name);
     // A file's name (its path's last part, "Kick 808 (hard).WAV") as a sample's: what validFileName refuses made '-'
-    // (one for a run of them, none at either end of its stem), its extension in small letters, its stem cut so that the
-    // whole fits kMaxNameLength; "" when nothing is left or it is no audio file's. `taken`: a name that is, made
-    // "<stem>-2<ext>", "<stem>-3<ext>", ...
+    // (one for a run of them, none at either end of its stem), a stem that Windows keeps for a device with a '_' after the
+    // device's name ("AUX.WAV": "AUX_.wav"), its extension in small letters, its stem cut so that the whole fits
+    // kMaxNameLength; "" when nothing is left or it is no audio file's. `taken`: a name that is, made "<stem>-2<ext>",
+    // "<stem>-3<ext>", ...
     std::string tidyName(std::string_view fileName, const std::vector<std::string>& taken = {});
 
     // A float file's value is broken when it is NaN, infinite or past this: far above any sound, but not above what a tool

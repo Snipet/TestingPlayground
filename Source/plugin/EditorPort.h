@@ -66,7 +66,8 @@
 //   factoryGeneration() moves when the factory set does (plugin/Factory.h's generation()): factoryProjects() is read
 //                     again then; projectsRead() moves with it too
 //   projectFolder()   where they are, "~/..." for the home folder
-//   tidyName()        a typed project's or preset's name as it would be saved ("" when nothing is left of it)
+//   tidyName()        a typed preset's name as it would be saved ("" when nothing is left of it); projectName() a typed
+//                     project's, which is its file's too
 //   project()         the project open (the one opened or saved last; none at first), its version, the preset applied,
 //                     and whether the editor's files and the dials have changed since; kept in the session
 //   versions()        a project's versions, the newest first; presets() its presets, by name
@@ -863,6 +864,7 @@ namespace playground
         virtual uint64_t factoryGeneration() const = 0;
         virtual std::string projectFolder() const = 0;
         virtual std::string tidyName(const std::string& typed) const = 0;
+        virtual std::string projectName(const std::string& typed) const = 0;
         virtual ProjectState project() const = 0;
         virtual std::vector<VersionEntry> versions(const std::string& project) const = 0;
         virtual std::vector<PresetEntry> presets(const std::string& project) const = 0;

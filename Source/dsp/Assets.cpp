@@ -98,6 +98,7 @@ namespace playground::assets
             stem.erase(stem.begin());
         if (stem.empty() || ext.size() >= kMaxNameLength)
             return {};
+        stem = offDevice(std::move(stem));
         const auto fit = [&](const std::string& tail) {
             std::string s = stem.substr(0, kMaxNameLength - ext.size() - tail.size());
             while (!s.empty() && (s.back() == '-' || s.back() == '.'))
@@ -269,7 +270,7 @@ namespace playground::assets
             return n + " is not a WAV, AIFF or FLAC file (.wav, .aif, .aiff or .flac): a sample is one of those";
         if (!validFileName(name))
             return n + ": a sample's name has 1 to " + std::to_string(kMaxNameLength)
-                 + " letters, digits, _, - and ., not starting with '.'";
+                 + " letters, digits, _, - and ., not starting with '.', and is none that Windows keeps for a device (" + kDeviceNames + ")";
         if (bytes > kMaxFileBytes)
             return n + " is " + sizeText(bytes) + ": a sample may be " + sizeText(kMaxFileBytes) + " at most";
         std::size_t total = bytes;

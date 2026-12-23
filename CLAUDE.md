@@ -1032,6 +1032,12 @@ place (its `products/<key>.cmake`, and its names in the docs).
   folder, or throw. The probes set such a variable with `Tools/probes/common/EnvPath.h`. Two programs' text is in the
   code page and stays with `path(std::string)` and `path::string()`: the headless renderer's command line (`main()` gets
   it so) and the paths made of it, and the installer's, whose code page is UTF-8 (`Utf8.manifest`).
+- **No name a Windows disk cannot hold, on any system** (`dsp/Sources.h`'s `isDeviceName`: CON, PRN, AUX, NUL, COM1 to
+  COM9, LPT1 to LPT9, any case, alone or before a `.`; a `.` at the end), since projects travel: `validFileName` refuses
+  one (a sample's too), and a new project's name, which is its file's, goes through `projectstore::projectName` ("Aux" is
+  "Aux_"; one there under that very name keeps it). A session's or a version's file or sample made with one before goes by
+  the name beside it (`offDevice`: "aux.fm" is "aux_.fm"), what names it in quotes with it (`renameQuoted`), so the
+  program compiles and plays as it did. A new path that makes a file or a folder of a user's name takes `offDevice`.
 - **Platform code is named for its platform**: `Source/plugin/standalone/*Win.cpp` (Windows' title bar, a JUCE menu bar
   in the window: `NativeWindow.h`'s `menuBarModel()`) and `*None.cpp` (no racing wheel) beside the macOS `.mm` and IOKit
   sources, chosen by CMakeLists.txt's filter; elsewhere `#if defined(_WIN32)` beside the POSIX code (SelfTester's thread

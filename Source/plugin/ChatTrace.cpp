@@ -185,7 +185,7 @@ namespace playground
             // The stem: the name given, else the time's; a number after it while any of the files it would write is
             // there (an export adds files, never replacing one: an effect's "pad" after "pad input" is "pad 2", whose
             // input would be that one's WAV, and its "pad input" after "pad" is "pad input 2").
-            const std::string base = !ask.name.empty() ? ask.name
+            const std::string base = !ask.name.empty() ? offDevice(ask.name)
                                                        : "render " + juce::Time::getCurrentTime().formatted("%Y-%m-%d %H.%M.%S").toStdString();
             const auto taken = [&dir](const std::string& s) {
                 return dir.getChildFile(s + ".wav").exists() || dir.getChildFile(s + ".csv").exists()

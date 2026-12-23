@@ -145,6 +145,12 @@ namespace playground::projecttree
             return s;
         }
 
+        // Why a name with nothing else wrong cannot be a file's.
+        std::string deviceWords(const std::string& name)
+        {
+            return isDeviceName(name) ? " (Windows keeps that name for a device: rename it where it was made, and push)" : "";
+        }
+
         bool validPath(const std::string& path)
         {
             if (path.empty() || path.front() == '/' || path.find('\\') != std::string::npos || path.find(':') != std::string::npos)
@@ -428,7 +434,7 @@ namespace playground::projecttree
             if (!validFileName(name) || name == kManifest || findFile(t.version.files, name) != nullptr
                 || t.version.files.size() >= kMaxFiles)
             {
-                fail(why, "its file \"" + name + "\" cannot be one");
+                fail(why, "its file \"" + name + "\" cannot be one" + deviceWords(name));
                 return std::nullopt;
             }
             const std::optional<std::string> text = get(name, &whyNot);
@@ -481,7 +487,7 @@ namespace playground::projecttree
                     || std::any_of(t.version.samples.begin(), t.version.samples.end(),
                                    [&](const projectstore::SampleRef& r) { return r.name == name; }))
                 {
-                    fail(why, "its sample \"" + name + "\" cannot be one");
+                    fail(why, "its sample \"" + name + "\" cannot be one" + deviceWords(name));
                     return std::nullopt;
                 }
                 const std::optional<std::string> bytes = get("samples/" + name, &whyNot);

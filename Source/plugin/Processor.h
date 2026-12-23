@@ -362,6 +362,7 @@ namespace playground
         uint64_t factoryGeneration() const override;
         std::string projectFolder() const override;
         std::string tidyName(const std::string& typed) const override { return projectstore::tidyName(typed); }
+        std::string projectName(const std::string& typed) const override { return projectstore::projectName(typed); }
         ProjectState project() const override;
         std::vector<VersionEntry> versions(const std::string& project) const override;
         std::vector<PresetEntry> presets(const std::string& project) const override;
@@ -568,7 +569,7 @@ namespace playground
         // one `reuse` holds already, which it shares; one that cannot be is left out, `refused` saying why; a second of
         // a name in place of the first).
         juce::ValueTree assetsState() const;
-        static Assets assetsOfState(const juce::ValueTree& state, std::vector<std::string>& refused);
+        static Assets assetsOfState(const juce::ValueTree& state, Sources& run, Sources& draft, std::vector<std::string>& refused);
         static Assets assetsOfVersion(const projectstore::Project& p, const projectstore::Version& v,
                                       const Assets& reuse, std::vector<std::string>& refused);
 

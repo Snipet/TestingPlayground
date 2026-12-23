@@ -156,7 +156,8 @@ namespace playground
             }
             if (!assets::validName(to))
             {
-                why = to + ": a sample's name is a valid file name ending in .wav, .aif, .aiff or .flac";
+                why = to + ": a sample's name is a valid file name ending in .wav, .aif, .aiff or .flac"
+                    + (isDeviceName(to) ? " (Windows keeps that one for a device)" : "");
                 return false;
             }
             if (to != name && assets_->find(to) != nullptr)
@@ -194,15 +195,23 @@ namespace playground
     }
 
     // Each file in by its name: a second of a name (a damaged or hand-edited state) takes the first's place, as
-    // make()'s caps counted it (assets::with), so a set never holds two of one name.
-    Assets Processor::assetsOfState(const juce::ValueTree& state, std::vector<std::string>& refused)
+    // make()'s caps counted it (assets::with), so a set never holds two of one name. One whose name Windows keeps for a
+    // device goes by the name beside it, in the state's programs too (`run`, `draft`), as tidyFiles does with a file.
+    Assets Processor::assetsOfState(const juce::ValueTree& state, Sources& run, Sources& draft, std::vector<std::string>& refused)
     {
         Assets set = std::make_shared<const assets::Set>();
         const juce::ValueTree tree = state.getChildWithName(kAssetsTag);
         for (int k = 0; tree.isValid() && k < tree.getNumChildren(); ++k)
             if (const juce::ValueTree t = tree.getChild(k); t.hasType(kAssetTag))
             {
-                const std::string name = t.getProperty(kAssetName).toString().substring(0, 64).toStdString();
+                std::string name = t.getProperty(kAssetName).toString().substring(0, 64).toStdString();
+                if (isDeviceName(name))
+                    if (const std::string to = assets::tidyName(name); !to.empty())
+                    {
+                        renameQuoted(run, name, to);
+                        renameQuoted(draft, name, to);
+                        name = to;
+                    }
                 const std::optional<std::string> bytes = assetfiles::fromBase64(t.getProperty(kAssetData).toString().toStdString());
                 std::string why;
                 if (!bytes)

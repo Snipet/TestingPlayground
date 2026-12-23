@@ -1356,7 +1356,8 @@ namespace playground::ui
             {
                 if (!validFileName(typed))
                 {
-                    why_ = "A NAME IS LETTERS, DIGITS, _, - AND ., NOT STARTING WITH .";
+                    why_ = isDeviceName(typed) ? "WINDOWS KEEPS THAT NAME FOR A DEVICE: CHOOSE ANOTHER"
+                                               : "A NAME IS LETTERS, DIGITS, _, - AND ., NOT STARTING OR ENDING WITH .";
                     return false;
                 }
                 if (find(typed) >= 0)
@@ -8277,7 +8278,7 @@ namespace playground::ui
             {
                 first = first.substr(2);
                 first = first.substr(0, std::min(first.find(':'), first.find(" (random")));
-                name = port_.tidyName(first);
+                name = port_.projectName(first);
             }
         }
         pushEditor();                                    // what Save saves is what the tabs show
@@ -8548,7 +8549,7 @@ namespace playground::ui
             const bool every = export_.allVersions();
             // A bundle is a .zip whatever its projects' exports are; one project's export is its format's file.
             const std::string ext = package && names.size() == 1 ? ".fmpack" : ".zip";
-            const std::string base = names.size() == 1 ? ownName(names.front())   // a factory project's own: no colon
+            const std::string base = names.size() == 1 ? offDevice(ownName(names.front()))   // a factory project's own: no colon
                                                        : std::string(product::kName) + " Projects";
             // A name no file has where the chooser starts (an export never replaces a file: the plain one taken, a
             // number after it), so the ordinary path never meets the refusal.

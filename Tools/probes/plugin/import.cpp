@@ -3,7 +3,7 @@
 // plugin.import: write_file's files in and out (plugin/ChatImport.cpp) through the agent (ChatAgent::mcpCall) over a
 // real processor, in folders of the probe's own:
 //   FILES   files: two files written as one change of the draft (one new, one replaced; each line saying which, and a
-//           version each); a list with a name the editor cannot take, a name twice, or past the editor's 16 files:
+//           version each); a list with a name the editor cannot take (nul.fm too), a name twice, or past the editor's 16 files:
 //           nothing written; files beside name and content refused
 //   FROM    a folder the user named: its program files brought in as one change (program.fm replaced, a new .fm and a
 //           .gui added; CR LF read as LF, and said; a character outside ASCII made '?', and said), what is no program
@@ -16,7 +16,7 @@
 //           the .sh file it includes: all four of its files brought in (the editor's kinds, Sources.h's isProgramFile)
 //   TO      the editor's files written to a new folder of the name given in the plugin's Programs folder (the probe's
 //           sandbox under CTest), byte for byte, the path in the result; the same name again: "<name> 2", the first
-//           untouched; a name that is a path, or starts with '.', refused; two files whose names differ only in case
+//           untouched; a name that is a path, starts with '.', or is none a Windows disk holds (con, one ending in '.'), refused; two files whose names differ only in case
 //           (one file on this Mac's disk): refused, no folder made; nothing in the plugin changed; an empty file
 //           written as one of 0 bytes; a full disk (DiskFaults.h: a file cut short) refused, no folder left
 //   SAMPLES a WAV by its path added as a sample; path beside content refused; an audio file's name with content
@@ -162,6 +162,7 @@ PROBE(plugin, import)
             P.eq(row, e && has(r, words) && now.files.size() == 2 && fileOf(now, "keep.fm")->text == "// kept\n" ? 1 : 0, 1);
         };
         refused("files.bad_name", object({ { "files", files({ { "keep.fm", "x\n" }, { "my song.fm", "y\n" } }) } }), "cannot name a file");
+        refused("files.device_name", object({ { "files", files({ { "keep.fm", "x\n" }, { "nul.fm", "y\n" } }) } }), "no name Windows keeps for a device");
         refused("files.twice", object({ { "files", files({ { "keep.fm", "x\n" }, { "keep.fm", "y\n" } }) } }), "comes twice");
         {
             juce::Array<juce::var> many;
@@ -311,6 +312,8 @@ PROBE(plugin, import)
         P.eq("to.path_refused", error && has(t, "a name, not a path") && !programs.getChildFile("../outside").exists() ? 1 : 0, 1);
         t = call(object({ { "to", ".hidden" } }), &error);
         P.eq("to.dot_refused", error ? 1 : 0, 1);
+        const bool device = (call(object({ { "to", "con" } }), &error), error), ends = (call(object({ { "to", "My Song." } }), &error), error);
+        P.eq("to.windows_names_refused", device && ends && !programs.getChildFile("con").exists() ? 1 : 0, 1);
         pg::Draft cased = d;
         cased.files.push_back({ "filters.fm", "// one\n" });
         cased.files.push_back({ "Filters.fm", "// two\n" });

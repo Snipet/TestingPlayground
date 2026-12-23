@@ -53,7 +53,8 @@
 //            (setExportGate), the export says it is in flight and no project's file is read on the message thread
 //            (parses() still across startExport and exporting()); once let go it writes a .zip of stored entries:
 //            bundle.json (its format, kind and each project's name and file) and each project's own .fmpack, a factory
-//            project under its own name, two names that differ by case made unique case aside; each member alone a
+//            project under its own name, two names that differ by case made unique case aside, one that Windows keeps for
+//            a device ("Aux") made another; each member alone a
 //            package read() takes; read() refuses the bundle, saying so; imported (importProjects), every project
 //            comes in with its versions, presets, info and samples the same; a hand-made bundle with one of the other
 //            kind and one of this kind: that one taken, the other refused, naming the kind; a cancel (held, then let
@@ -984,6 +985,9 @@ PROBE(plugin, export)
         P.eq("bundle.names_unique", px::bundleNames({ "Pad", "pad", "PAD" }, true)
                                         == std::vector<std::string>{ "Pad.fmpack", "pad 2.fmpack", "PAD 3.fmpack" }
                                         ? 1 : 0, 1);
+        P.eq("bundle.names_no_device", px::bundleNames({ "Aux", "Con.2", "Auxiliary" }, false)
+                                           == std::vector<std::string>{ "Aux_.zip", "Con_.2.zip", "Auxiliary.zip" }
+                                           ? 1 : 0, 1);
         const juce::File bundle = out.getChildFile("Several.zip");
         const int parsesBefore = ps::parses();
         a.setExportGate(true);

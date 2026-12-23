@@ -3,7 +3,9 @@
 // plugin.projects: the projects (plugin/ProjectStore.h) through the processor's EditorPort, in a folder of the probe's
 // own (and never the user's: under CTest the default folder is the probe's sandbox):
 //   NAMES    a name tidied: spaces collapsed and trimmed, a slash, a colon, a quote and a leading dot gone, cut to 40;
-//            nothing left is ""
+//            nothing left is ""; a file's name that Windows keeps for a device (aux.fm, COM1.gui, any case) or that ends
+//            with '.' refused; a program that has such files (made before they were) tidied under the names beside them,
+//            what names them in quotes too
 //   FOLDER   under CTest the default folder is the sandbox's presets/
 //   SAVE     a processor's two files (the second tab shown) and its dials, saved: a new project, version 1, listed
 //            with a date; the file is JSON that names this plugin and its kind; project() is it, not edited; its
@@ -103,7 +105,10 @@
 //            afresh, saved or run again before its compile has landed: its own dials, or the defaults; a processor that
 //            goes with a save in flight and one more asked for saves both, in turn
 //   NAMES    a file in the projects' folder whose name is no UTF-8 (Linux; another system's): a project beside it saved,
-//            saved again and listed
+//            saved again and listed; a project named as Windows names a device ("Aux") saved, saved again, copied and made
+//            of an old preset as "Aux_"; (not on Windows, which can hold none) one there under that very name, a file and
+//            a sample of its version's named so too: listed, opened with both under the names beside them, its program
+//            naming them so, and saved as itself
 //   FULL     a save on a full disk (DiskFaults.h: the write cut short), and a preset's: refused in words, the project's
 //            file as it was and loading, nothing left beside it; the view's the same, its stars kept
 //   WHOLE    a project saved many times while another thread asks for its presets and the listing: never missing
@@ -282,6 +287,20 @@ PROBE(plugin, projects)
     P.eq("names.leading_dot", ps::tidyName("..hidden") == "hidden" ? 1 : 0, 1);
     P.eq("names.cut", ps::tidyName(std::string(60, 'a')).size() == ps::kMaxName ? 1 : 0, 1);
     P.eq("names.nothing_left", ps::tidyName(" /:: ").empty() ? 1 : 0, 1);
+    {
+        int taken = 0, wrong = 0;
+        for (const char* n : { "con.sh", "NUL.fm", "aux", "Prn.x.fm", "com1.gui", "LPT9.cir", "aux.wav", "program." })
+            taken += pg::validFileName(n) || pg::assets::validName(n) ? 1 : 0;
+        for (const char* n : { "console.fm", "com0.fm", "com10.fm", "aux_.fm", "auxiliary.fm", "x.aux.fm", "co.fm" })
+            wrong += pg::validFileName(n) ? 0 : 1;
+        P.eq("names.devices_refused", taken, 0);
+        P.eq("names.others_taken", wrong, 0);
+        const pg::Sources tidied = pg::tidyFiles({ { "program.fm", "#include \"aux.fm\"\n#include \"end.\"\n// aux.fm\n" }, { "aux.fm", "#include \"aux_.cir\"\n" },
+                                                   { "Con.gui", "shader \"nul.sc\"\n" }, { "nul.sc", "\n" }, { "aux_.cir", "\n" }, { "aux.cir", "\n" }, { "end.", "\n" } });
+        const pg::Sources want{ { "program.fm", "#include \"aux_.fm\"\n#include \"end\"\n// aux.fm\n" }, { "aux_.fm", "#include \"aux_.cir\"\n" },
+                                { "Con_.gui", "shader \"nul_.sc\"\n" }, { "nul_.sc", "\n" }, { "aux_.cir", "\n" }, { "file2.fm", "\n" }, { "end", "\n" } };
+        P.eq("names.devices_tidied", tidied == want ? 1 : 0, 1);
+    }
 
     // SAVE
     const pg::Sources files = twoFiles();
@@ -1815,6 +1834,49 @@ PROBE(plugin, projects)
 #else
         probe::skip(P, "names.saved_beside_no_utf8", "a file's name is Unicode on this system");
 #endif
+        {
+            const juce::File itself = dir.getChildFile("Aux.fmproject"), other = dir.getChildFile("Aux_.fmproject");
+            const int number = save("Aux", 1, &w), again = save("Aux", 2, &w);
+            const std::string bytes = bytesOf(other);
+            P.eq("names.device_saved", number == 1 && again == 2 && numberOf("Aux_") == 2 && !itself.existsAsFile() && ps::projectName("aux") == "aux_"
+                                               && ps::projectName("Con.2") == "Con_.2" && ps::projectName("Glass") == "Glass" ? 1 : 0, 1);
+            std::optional<ps::Project> copy = ps::load("Aux_");
+            if (copy)
+                copy->name = "nul";
+            const std::optional<std::string> added = copy ? ps::add(std::move(*copy), &w) : std::nullopt;
+            P.eq("names.device_copied", added == std::optional<std::string>("nul_") && ps::remove("nul_") ? 1 : 0, 1);
+            (void)dir.getChildFile("Prn.fmpreset").replaceWithText("{ \"format\": \"funk-playground-preset\", \"kind\": \"" + juce::String(kInstrument ? "instrument" : "effect")
+                                                                   + "\", \"files\": [{ \"name\": \"program.fm\", \"text\": \"// old\" }] }");
+            (void)ps::list();
+            P.eq("names.device_migrated", numberOf("Prn_") == 1 && !dir.getChildFile("Prn.fmproject").existsAsFile() && ps::remove("Prn_") ? 1 : 0, 1);
+#if !defined(_WIN32)
+            const std::string sound = "RIFF, or what a file holds", hash = pg::assets::hashOf(sound);
+            const auto replaced = [](std::string s, const std::string& from, const std::string& to) {
+                for (std::size_t at = 0; (at = s.find(from, at)) != std::string::npos; at += to.size())
+                    s.replace(at, from.size(), to);
+                return s;
+            };
+            ps::Version v;
+            v.files = { { "program.fm", "#include \"plain.fm\"\n#pragma sample s \"plain.wav\"\n" }, { "plain.fm", "// lib\n" } };
+            v.samples = { { "plain.wav", hash } };
+            (void)ps::addVersion("Aux_", v, { { hash, sound } }, 0, "", {}, nullptr, &w);
+            const bool put = itself.replaceWithText(juce::String(replaced(bytesOf(other), "plain.", "aux.")));
+            (void)ps::remove("Aux_");
+            int listed = 0;
+            for (const ps::Entry& e : ps::list())
+                listed += e.name == "Aux" ? 1 : 0;
+            const std::optional<ps::Project> opened = ps::load("Aux");
+            const ps::Version now = opened ? opened->latest() : ps::Version{};
+            P.eq("names.device_opens", put && listed == 1
+                                           && now.files == pg::Sources{ { "program.fm", "#include \"aux_.fm\"\n#pragma sample s \"aux_.wav\"\n" }, { "aux_.fm", "// lib\n" } }
+                                           && now.samples == std::vector<ps::SampleRef>{ { "aux_.wav", hash } } && opened->sample(hash) != nullptr ? 1 : 0, 1);
+            P.eq("names.device_itself", save("Aux", 4, &w) == 4 && numberOf("Aux") == 4 && !other.existsAsFile() && ps::remove("Aux") ? 1 : 0, 1);
+#else
+            (void)ps::remove("Aux_");
+            for (const char* row : { "names.device_opens", "names.device_itself" })
+                probe::skip(P, row, "no disk here holds a file of a device's name");
+#endif
+        }
 
         // FULL
         if (const std::string no = probe::noFullDisk(); no.empty())

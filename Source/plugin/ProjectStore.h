@@ -260,6 +260,10 @@ namespace playground::projectstore
     // `name` as a project or a preset may have it: printable ASCII but / \ : * ? " < > | and a leading '.', its spaces
     // collapsed and trimmed, at most kMaxName characters; "" when nothing is left.
     std::string tidyName(std::string_view name);
+    // The name a project saved as `name` has: tidyName's, but for one that Windows keeps for a device (Sources.h's
+    // isDeviceName), since a project's name is its file's: "Aux" is "Aux_", unless a project here has that very name
+    // already (made on a Mac or on Linux before this), which stays itself.
+    std::string projectName(std::string_view name);
     bool sameName(std::string_view a, std::string_view b);   // case aside
 
     std::vector<Entry> list();                           // by name, case aside

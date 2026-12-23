@@ -391,13 +391,21 @@ namespace playground::projectstore
             return out;
         }
 
-        std::vector<SampleRef> samplesOf(const juce::var& v)
+        // A version's samples. One whose name Windows keeps for a device goes by the name beside it, in the version's
+        // `files` too, as tidyFiles does with a file.
+        std::vector<SampleRef> samplesOf(const juce::var& v, Sources& files)
         {
             std::vector<SampleRef> out;
             if (const juce::Array<juce::var>* a = v.getArray())
                 for (const juce::var& e : *a)
                 {
                     SampleRef r{ e["name"].toString().toStdString(), e["hash"].toString().toStdString() };
+                    if (isDeviceName(r.name))
+                        if (const std::string to = assets::tidyName(r.name); !to.empty())
+                        {
+                            renameQuoted(files, r.name, to);
+                            r.name = to;
+                        }
                     const bool hex = r.hash.size() == 16
                                   && std::all_of(r.hash.begin(), r.hash.end(), [](char c) { return std::isxdigit(static_cast<unsigned char>(c)) != 0; });
                     if (assets::validName(r.name) && hex && out.size() < assets::kMaxAssets
@@ -542,7 +550,7 @@ namespace playground::projectstore
                     ver.dials = dialsOf(v["dials"]);
                     ver.circuits = answersOf(v["circuits"]);
                     ver.midi = midiOf(v["midi"]);
-                    ver.samples = samplesOf(v["samples"]);
+                    ver.samples = samplesOf(v["samples"], ver.files);
                     if (!ver.files.empty() && ver.number > 0)
                         p.versions.push_back(std::move(ver));
                 }
@@ -939,10 +947,10 @@ namespace playground::projectstore
                 if (!root.isObject() || root["format"].toString() != kLegacyFormat
                     || root["kind"].toString().toStdString() != kindName(product::kIsInstrument))
                     continue;                            // not this plugin's, or damaged: left as it is
-                if (fileOf(name) == juce::File())
+                if (const std::string as = projectName(name); fileOf(as) == juce::File())
                 {
                     Project p;
-                    p.name = name;
+                    p.name = as;
                     Version v;
                     v.number = 1;
                     v.savedMs = f.getLastModificationTime().toMilliseconds();
@@ -1116,6 +1124,18 @@ namespace playground::projectstore
         while (!out.empty() && out.back() == ' ')
             out.pop_back();
         return out;
+    }
+
+    std::string projectName(std::string_view name)
+    {
+        const std::string tidy = tidyName(name);
+        if (!isDeviceName(tidy))
+            return tidy;
+        // Looked for in the folder's listing: asked for by its path, Windows says that a device is there.
+        for (const juce::File& f : filesIn(directory(), kExtension))
+            if (sameName(f.getFileNameWithoutExtension().toStdString(), tidy))
+                return tidy;
+        return tidyName(offDevice(tidy));
     }
 
     bool sameName(std::string_view a, std::string_view b)
@@ -1525,7 +1545,7 @@ namespace playground::projectstore
         const Writing writing;
         const std::vector<midilearn::Mapping> maps = midilearn::tidy(midi.mappings);
         const std::vector<SampleRef> refs = refsOf(samples);
-        const std::string tidy = tidyName(name);
+        const std::string tidy = projectName(name);
         if (tidy.empty())
         {
             fail(why, "a project needs a name");
@@ -2033,7 +2053,7 @@ namespace playground::projectstore
     std::optional<std::string> add(Project p, std::string* why)
     {
         const Writing writing;
-        std::string base = tidyName(ownName(p.name));    // a factory project's copy: its own name
+        std::string base = tidyName(offDevice(tidyName(ownName(p.name))));    // a factory project's copy: its own name
         if (base.empty())
             base = "Imported";
         if (p.versions.empty())
