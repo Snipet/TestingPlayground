@@ -753,9 +753,13 @@ place (its `products/<key>.cmake`, and its names in the docs).
   configuration plays on (`Compiler::setSelfTestBudget`, probes only, makes one give up). One compile offers at a time: `compileNow` waits while the compiler's thread compiles, and the
   thread starts no RUN while `compileNow` (or `selfTestNow`'s refine) does. The answers are kept with the session
   (`<PROGRAM><CIRCUITS><ANSWER key text/>`) and with each project version (its `circuits`), and stored again
-  (`circuits::restore`) before that program compiles. A recording never reads the store: each program the capture
-  notes keeps the configuration each of its netlists was generated with (`CompileStatus::circuits`, Sources.h's
-  `CircuitPins`, from `Patch::Recipe::pins`), and its replay and trace's "capture" compile with them
+  (`circuits::restore`) before that program compiles. What FMinus gives for a netlist is remembered process-wide, its
+  key and its module (Circuits.h, "Remembered": by the file's name, the text and the answer it was generated with, all
+  that FMinus's pure `generate` is given; never one with an error, never what the store says), so saving a session or a
+  version plans nothing for a netlist that was compiled or checked, and `keysOf`, which may plan one that was not, is
+  called under no lock (`fminus.circuit` REMEMBERED, `plugin.state` CIRCUITS). A recording never reads the store: each
+  program the capture notes keeps the configuration each of its netlists was generated with (`CompileStatus::circuits`,
+  Sources.h's `CircuitPins`, from `Patch::Recipe::pins`), and its replay and trace's "capture" compile with them
   (`Patch::compile`'s and `measure::Session`'s `pins`), so a provisional take replays provisional after the answer
   lands; so does a render of what plays (compare's, trace's and view_panel's at "playing", run_function's `on: playing`:
   `ChatHost::chatPlaying`'s `pins`). A probe that wants no test in the background turns them off

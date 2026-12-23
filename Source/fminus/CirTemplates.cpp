@@ -139,7 +139,8 @@ namespace playground::cir
             out.why = name + " makes no module to play";
             return out;
         }
-        const std::vector<Law> laws = lawsOf(read(netlist));
+        const Netlist nl = read(netlist);
+        const std::vector<Law> laws = lawsOf(nl);
         const std::string& m = out.module;
         std::string params, values, args;
         // the words the template uses (below), which no law's param may take, nor the module (case and all: a module's
@@ -157,6 +158,26 @@ namespace playground::cir
         {
             out.why = name + "'s module is named " + m + ", a word the program that plays it uses: give it another name with .title";
             return out;
+        }
+        if (instrument)
+        {
+            // Its #includes before the netlist's make these module names, and FMinus reads no argument named so: an
+            // input's (tick's) or a pot's or a switch's (set's) in the module the netlist generates.
+            const auto library = [](const std::string& word) { return word == "Osc" || word == "Adsr"; };
+            const auto named = [&](const char* what, const std::string& word) {
+                if (out.why.empty() && library(word))
+                    out.why = name + "'s " + what + " is named " + word + ", a module the program that plays it uses: give it another name";
+            };
+            if (nl.input)
+                named("input", nl.input->name);
+            for (const Terminal& t : nl.laws)
+                named("input", t.name);
+            for (const PotLine& p : nl.pots)
+                named("pot", p.name);
+            for (const SwitchLine& w : nl.switches)
+                named("switch", w.name);
+            if (!out.why.empty())
+                return out;
         }
         taken.insert(taken.end(), { m, "fminus", "range" });
         lawLines(laws, taken, params, values, args, "            ");

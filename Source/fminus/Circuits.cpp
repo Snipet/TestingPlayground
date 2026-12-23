@@ -32,7 +32,129 @@ namespace playground::circuits
                       "Circuits.h's probe numbers are FMinus's");
         static_assert(sameProbeFields(), "Circuits.h's kProbeFields are FMinus's");
 
-        std::atomic<uint64_t> gGenerations{ 0 };
+        std::atomic<uint64_t> gGenerations{ 0 }, gPlans{ 0 };
+
+        // What is remembered of the netlists (Circuits.h, "Remembered"), oldest first; a hit makes an entry the newest.
+        class Memory
+        {
+        public:
+            using Module = std::shared_ptr<const fminus::circuit::Result>;
+
+            std::optional<std::string> key(std::string_view name, std::string_view text)
+            {
+                const std::lock_guard<std::mutex> lock(mutex_);
+                const auto k = std::find_if(keys_.begin(), keys_.end(), [&](const Key& e) { return e.name == name && e.text == text; });
+                if (k == keys_.end())
+                    return std::nullopt;
+                std::rotate(k, k + 1, keys_.end());
+                return keys_.back().key;
+            }
+
+            void keep(std::string_view name, std::string_view text, const std::string& key)
+            {
+                Key e{ std::string(name), std::string(text), key };
+                const std::lock_guard<std::mutex> lock(mutex_);
+                if (std::any_of(keys_.begin(), keys_.end(), [&](const Key& k) { return k.name == name && k.text == text; }))
+                    return;                              // another thread's, the same
+                keys_.push_back(std::move(e));
+                if (keys_.size() > kKeysKept)
+                    keys_.erase(keys_.begin());
+            }
+
+            Module module(std::string_view name, std::string_view text, std::string_view answer)
+            {
+                const std::lock_guard<std::mutex> lock(mutex_);
+                const auto m = std::find_if(made_.begin(), made_.end(), [&](const Made& e) {
+                    return e.answer == answer && e.name == name && e.text == text;
+                });
+                if (m == made_.end())
+                    return nullptr;
+                std::rotate(m, m + 1, made_.end());
+                return made_.back().module;
+            }
+
+            void keep(std::string_view name, std::string_view text, std::string_view answer, Module module)
+            {
+                Made e{ std::string(name), std::string(text), std::string(answer), std::move(module) };
+                const std::lock_guard<std::mutex> lock(mutex_);
+                if (std::any_of(made_.begin(), made_.end(), [&](const Made& k) {
+                        return k.answer == answer && k.name == name && k.text == text;
+                    }))
+                    return;
+                bytes_ += e.bytes();
+                made_.push_back(std::move(e));
+                while (made_.size() > 1 && (made_.size() > kModulesKept || bytes_ > kModuleBytesKept))
+                {
+                    bytes_ -= made_.front().bytes();
+                    made_.erase(made_.begin());
+                }
+            }
+
+            void clear()
+            {
+                const std::lock_guard<std::mutex> lock(mutex_);
+                keys_.clear();
+                made_.clear();
+                bytes_ = 0;
+            }
+
+        private:
+            struct Key
+            {
+                std::string name, text, key;
+            };
+            struct Made
+            {
+                std::string name, text, answer;
+                Module module;
+                std::size_t bytes() const { return text.size() + module->source.size() + module->lines.size() * sizeof(int); }
+            };
+            std::mutex mutex_;
+            std::vector<Key> keys_;
+            std::vector<Made> made_;
+            std::size_t bytes_ = 0;                      // made_'s
+        };
+
+        Memory& memory()
+        {
+            static Memory m;
+            return m;
+        }
+
+        // An error FMinus gives for a failure of its own (out of memory), not for the netlist: another try may differ.
+        bool internal(const std::string& errors)
+        {
+            return errors.find(": error: internal error: ") != std::string::npos;
+        }
+
+        // A netlist's selfTestKey ("" for one that does not parse and plan), worked out once.
+        std::string keyOf(const SourceFile& netlist)
+        {
+            if (std::optional<std::string> known = memory().key(netlist.name, netlist.text))
+                return std::move(*known);
+            std::string key = fminus::circuit::selfTestKey(netlist.text, netlist.name, {});
+            gPlans.fetch_add(1, std::memory_order_relaxed);
+            // None is remembered once generate() has said why (Generator::generate): a failure of FMinus's own has none too.
+            if (!key.empty())
+                memory().keep(netlist.name, netlist.text, key);
+            return key;
+        }
+
+        // The module of a netlist with the plugin's options and `answer` (a Choice's text that reads back; "" for none).
+        Memory::Module moduleOf(const SourceFile& netlist, const std::string& answer)
+        {
+            if (Memory::Module known = memory().module(netlist.name, netlist.text, answer))
+                return known;
+            fminus::circuit::Options options;
+            options.probes = true;                       // Circuits.h, "Probes": the same bits, messages and key, and the fields
+            if (!answer.empty())
+                options.chosen = fminus::circuit::Choice::parse(answer);
+            auto r = std::make_shared<const fminus::circuit::Result>(fminus::circuit::generate(netlist.text, netlist.name, options));
+            gGenerations.fetch_add(1, std::memory_order_relaxed);
+            if (r->errors.empty())
+                memory().keep(netlist.name, netlist.text, answer, r);
+            return r;
+        }
 
         std::vector<Node> nodesOf(const fminus::circuit::Result& r)
         {
@@ -217,7 +339,7 @@ namespace playground::circuits
         for (const SourceFile& f : files)
             if (isCircuitFile(f.name))
             {
-                std::string key = fminus::circuit::selfTestKey(f.text, f.name, {});
+                std::string key = keyOf(f);
                 if (!key.empty() && std::find(out.begin(), out.end(), key) == out.end())
                     out.push_back(std::move(key));
             }
@@ -340,6 +462,8 @@ namespace playground::circuits
     }
 
     uint64_t generations() noexcept { return gGenerations.load(std::memory_order_relaxed); }
+    uint64_t plans() noexcept { return gPlans.load(std::memory_order_relaxed); }
+    void forgetForTests() { memory().clear(); }
 
     // ---- one compile's generator --------------------------------------------------------------------------------------
     Generator::Generator(const Sources& files, const CircuitPins* pins) : files_(files), pins_(pins) {}
@@ -360,46 +484,39 @@ namespace playground::circuits
 
     Generator::Module& Generator::generate(const SourceFile& netlist, bool job)
     {
-        fminus::circuit::Options options;
-        options.probes = true;                   // above, "Probes": the same bits, messages and key, and the fields
-        // The store's answer, when it holds one for this netlist (its key, from a parse and a plan: cheap), or the pin's
-        // when the pins name its key (an empty one: none); one that does not read back is left out, and the
-        // provisional configuration plays.
-        const std::string key = fminus::circuit::selfTestKey(netlist.text, netlist.name, options);
-        std::optional<std::string> answer;
+        // The store's answer, when it holds one for this netlist (its key, from a parse and a plan), or the pin's when the
+        // pins name its key (an empty one: none); one that does not read back is left out, and the provisional
+        // configuration plays.
+        const std::string key = keyOf(netlist);
+        std::string answer;                      // the one it is generated with, "" for none
         if (!key.empty())
         {
             const auto pin = pins_ == nullptr ? CircuitPins::const_iterator{}
                                               : std::find_if(pins_->begin(), pins_->end(), [&](const CircuitPin& p) { return p.key == key; });
             if (pins_ != nullptr && pin != pins_->end())
-            {
-                if (!pin->answer.empty())
-                    answer = pin->answer;
-            }
+                answer = pin->answer;
             else
-                answer = answers().find(key);
+                answer = answers().find(key).value_or(std::string());
         }
-        if (answer)
-            options.chosen = fminus::circuit::Choice::parse(*answer);
-        fminus::circuit::Result r = fminus::circuit::generate(netlist.text, netlist.name, options);
-        gGenerations.fetch_add(1, std::memory_order_relaxed);
-        if (options.chosen && (!r.errors.empty() || r.provisional))
+        if (!answer.empty() && !fminus::circuit::Choice::parse(answer))
+            answer.clear();
+        Memory::Module made = moduleOf(netlist, answer);
+        if (!answer.empty() && (!made->errors.empty() || made->provisional))
         {
             // An answer its netlist cannot take (a damaged session's or project's): generate() refused it, or ignored
             // it (its note says why) and plays the provisional configuration. Generated without it; the store's is
             // erased (a pin's is a recording's: kept), so the self-test answers the key again.
-            fminus::circuit::Options without;
-            without.probes = true;
-            const fminus::circuit::Result again = fminus::circuit::generate(netlist.text, netlist.name, without);
-            gGenerations.fetch_add(1, std::memory_order_relaxed);
-            if (again.errors.empty())
+            if (Memory::Module again = moduleOf(netlist, {}); again->errors.empty())
             {
                 if (pins_ == nullptr || std::none_of(pins_->begin(), pins_->end(), [&](const CircuitPin& p) { return p.key == key; }))
                     answers().erase(key);
-                r = again;
-                options.chosen.reset();
+                made = std::move(again);
+                answer.clear();
             }
         }
+        const fminus::circuit::Result& r = *made;
+        if (key.empty() && !r.errors.empty() && !internal(r.errors))
+            memory().keep(netlist.name, netlist.text, key);
         errors_ += r.errors;
         warnings_ += r.warnings;
         if (r.errors.empty())
@@ -421,7 +538,7 @@ namespace playground::circuits
             if (!r.selfTestKey.empty() && std::find(keys_.begin(), keys_.end(), r.selfTestKey) == keys_.end())
             {
                 keys_.push_back(r.selfTestKey);
-                used_.push_back({ r.selfTestKey, options.chosen ? *answer : std::string() });
+                used_.push_back({ r.selfTestKey, answer });
             }
         }
         modules_.push_back(std::make_unique<Module>(Module{ netlist.name, r.source, r.lines,
