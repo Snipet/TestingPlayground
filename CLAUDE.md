@@ -538,9 +538,9 @@ place (its `products/<key>.cmake`, and its names in the docs).
 - **Taking what landed** (Compiler.h's section of that name): whoever takes a program from the compiler's status (the
   processor's `poll()`, a state's load, a Panel's refresh, a picture, what Claude's tools read of what plays:
   `chatRunning`, `chatPlaying`, `chatPrevious`, `chatDials`, `chatDialValue`, `chatDialOptions`) takes it from
-  `playsOf(status)`, in whatever order they look: never from another who looked, and never what it had before because the
-  newest RUN failed, since a program, a panel's edit, a refine or a stop may have come out behind that RUN. A status that
-  is not `ok` holds the status of the program that plays (`plays`; with a stop the RUN hides, `playedStopped` and
+  `playsOf(status)`, in whatever order they look: never from another who looked, and never what it had before because
+  the newest RUN failed, since a program, a panel's edit, a refine or a stop may have come out behind that RUN. A status
+  that is not `ok` holds the status of the program that plays (`plays`; with a stop the RUN hides, `playedStopped` and
   `restored`), so a new path that publishes one sets it (`Compiler::playing`); `poll()` takes first what is newer there
   than its last look. `gui.panel` LANDS, `plugin.reload` HIDDEN, `plugin.state` STOPPED and BROKEN, `plugin.live` HIDDEN
   and `plugin.ab` STOP check.
@@ -577,10 +577,10 @@ place (its `products/<key>.cmake`, and its names in the docs).
   loads begun and `loading_` those under way: `poll()` leaves the compiler's status while one is (`untaken`; `seen_` is
   its own), and every value the plugin itself writes to a dial goes through `writeOwn` with the count taken as it was
   chosen, which stops once a load has begun and puts the load's back where the two crossed. What was asked before a load
-  is behind it: a RUN waiting, a version's dials, Claude's (`pendingDials_`), a host's or MIDI's program. A version or an
-  example opened once the load's files are in is after it, though the load may still compile its own program over that
-  one's: `coming_` stays the opened one's (`Kept::opens`), and `abSessionLoaded` asks for it again, its dials with it
-  (or leaves them for the user's RUN since, which plays in its place; plugin.projects STATE).
+  is behind it: a RUN waiting, a version's dials, Claude's (`pendingDials_`), a host's or MIDI's program. A version or
+  an example opened once the load's files are in is after it, though the load may still compile its own program over
+  that one's: `coming_` stays the opened one's (`Kept::opens`), and `abSessionLoaded` asks for it again, its dials with
+  it (or leaves them for the user's RUN since, which plays in its place; plugin.projects STATE).
 - **A session saved at any moment pairs one program with its own dials** (`getStateInformation`, any thread:
   `stateNorms` with the files, under `programMutex_`): while a version, a fresh start or a state is on its way, that one
   and the dials it brings (`coming_`, from the moment its files are the draft; `comingOf` reads its declarations, a .gui
@@ -1058,12 +1058,13 @@ place (its `products/<key>.cmake`, and its names in the docs).
   it so) and the paths made of it, and the installer's, whose code page is UTF-8 (`Utf8.manifest`).
 - **No name a Windows disk cannot hold, on any system** (`dsp/Sources.h`'s `isDeviceName`: CON, PRN, AUX, NUL, COM1 to
   COM9, LPT1 to LPT9, any case, alone or before a `.`; a `.` at the end), since projects travel: `validFileName` refuses
-  one (a sample's too), and a new project's name, which is its file's, goes through `projectstore::projectName` ("Aux" is
-  "Aux_"; one there under that very name keeps it). A session's or a version's file or sample made with one before goes by
-  a name beside it that none has (`nameBeside`, `assets::heldNames`: "aux.fm" is "aux_.fm", or "aux_-2.fm"), what names it
-  in quotes with it (`renameQuoted`) and a netlist's module by the name it had from its file (`withTitle`), so the program
-  compiles and plays as it did. A new path that makes a file or a folder of a user's name takes `offDevice`; one that asks
-  whether such a file is there looks in the folder's listing, since Windows says of a device's path that it is there.
+  one (a sample's too), and a new project's name, which is its file's, goes through `projectstore::projectName` ("Aux"
+  is "Aux_"; one there under that very name keeps it). A session's or a version's file or sample made with one before
+  goes by a name beside it that none has (`nameBeside`, `assets::heldNames`: "aux.fm" is "aux_.fm", or "aux_-2.fm"),
+  what names it in quotes with it (`renameQuoted`) and a netlist's module by the name it had from its file
+  (`withTitle`), so the program compiles and plays as it did. A new path that makes a file or a folder of a user's name
+  takes `offDevice`; one that asks whether such a file is there looks in the folder's listing, since Windows says of a
+  device's path that it is there.
 - **Platform code is named for its platform**: `Source/plugin/standalone/*Win.cpp` (Windows' title bar, a JUCE menu bar
   in the window: `NativeWindow.h`'s `menuBarModel()`) and `*None.cpp` (no racing wheel) beside the macOS `.mm` and IOKit
   sources, chosen by CMakeLists.txt's filter; elsewhere `#if defined(_WIN32)` beside the POSIX code (SelfTester's thread
@@ -1970,8 +1971,8 @@ place (its `products/<key>.cmake`, and its names in the docs).
   second for it, then says nothing. `plugin.reload` FIT checks it.
 - **view_panel** (`editor/Picture.h`, `Picture.cpp`, `PictureDraw.cpp`; `Processor::chatPicture`): the turn's worker
   asks and the message thread draws (`Processor::poll`, after the compile that landed and the dials Claude set, so a
-  picture asked for in the same reply as them shows them), as bgfx runs there: a headless Panel at the editor's size, its
-  frame through FunkGui's `renderGpuPicture` (v0.23.0, `funkgui/gpu/GpuPicture.h`) where the build has bgfx
+  picture asked for in the same reply as them shows them), as bgfx runs there: a headless Panel at the editor's size,
+  its frame through FunkGui's `renderGpuPicture` (v0.23.0, `funkgui/gpu/GpuPicture.h`) where the build has bgfx
   (`FUNKGUI_HAS_BGFX`) and the platform GPU pictures, shaders drawn as on screen; on any other status SoftRaster (each
   shader FunkGui's striped placeholder), and the picture's text says so and why (`toString(status)`). With no editor
   open, the first picture starts bgfx headless and FunkGui holds it; `picturesIdle` (the processor's timer) lets it go
@@ -2576,11 +2577,11 @@ place (its `products/<key>.cmake`, and its names in the docs).
   `setClaudeJobWaitForTests`, `claudeJobWaiting` for the probes) and waits in slices; an open then waits for its
   compile and for a poll() that set its dials (not past a stop either), so the next tool measures the version, or says
   that a state the host loaded meanwhile took its place, as run_program does (`Compiler::answer`; opened once that
-  state's files were in, it stays open and is compiled again, "A state's load, beside `poll()`", and it says so). An open
-  of the plugin's own chat carries the conversation to the project opened (above, "The chats"). A list reads the store
-  on the caller's thread (never a file whole on the message thread), the project open's state from a job. A version's
-  note is Claude's ("Claude: <note> (<the change>)": `projectstore::saveVersion`'s `lead`, `noteLead`); its `category`
-  is set with nothing new to save too.
+  state's files were in, it stays open and is compiled again, "A state's load, beside `poll()`", and it says so). An
+  open of the plugin's own chat carries the conversation to the project opened (above, "The chats"). A list reads the
+  store on the caller's thread (never a file whole on the message thread), the project open's state from a job. A
+  version's note is Claude's ("Claude: <note> (<the change>)": `projectstore::saveVersion`'s `lead`, `noteLead`); its
+  `category` is set with nothing new to save too.
   Each save, open and preset goes to the editor (`EditorPort::claudeNotice`, a count and the words, in capitals as
   every status notice, which the status line says in its sentence case: the Panel of the editor says it once in its
   status, polls the projects again and has an open PROJECTS read its lists again, `ProjectBrowser::reread`, which keeps

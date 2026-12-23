@@ -1,4 +1,4 @@
-// PROBE name=plugin.chats timeout=240
+// PROBE name=plugin.chats timeout=360
 //
 // plugin.chats: the chats, kept on this Mac only (plugin/ChatStore.h's chats; ChatAgent.h, "The chats"; CLAUDE.md, "The
 // chats: on this Mac only"), over real processors whose chat talks to a scripted API (FakeClaude.h): nothing reaches

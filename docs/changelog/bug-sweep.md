@@ -33,6 +33,9 @@ Claude Desktop extension: **0.22.0** (was 0.21.0).
   licence, a README, your notes). A Connect cancelled or cut off as the repository took the push can be pressed again,
   a Disconnect stands while a push still runs in another window, and a working folder you deleted is made again by the
   next Push, Pull or Check.
+- **Projects in git**: Pull, a merge and Take theirs never write over a file of yours in the working folder, even one
+  your ignore rules hide from git: the card names it, and nothing is saved until you move it. A file that stands where
+  a version needs a folder is named by Push before anything is written.
 - **Projects in git**: a copy of a project's file made in the file manager no longer pulls, pushes or disconnects in
   the original's place, and two hosts open at once keep each other's git links, starred projects and folded groups.
 - **Imports**: a damaged .zip, a project made to nest its data thousands of levels deep, or a small .zip that would
@@ -59,6 +62,9 @@ Claude Desktop extension: **0.22.0** (was 0.21.0).
 - **Sessions**: a damaged session or preset, or one made to do harm, can no longer close or hang the host as it loads:
   it is refused, and the plugin stays as it was. Sessions with very large files load without a pause, and one whose
   data holds a part twice keeps your edits.
+- **Sessions**: a project or an example you open while the host is still loading a session stays open, with its own
+  program, dials and chat; the session's project no longer takes its name, where the next save wrote your program into
+  the other project.
 - **Dials**: saving, applying a preset or pressing Run right after opening a version, keeping an A/B side or loading an
   example takes the dials that belong to it. The preset you applied stays named in the top bar after a save when no dial
   has moved.
@@ -71,6 +77,8 @@ Claude Desktop extension: **0.22.0** (was 0.21.0).
 - **Dials**: a dial, a `.gui` control or a circuit's knob you hold while a program lands that has another dial in its
   place is let go, and a click, a key, a MIDI menu or a dropdown left open at that moment no longer changes another
   dial. The keyboard's focus stays with its dial.
+- **Saving**: a version or a preset saved while a session loads, or with a program open that does not compile in this
+  version, keeps that program's own dials, samples and MIDI mappings in place of those of the one still playing.
 - **Dials**: `nan` typed in the host sets a dial's default, and a dial the host wrote an invalid value to is saved
   where it was.
 - **Decimal commas**: on a system whose language writes 0,5 (German, French and others), programs, `.gui` files,
@@ -87,13 +95,16 @@ Claude Desktop extension: **0.22.0** (was 0.21.0).
 - **A program that stops** beside a Run that fails: that Run keeps its own errors in the problems list and for Claude,
   the last program that worked plays again, and with none to go back to the status line and Claude say that nothing
   plays.
+- **A Run that does not compile right behind one that does**: the editor, Claude, the A/B and a saved session have the
+  program that plays, its dials and its interface, where they stayed on the one before it.
 - **A loop that never ends** stops the program with its message however it is written (a forgotten `++k`, one that
   counts the wrong way or steps past its `!=` end, a flag never set), where some crashed or hung the host. An int
   divided by 0, or `%` 0, no longer ends the host on Windows and Linux: `x / 0` is 0 and `x % 0` is `x`, as on Apple
   silicon.
 - **Programs**: `(int)(1000.0f / rate)` with the dial at 0 no longer crashes the host once the dials rest, an int that
   overflows wraps in the program and its frozen copy alike, and a very long expression, a long chain of `else if` or
-  of functions that call one another compiles at once. A program whose voices and Shared would take more than 1 GB is
+  of functions that call one another compiles at once. A program whose `init` or `end` needs a large stack (a big
+  local array, a deep recursion) no longer crashes the host. One whose voices and Shared would take more than 1 GB is
   refused with an error at its largest field.
 - **Samples and MIDI learn**: a sample added while Claude removes or renames another stays. A dial on a 14-bit control
   no longer drops to its least when the controller sends the fine half alone, and turning a learned control while
@@ -123,6 +134,7 @@ Claude Desktop extension: **0.22.0** (was 0.21.0).
 - **Format and completion**: Format twice changes nothing more, keeps the blank lines of a skipped group, and works on a
   file whose comment holds a line of only spaces. An element of a 2-D array completes and hovers, and hover and go to
   definition take a module's members from the file the program includes.
+- **Errors as you type** are marked also when an older check, or another window's, was still on its way.
 - **`#pragma` lines** inside a `/* */` comment are left out, as the rest of the comment is, and the Projects card's
   preview reads them as the panel does.
 - **The schematic**: moving, nudging, turning or mirroring several parts moves them as one and keeps their wires; four
@@ -180,6 +192,7 @@ Claude Desktop extension: **0.22.0** (was 0.21.0).
   piece cannot be read at all the chat says that words may be missing.
 - **Claude's edits**: a diff puts new lines before the blank line they belong to and never joins two lines, and a search
   of a file with very long lines reads on to the line found.
+- **Claude** sees the panel as it is right after it moves a dial or runs a program.
 - **What Claude measures**: brightness, pitch, distortion and aliasing count both channels, so a sound with one side
   inverted no longer reads silent, nor an effect that distorts the two sides in opposite ways clean. Wide stereo sounds
   may read a little differently; sounds alike on both sides read as before. DC is the larger channel's.
@@ -196,8 +209,9 @@ Claude Desktop extension: **0.22.0** (was 0.21.0).
 - **Claude's `run_function`** refuses the program's own `end`, and a method of a module that holds a pointer on an
   instance of its own: both could crash the host. So could an `export` given to `trace` as thousands of nested
   brackets, now refused.
-- **Claude's `run_function`** no longer crashes the host when the function reads or writes outside its array at an
-  index the call gives it: the call stays in memory of its own, and Claude is told when it wrote there.
+- **Claude's `run_function`** no longer crashes the host when the function has a large local array, recurses deeply,
+  or reads or writes outside its array at an index the call gives it: the call stays in memory of its own, and Claude
+  is told when it wrote there.
 - **Claude Desktop**: after your DAW restarts, Claude reaches the plugin at once, also while a program the DAW had
   started still runs; on Linux it finds the open plugins from a client that passes few environment variables, and a DAW
   that is stopped no longer keeps the server from answering. Asked what changed since it last looked, the plugin reads
@@ -232,9 +246,13 @@ Claude Desktop extension: **0.22.0** (was 0.21.0).
   there.
 - `grid` with a column count outside 1 to 32 takes the nearest and says so in a note.
 - A program's `init` runs again whenever the host prepares the plugin after it has played, at the same sample rate
-  too.
+  too: its fields start at 0 again, a looper's recording with them.
 - `(int)` of a float past an int's range is the nearest int, and 0 for a value that is not a number, on Windows and
   Linux as on Apple silicon. On Intel and AMD processors a program that makes many ints of floats takes a little
   longer (about 1% on average, at most about 10%), and so do some loops that step by more than one.
 - A circuit whose netlist has not changed is not worked out again: a check while typing, a Run and loading a session
   in the same host are quicker with a large netlist.
+- A name Windows keeps for a device (`con`, `aux`, `nul`, `com1` and their like) or a file's name that ends in a `.`
+  is no longer taken for a file, a sample or a new project, on any system, so that projects open and export on Windows
+  too. A file or a sample saved under such a name before opens under one beside it (`aux_.fm`), with the lines that
+  name it, and plays as it did.

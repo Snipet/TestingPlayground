@@ -725,10 +725,10 @@ PROBE(fminus, contract)
         {
             probe::Rig rig(48000.0, 256);
             rig.load(program("", process("            left[i] *= 0.5f;\n")));
-            const double lent = pg::deepstack::lentMs();
+            const double lent = pg::deepstack::lentCpu();
             rig.run(probe::Stereo(256), 256);
             rig.engine().prepare(48000.0, 256);
-            P.near("deep.none_without_init", pg::deepstack::lentMs() - lent, 0.0, 0.0);
+            P.near("deep.none_without_init", pg::deepstack::lentCpu() - lent, 0.0, 0.0);
         }
 
         // The helper itself.
