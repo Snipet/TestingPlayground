@@ -10,7 +10,7 @@
 //               [ (and the two small buttons) to the next and the previous change, Tab the next pill, Page Up and Page
 //               Down, Home and End
 //   Open vN     that version opened (EditorPort::openProject); over changes the editor's files have that no version
-//               holds, a second click: Open anyway, as PROJECTS asks
+//               holds, a second click: Open anyway, as PROJECTS asks (a double-click's second press is no answer)
 //   A/B...      closes this card and starts A/B with these two sides (the Panel's A/B card, AbCard.h)
 //   Close       or Escape, or a click outside the card
 // A version's content comes through EditorPort::versionPolled (the store's version table; a file it lacks read on the
@@ -66,7 +66,7 @@ namespace playground::ui
         };
         Places places(float width, float height) const;
 
-        void pointerDown(funkgui::Point p, funkgui::HostServices* host, float width, float height);
+        void pointerDown(funkgui::Point p, funkgui::HostServices* host, float width, float height, int clicks = 1);
         void pointerDrag(funkgui::Point p, float width, float height);
         void pointerUp();
         void wheel(const funkgui::WheelEvent& e, float width, float height);
@@ -118,6 +118,7 @@ namespace playground::ui
         std::tuple<std::string, int, int> ab_{ "", 0, 0 };
         int ask_ = -1;                                   // Open asked over the editor's changes: that side's button says
                                                          // Open anyway
+        bool onOpen_ = false;                            // the gesture's presses reached an Open (pointerDown)
         std::function<void()> answered_;
         std::function<bool(const funkgui::Rect&)> menuOpen_;
         uint32_t revision_ = 0;

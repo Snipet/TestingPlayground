@@ -4,11 +4,11 @@
 // Network page: SettingsNetwork.cpp), over a processor whose update check is this probe's own (a scripted site and a
 // folder of the probe's: updates::useConfigForTests, factorystore::setDirectoryForTests). Nothing reaches the network
 // and nothing opens a browser: Download goes to the processor's hook.
-//   OFFER    a new editor with neither question answered shows the offer, both lines ticked; a click unticks one; it
-//            stops nothing (Cmd-J reaches the panel behind it, a click outside it reaches the gear); while a modal card
-//            (Settings) shows it is not drawn; it fits the least window; Allow stores a yes for the ticked line and a no
-//            for the other, closes and says so; a second editor shows none; a dial its box covers keeps its value under
-//            a double-click and the wheel there
+//   OFFER    a new editor with neither question answered shows the offer, both lines ticked; a click unticks one, and
+//            a screen reader's toggle turns each on its own; it stops nothing (Cmd-J reaches the panel behind it, a
+//            click outside it reaches the gear); while a modal card (Settings) shows it is not drawn; it fits the least
+//            window; Allow stores a yes for the ticked line and a no for the other, closes and says so; a second editor
+//            shows none; a dial its box covers keeps its value under a double-click and the wheel there
 //   NOTNOW   (Paper) Not now: the update check "later", the factory projects unasked, said in the status; no offer in
 //            the next editor; the Network page's switches make either a yes again
 //   PILL     once the check answers with a newer version (the build's next minor, kNewer): the pill in the top bar
@@ -46,6 +46,7 @@
 // .whatsnew.several.paper.png, .whatsnew.several.scrolled.paper.png
 #include "Cadence.h"
 #include "Probe.h"
+#include "Reader.h"
 
 #include "editor/Panel.h"
 #include "editor/SettingsCard.h"
@@ -353,6 +354,12 @@ PROBE(gui, updates)
         const auto at = [&] { return offer.places(W(), H()); };
         P.eq("offer.inside", inside(at().box, W(), H()) ? 1 : 0, 1);
         writePng(P, host, "gui.updates.offer.png");
+        {
+            // A screen reader's ticks: each line there and back, the other as it was, nothing answered.
+            const probe::Ticks ticks = probe::toggleEvery(host, panel, pg::ui::OfferCard::kA11yBase);
+            P.eq("offer.a11y_ticks", ticks.items, 2);
+            P.eq("offer.a11y_ticks_turn", ticks.turned == 2 && offer.isOpen() && offer.factoryTicked() && offer.updatesTicked() ? 1 : 0, 1);
+        }
         host.click(at().factory.centreX(), at().factory.centreY());
         settle();
         P.eq("offer.untick", !offer.factoryTicked() && offer.updatesTicked() && offer.isOpen() ? 1 : 0, 1);

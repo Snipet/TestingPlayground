@@ -302,7 +302,7 @@ namespace playground::ui
     }
 
     // ---- events --------------------------------------------------------------------------------------------------------
-    void AbCard::pointerDown(funkgui::Point p, float width, float height)
+    void AbCard::pointerDown(funkgui::Point p, float width, float height, int clicks)
     {
         const Places at = places(width, height);
         // A bar's thumb drags (a press on its track jumps first).
@@ -340,6 +340,8 @@ namespace playground::ui
         }
         else if (at.close.contains(p))
             close();
+        else if (clicks > 1)
+            return;                                      // a double-click's second press answers nothing its first asked
         else if (at.keepA.contains(p))
             keep(0);
         else if (at.keepB.contains(p))
@@ -387,7 +389,7 @@ namespace playground::ui
         ++revision_;
     }
 
-    void AbCard::key(const funkgui::KeyEvent& e, float width, float height)
+    void AbCard::key(const funkgui::KeyEvent& e, funkgui::HostServices* host, float width, float height)
     {
         using funkgui::Key;
         const Places at = places(width, height);
@@ -395,7 +397,16 @@ namespace playground::ui
             close();
         else if (e.key == Key::enter)
         {
-            if (state_.playing >= 0 && state_.pending < 0)
+            // A key's event does not say it is a repeat: held, they come closer together than this (about half a second
+            // before the first). They answer nothing the first asked. A Return while a side is on its way asks nothing,
+            // so the next one, as the side lands, is not taken for its repeat.
+            constexpr double kHeld = 0.75;
+            const double now = host != nullptr ? host->nowSeconds() : 0.0;
+            const bool held = host != nullptr && now - enterAt_ < kHeld;
+            const bool plays = state_.playing >= 0 && state_.pending < 0;
+            if (held || plays)
+                enterAt_ = now;
+            if (!held && plays)
                 keep(state_.playing);
         }
         else if (e.key == Key::space)

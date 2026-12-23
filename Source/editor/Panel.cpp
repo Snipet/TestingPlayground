@@ -9922,7 +9922,13 @@ namespace playground::ui
                 pressCard([this] { return export_.isOpen(); }, [this, &e] { export_.pointerDown(pointer_, width_, height_, e.clicks); },
                           [this] { afterExport(true); });
             else if (git_.isOpen())
-                pressCard([this] { return git_.isOpen(); }, [this] { git_.pointerDown(pointer_, width_, height_); },
+                // Nothing in the card takes a double-click: its second press is the first one's (Disconnect... asked:
+                // the same button then says Disconnect it; Add from Git... becomes Back in its place).
+                pressCard([this] { return git_.isOpen(); },
+                          [this, &e] {
+                              if (e.clicks <= 1)
+                                  git_.pointerDown(pointer_, width_, height_);
+                          },
                           [this] { syncGit(true); });
             else if (name_.isOpen())
                 pressCard([this] { return name_.isOpen(); }, [this] { name_.pointerDown(pointer_, width_, height_); },
@@ -9934,10 +9940,11 @@ namespace playground::ui
                 pressCard([this] { return whatsNew_.isOpen(); }, [this] { whatsNew_.pointerDown(pointer_, width_, height_); },
                           [this] { afterUpdateCards(); });
             else if (compare_.isOpen())
-                pressCard([this] { return compare_.isOpen(); }, [this] { compare_.pointerDown(pointer_, host_, width_, height_); },
+                pressCard([this] { return compare_.isOpen(); }, [this, &e] { compare_.pointerDown(pointer_, host_, width_, height_, e.clicks); },
                           [this] { afterCompare(true); });
             else if (ab_.isOpen())
-                pressCard([this] { return ab_.isOpen(); }, [this] { ab_.pointerDown(pointer_, width_, height_); }, [this] { afterAb(true); });
+                pressCard([this] { return ab_.isOpen(); }, [this, &e] { ab_.pointerDown(pointer_, width_, height_, e.clicks); },
+                          [this] { afterAb(true); });
             else if (picker_.isOpen())
                 pressCard([this] { return picker_.isOpen(); }, [this, &e] { (void)picker_.pointerDown(e, host_, width_, height_); },
                           [this] { afterPicker(true); });
@@ -10281,7 +10288,7 @@ namespace playground::ui
         }
         if (ab_.isOpen())
         {
-            ab_.key(e, width_, height_);
+            ab_.key(e, host_, width_, height_);
             afterAb(true);
             return true;
         }

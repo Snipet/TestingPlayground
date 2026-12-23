@@ -196,16 +196,36 @@ namespace playground::ui
         return funkgui::Cursor::pointingHand;
     }
 
+    bool ExplorerItem::sameGesture(const funkgui::PointerEvent& e) const
+    {
+        // The count alone does not say so: a press that only dismissed a menu is counted, and never comes here. JUCE
+        // counts presses less than 8 px apart, a touch's less than 25 (which a PointerEvent does not say).
+        constexpr float kApart = 25.0f;
+        return e.clicks > 1 && std::fabs(e.x - pressAt_.x) <= kApart && std::fabs(e.y - pressAt_.y) <= kApart;
+    }
+
     void ExplorerItem::pointerDown(const funkgui::PointerEvent& e, funkgui::GestureController&, funkgui::HostServices&)
     {
+        const bool again = sameGesture(e);
+        // The cross took its row away: what came up under the pointer (the next row's cross, the next section's header or
+        // its button) is not its double-click's.
+        if (again && onCross_)
+            return;
+        pressAt_ = { e.x, e.y };
+        onCross_ = false;
         if (!e.popup && scroll_.press({ e.x, e.y }, bounds_))   // the thumb drags; the track jumps, then drags
         {
             ++revision_;
             return;
         }
-        // A double-click's second press closes nothing: the row closed went, and the one under it came to the pointer.
-        if (const Hit* h = hitAt({ e.x, e.y }); h != nullptr && !(h->part == Part::close && e.clicks > 1))
+        // Nor does a double-click close: one on a row's label whose second press slips onto its cross.
+        if (const Hit* h = hitAt({ e.x, e.y }); h != nullptr && !(h->part == Part::close && again))
+        {
+            // A row's cross, or a header's (FOLDER's: Stop syncing).
+            onCross_ = h->part == Part::close
+                    || (h->part == Part::action && groups_[static_cast<std::size_t>(h->group)].action == chat::Icon::cross);
             act(*h, false);
+        }
     }
 
     void ExplorerItem::pointerDrag(const funkgui::PointerEvent& e, funkgui::GestureController&)
@@ -222,6 +242,8 @@ namespace playground::ui
 
     void ExplorerItem::doubleClick(const funkgui::PointerEvent& e, funkgui::GestureController&)
     {
+        if (onCross_ && sameGesture(e))
+            return;
         // The first click of the two has acted already (a file shown); the second renames it.
         if (const Hit* h = hitAt({ e.x, e.y }); h != nullptr && h->part == Part::row)
             act(*h, true);

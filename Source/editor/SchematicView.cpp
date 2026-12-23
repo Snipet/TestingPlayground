@@ -2178,7 +2178,10 @@ namespace playground::ui
         const funkgui::Rect card = probeCard();
         const int lane = laneAt(p);
         if (e.clicks < 2)
+        {
             onProbes_ = card.contains(p) || lane >= 0;
+            probesAt_ = p;
+        }
         if (onProbes_ && card.contains(p))
         {
             drag_ = Drag::none;
@@ -2203,6 +2206,14 @@ namespace playground::ui
             else if (!e.popup)
                 if (const int n = d_.net(pinnedProbes()[static_cast<std::size_t>(lane)]); n >= 0)
                     setSelection({}, runsOf(n));        // a lane's click selects its net (the card shows it)
+            return;
+        }
+        // The lane its first press unpinned has gone and none came down to it: nothing of the drawing there is this
+        // press's. (JUCE counts presses less than 8 px apart, a touch's less than 25; one farther off follows a press that
+        // only dismissed the chip's menu, and is the canvas's.)
+        if (onProbes_ && e.clicks > 1 && std::max(std::fabs(p.x - probesAt_.x), std::fabs(p.y - probesAt_.y)) <= 25.0f)
+        {
+            drag_ = Drag::none;
             return;
         }
         // A circuit dial's knob turns its dial; a switch's chip steps it (the Panel's gestures, the dial's own port).

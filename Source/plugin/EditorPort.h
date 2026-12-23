@@ -140,11 +140,11 @@
 //                     matched loudness on or off. keepAb() makes a side current (its files the draft: an open editor
 //                     merges them as one undo step; a version's the project open, its samples and MIDI learn's
 //                     mappings with it, as openProject() brings them: the undo gives the files back alone, so while a
-//                     sample would go that neither that version nor the project open holds, the first call refuses,
-//                     saying so, and the next keeps) and ends it; endAb() ends it as it was before: what played then
-//                     plays again, and its dials when each side had its own. A program that runs from elsewhere
-//                     (Claude's, a session loaded) ends it too (AbState::ended says so), a run at the dials endAb()
-//                     puts back. abRevision() is ab().revision, cheaply
+//                     sample would go that neither that version nor the project open holds, a call refuses, saying
+//                     which, and the next keeps, unless what would go has changed since) and ends it; endAb() ends it
+//                     as it was before: what played then plays again, and its dials when each side had its own. A
+//                     program that runs from elsewhere (Claude's, a session loaded) ends it too (AbState::ended says
+//                     so), a run at the dials endAb() puts back. abRevision() is ab().revision, cheaply
 //   chat()            the chat with Claude (ChatPort.h)
 //   windowButtons()   the Standalone's own window: its buttons over the top bar, their place, its drag (below)
 //   devices()         the Standalone's audio and MIDI devices (DevicePort.h), for the settings card; null in a host

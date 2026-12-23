@@ -301,9 +301,11 @@ namespace playground::ui
         });
     }
 
-    void DiffCard::pointerDown(funkgui::Point p, funkgui::HostServices* host, float width, float height)
+    void DiffCard::pointerDown(funkgui::Point p, funkgui::HostServices* host, float width, float height, int clicks)
     {
         const Places at = places(width, height);
+        if (clicks <= 1)
+            onOpen_ = false;                             // a new gesture
         if (!at.box.contains(p))
         {
             close();                                     // a click outside the card
@@ -320,10 +322,17 @@ namespace playground::ui
             ab_ = { project_, sides_[0], sides_[1] };
             close();
         }
-        else if (at.openLeft.contains(p) && sides_[0] != kEditor && sides_[0] != kTheirs)
-            openSide(0);
-        else if (at.openRight.contains(p) && sides_[1] != kEditor && sides_[1] != kTheirs)
-            openSide(1);
+        else if (at.openLeft.contains(p) || at.openRight.contains(p))
+        {
+            // A double-click's second press answers nothing its first asked. The count alone does not make it one: a
+            // press that only dismissed a side's menu is counted, and never comes here.
+            if (clicks > 1 && onOpen_)
+                return;
+            onOpen_ = true;
+            const int k = at.openLeft.contains(p) ? 0 : 1;
+            if (const int v = sides_[static_cast<std::size_t>(k)]; v != kEditor && v != kTheirs)
+                openSide(k);
+        }
         else if (!reading())
             (void)view_.pointerDown(p, at.view);
         ++revision_;

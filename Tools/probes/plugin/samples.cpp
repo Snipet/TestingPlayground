@@ -28,8 +28,8 @@
 //             kick, a mapping of its dial) against the editor's (a snare, the kick removed), kept without having played,
 //             and after it played (on the snare's set: no kick); each time the kick is the plugin's and the program that
 //             plays reads it, the mapping is there, the project reads unedited, and a save adds no version. A snare no
-//             version holds: the first Keep refuses, naming it and changing nothing, the next keeps; one saved in the
-//             project open: kept at once
+//             version holds: the first Keep refuses, naming it and changing nothing; a hat added since then: the next
+//             refuses too, naming both, and the one after it keeps; one saved in the project open: kept at once
 //   TARGET    compare's wav: (a target sound): a WAV on this Mac by its path, against the program that plays it,
 //             identical bits; one of the program's samples by its name the same; a 44.1 kHz file resampled to the
 //             render's 48 kHz, its spectra's centroids side by side; with a picture, a 12 s file cut to 10 s, saying so;
@@ -753,6 +753,12 @@ PROBE(plugin, samples)
         P.eq("keep.unkept_said", !port.keepAb(1, why) && why.find("no version holds the sample snare.wav") != std::string::npos ? 1 : 0, 1);
         P.eq("keep.unkept_stays", port.ab().on && port.draft().files == two && port.assets().size() == 1 && port.assets()[0].name == "snare.wav"
                                       && port.midi().mappings.empty() ? 1 : 0, 1);
+        // A sample that came after the question was in no words of it: asked again, naming both, both still there.
+        const std::string hat = writeFile(dir, "hat.wav", floatWav(hit(600), 48000)).getFullPathName().toStdString();
+        const bool added = port.addAssets({ hat }, why) == 1;
+        P.eq("keep.new_sample_said", added && !port.keepAb(1, why) && has(why, "no version holds the samples ") && has(why, "snare.wav")
+                                         && has(why, "hat.wav") && has(why, "Keep again drops them") ? 1 : 0, 1);
+        P.eq("keep.new_sample_stays", port.ab().on && port.draft().files == two && port.assets().size() == 2 ? 1 : 0, 1);
         kept("keep.not_played");
         // Again from the snare's program, version 1 played first: a side plays with the samples as they are (no kick).
         (void)port.removeAsset("kick.wav", why);

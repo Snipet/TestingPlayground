@@ -113,7 +113,9 @@
 //             RUN arms them on the new program; in host blocks of 2048 an effect's scope shows each block's newest
 //             1,024, triggered inside them (never two blocks joined), a synth's whole windows; and the Panel's going
 //             clears them; a double-click on the card acts on nothing under it, one on a wire that the card its first
-//             click brings up covers is the wire's; scrolled lanes follow the room they have
+//             click brings up covers is the wire's, one on the only lane's unpin does nothing to the drawing the lane
+//             leaves under the pointer (the selection kept, a part carried not placed); scrolled lanes follow the room
+//             they have
 //   EDIT      each kind's field (all 13 kinds and both terminals) writing the exact tokens as one undo step, its rows,
 //             the taper FMinus plays (a line's taper= before its .pot's word), a row past 64 characters left alone;
 //             E12 steps; refusals; 1M's warning; the Label tool; Show as labels (its tags overlapping nothing new);
@@ -3273,6 +3275,58 @@ PROBE(gui, schematic)
         host.tick(1);
         std::printf("probes: a double-click on a wire under the card its first click brings up: %d run, then %d of %d\n", one, v.selectedRuns(), whole);
         P.eq("probes.wire_double_click", gone && over && whole > 1 && one == 1 && v.selectedRuns() == whole && v.pinnedProbes().empty() ? 1 : 0, 1);
+    }
+    // ... one on the only lane's unpin: the lane gone, its second press is over the canvas, and still not the drawing's
+    {
+        const std::string text = libraryText("diodetone.cir");
+        pg::Draft d = draftWith(pg::cir::hostProgram("diodetone.cir", text, pg::product::kIsInstrument).text, { { "diodetone.cir", text } }, 1);
+        d.files = pg::withLibraryIncludes(d.files);
+        Rig r(d);
+        funkgui::HeadlessHost& host = *r.host;
+        funkgui::Panel& panel = *r.panel;
+        r.run();
+        r.panel->setSchematic(true);
+        host.settle();
+        SV& v = r.view();
+        frame(v, host);
+        const std::optional<cir::Pt> wire = midWire(v.drawing(), "a");
+        const funkgui::Point at = wire ? v.screenOf(*wire) : funkgui::Point{ -1.0e4f, -1.0e4f };
+        host.click(at.x, at.y);
+        // the drawing moved up, clear of the lane: a click where the lane was meets the empty canvas
+        const cir::Box all = v.drawing().bounds();
+        v.panBy(0.0f, v.canvasRect().y + 40.0f - v.screenOf({ all.x0, all.y1 }).y);
+        host.tick(2);
+        const std::string was = r.ed().text();
+        const int runs = v.selectedRuns();
+        funkgui::PointerEvent e;
+        const auto unpinTwice = [&] {                            // whether the lane was there, and the canvas is now
+            v.pinProbe("b");
+            host.tick(2);
+            const funkgui::Rect lane = v.probeLane(0);
+            e.x = lane.right() - 14.0f;                          // its unpin
+            e.y = lane.centreY();
+            e.clicks = 1;
+            panel.pointerMove(e);
+            for (; e.clicks <= 2; ++e.clicks)
+            {
+                panel.pointerDown(e);
+                panel.pointerUp(e);
+                host.tick(2);
+            }
+            e.clicks = 2;
+            panel.doubleClick(e);                                // after the release, as JUCE sends it
+            host.tick(1);
+            return lane.h > 0.0f && v.pinnedProbes().empty() && v.canvasRect().contains({ e.x, e.y }) && !v.probeCard().contains({ e.x, e.y });
+        };
+        const bool gone = unpinTwice();
+        P.eq("probes.last_unpin_keeps_selection", gone && runs == 1 && v.selectedRuns() == 1 && v.probeNet(0) == "a" && r.ed().text() == was ? 1 : 0, 1);
+        v.setTool(SV::Tool::place, cir::Kind::R);
+        const bool goneToo = unpinTwice();
+        P.eq("probes.last_unpin_places_nothing", goneToo && v.tool() == SV::Tool::place && r.ed().text() == was ? 1 : 0, 1);
+        host.tick(40);
+        host.click(e.x, e.y);                                    // a click of its own there places it
+        host.tick(1);
+        P.eq("probes.next_click_places", r.ed().text() != was ? 1 : 0, 1);
     }
     // ... the lanes scrolled to their end at the least window: with the card gone they end where their area does
     {

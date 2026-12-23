@@ -28,9 +28,15 @@
 //   KEEP     Keep B: the card closes, the status says so, the editor shows B's files and one Cmd-Z gives the files before
 //            it back (one undo step across the tabs), the project open is that version
 //   ESCAPE   opened again, Escape closes it and what played before plays again
+//   ONCE     a sample no version holds, a version without it as A: a double-click on Keep A leaves the card open, its
+//            line saying that Keep again drops the sample, the sample there; the next click keeps. The same for a held
+//            Return with that version playing: the repeats keep nothing, a Return a second later does. A Return while a
+//            side is on its way does nothing, and the next one, as soon as it lands, is a Return of its own
 //   ENDED    opened again, another program run: the card closes on its own, the status says why
 #include "Probe.h"
 #include "Reader.h"
+
+#include "Audio.h"
 
 #include "editor/AbCard.h"
 #include "editor/ExportCard.h"
@@ -51,6 +57,7 @@
 #include <juce_core/juce_core.h>
 
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <functional>
 #include <string>
@@ -435,6 +442,66 @@ PROBE(gui, ab)
         P.eq("escape.closed", !card.isOpen() && !port.ab().on ? 1 : 0, 1);
         P.eq("escape.before_plays", port.running() == v2 ? 1 : 0, 1);
         P.eq("escape.status", panel.statusText().find("A/B CLOSED") != std::string::npos ? 1 : 0, 1);
+    }
+
+    // ---- ONCE ----------------------------------------------------------------------------------------------------------
+    {
+        const juce::File in = temp.getSiblingFile(temp.getFileName() + "-in");   // beside the projects' folder, not in it
+        in.createDirectory();
+        const std::string tap = in.getChildFile("tap.wav").getFullPathName().toStdString();
+        probe::Stereo s(480);
+        for (std::size_t i = 0; i < s.size(); ++i)
+            s.l[i] = s.r[i] = 0.25f * std::sin(6.2831853f * 440.0f * static_cast<float>(i) / 48000.0f);
+        const auto asking = [&] {
+            return card.isOpen() && port.ab().on && port.assets().size() == 1
+                && card.why().find("no version holds the sample tap.wav: Keep again drops it") != std::string::npos;
+        };
+        const auto keptVersion = [&](int version) {
+            processor.settle();
+            host.tick(2);
+            host.settle();
+            return !card.isOpen() && !port.ab().on && port.assets().empty() && port.project().version == version;
+        };
+        bool ready = probe::writeWav(tap, s, 48000) && port.addAssets({ tap }, why) == 1;
+        panel.openAb(project, 2);
+        host.settle();
+        clickAt(host, card.centreOfRow(2, 0, W, H));     // A: version 1
+        ready = pump(processor, host, 20.0, [&] { return card.state().playing == 0 && card.state().pending < 0; })
+             && card.state().sides[0].version == 1 && ready;
+        const funkgui::Rect keepA = card.places(W, H).keepA;
+        host.doubleClick(keepA.centreX(), keepA.centreY());
+        host.tick(2);
+        host.settle();
+        P.eq("once.double_click_keeps_nothing", ready && asking() ? 1 : 0, 1);
+        clickAt(host, { keepA.centreX(), keepA.centreY() });
+        P.eq("once.next_click_keeps", keptVersion(1) ? 1 : 0, 1);
+
+        ready = port.addAssets({ tap }, why) == 1;
+        panel.openAb(project, 2);
+        host.settle();
+        host.keys("b");
+        int early = 0;                                   // a Return each frame until B lands: none keeps, none is held on
+        for (const auto by = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+             card.state().pending >= 0 && std::chrono::steady_clock::now() < by; ++early)
+        {
+            host.keys("return");
+            processor.poll();
+            host.tick(1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        ready = early > 0 && card.state().playing == 1 && card.state().pending < 0 && ready;
+        host.keys("return");
+        P.eq("once.return_as_it_lands", ready && asking() ? 1 : 0, 1);
+        for (int i = 0; i < 4; ++i)
+        {
+            host.tick(i == 0 ? 20 : 2);                  // the wait before the first repeat, then their rate
+            host.keys("return");
+        }
+        P.eq("once.held_return_keeps_nothing", ready && asking() ? 1 : 0, 1);
+        host.tick(60);
+        host.keys("return");
+        P.eq("once.next_return_keeps", keptVersion(2) ? 1 : 0, 1);
+        in.deleteRecursively();
     }
 
     // ---- ENDED ---------------------------------------------------------------------------------------------------------

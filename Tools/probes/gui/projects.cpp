@@ -1,4 +1,4 @@
-// PROBE name=gui.projects timeout=180
+// PROBE name=gui.projects timeout=360
 //
 // gui.projects: PROJECTS' groups (editor/ProjectBrowser.h, editor/ProjectGroups.h) and the explorer's PROJECTS grouped
 // the same way, headless over a real Processor, in a folder of the probe's own with made-up projects, to
@@ -80,6 +80,13 @@
 //             outside still closes the card
 //   ASK       with no project open and files no version holds, Open and another project's preset's Apply ask first, and
 //             open on the second press
+//   ONCE      one gesture answers no question its own first press asked: Save over a preset's name (Replace), Open over an
+//             edit (Open anyway), each by a double-click and by a held Return, and Delete by a double-click leave the
+//             card asking and everything as it was; the next click, or a Return a second later, answers. A double-click
+//             that answers is one press: none on the button that moved under it. A row's menu's Delete and Open the
+//             same: the click or the Return that chose them goes on to the card and answers nothing, one later does. A
+//             click that the host counts as a second one because the one before it only dismissed a menu presses its
+//             button all the same. GIT's Disconnect... the same as Delete, over a link written by hand (no git runs)
 //   READS     PROJECTS and EXPORT read the store's cache: a project another process wrote (a version more, then its
 //             author) is read by the store's Reader alone, none on the message thread, and shows once read (its new
 //             version first in PROJECTS; EXPORT's fields filled, then nothing written as it closes)
@@ -90,6 +97,7 @@
 #include "editor/DiffCard.h"
 #include "editor/Explorer.h"
 #include "editor/ExportCard.h"
+#include "editor/GitCard.h"
 #include "editor/Panel.h"
 #include "editor/ProjectBrowser.h"
 #include "editor/ProjectGroups.h"
@@ -111,8 +119,10 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <functional>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1605,6 +1615,170 @@ PROBE(gui, projects)
             host.tick(4);
             P.eq(row + "_then_opens", !b.isOpen() && port.project().name == "Sketch 2" ? 1 : 0, 1);
         }
+    }
+
+    // ---- ONCE: one gesture answers no question its own first press asked --------------------------------------------------
+    {
+        std::string why;
+        pg::SavedVersion saved;
+        const auto level = [&](float v) { processor.getParameters()[0]->setValueNotifyingHost(pg::normOf(processor.control(0), v)); };
+        const auto kept = [&] {                          // the one preset's level, as its project's file has it
+            const std::optional<pg::projectstore::Project> p = pg::projectstore::load("Once", &why);
+            return p && p->presets.size() == 1 && !p->presets[0].dials.empty() ? p->presets[0].dials[0].value : -1.0f;
+        };
+        const auto twice = [&](funkgui::Point p) {
+            host.doubleClick(p.x, p.y);
+            host.tick(2);
+            host.settle();
+        };
+        const auto middle = [](const funkgui::Rect& r) { return funkgui::Point{ r.centreX(), r.centreY() }; };
+        const auto heldReturn = [&] {
+            host.keys("return");
+            for (int i = 0; i < 4; ++i)
+            {
+                host.tick(i == 0 ? 20 : 2);              // the wait before the first repeat, then their rate
+                host.keys("return");
+            }
+        };
+        level(0.25f);
+        P.eq("once.setup", port.saveVersion("Once", saved, why) && port.savePreset("Warm", why) && std::fabs(kept() - 0.25f) < 1.0e-4f ? 1 : 0, 1);
+        // Save over the preset's name: Replace is asked, the preset as it was.
+        level(0.75f);
+        for (const bool key : { true, false })
+        {
+            panel.openProjects(true);
+            host.settle();
+            host.keys("cmd+a");
+            typeText(host, "Warm");
+            if (key)
+                heldReturn();
+            else
+                twice(middle(b.places(W, H).save));
+            P.eq(key ? "once.held_return_replaces_nothing" : "once.double_save_replaces_nothing",
+                 b.isOpen() && b.saveLabel() == "Replace" && std::fabs(kept() - 0.25f) < 1.0e-4f ? 1 : 0, 1);
+            if (key)
+            {
+                b.close();
+                host.settle();
+            }
+        }
+        drive.clickRect(b.places(W, H).save);
+        P.eq("once.next_click_replaces", !b.isOpen() && std::fabs(kept() - 0.75f) < 1.0e-4f ? 1 : 0, 1);
+        // Open over an edit: Open anyway is asked, the editor's text as it was.
+        panel.editor().setCaret(panel.editor().endPos());
+        panel.editor().insert("// no version holds this\n");
+        host.tick(2);
+        const std::string mine = panel.editor().text();
+        for (const bool key : { false, true })
+        {
+            panel.openProjects();
+            host.settle();
+            drive.clickName("Sketch 2");
+            if (key)
+                heldReturn();
+            else
+                twice(middle(b.places(W, H).open));
+            P.eq(key ? "once.held_return_opens_nothing" : "once.double_open_opens_nothing",
+                 b.isOpen() && b.openLabel() == "Open anyway" && port.project().name == "Once" && panel.editor().text() == mine ? 1 : 0, 1);
+            if (!key)
+            {
+                b.close();
+                host.settle();
+            }
+        }
+        host.tick(60);
+        host.keys("return");
+        processor.settle();
+        host.tick(4);
+        host.settle();
+        P.eq("once.next_return_opens", !b.isOpen() && port.project().name == "Sketch 2" ? 1 : 0, 1);
+        // Delete: asked, the project there. The answer's own double-click, at the button's right end, is one press: Import...
+        // comes to the pointer as Delete it is Delete again.
+        panel.openProjects();
+        host.settle();
+        drive.clickName("Ask 4");
+        twice(middle(b.places(W, H).remove));
+        P.eq("once.double_delete_deletes_nothing", b.isOpen() && b.removeLabel() == "Delete it" && b.rowOf("Ask 4") >= 0
+                                                       && pg::projectstore::exists("Ask 4") ? 1 : 0, 1);
+        const funkgui::Rect it = b.places(W, H).remove;
+        const funkgui::Point end{ it.right() - 4.0f, it.centreY() };
+        twice(end);
+        std::printf("once: %s\n", b.why().c_str());
+        P.eq("once.next_click_deletes", !pg::projectstore::exists("Ask 4") && b.places(W, H).importIt.contains(end) ? 1 : 0, 1);
+        P.eq("once.answer_is_one_press", b.isOpen() && b.why() == "Deleted \"Ask 4\"." ? 1 : 0, 1);
+        // A row's menu's Delete: the second press of the double-click that chose it comes to the card, the first counted
+        // here, on Delete it. It answers nothing; a click later does.
+        drive.clickName("Ask 1", ctrl());
+        const bool picked = host.chooseMenuItem("Delete");
+        const funkgui::Point deleteIt = middle(b.places(W, H).remove);
+        host.click(deleteIt.x, deleteIt.y);
+        P.eq("once.menu_delete_deletes_nothing", picked && b.isOpen() && b.removeLabel() == "Delete it" && b.rowOf("Ask 1") >= 0
+                                                     && pg::projectstore::exists("Ask 1") ? 1 : 0, 1);
+        host.tick(60);
+        host.click(deleteIt.x, deleteIt.y);
+        host.settle();
+        P.eq("once.menu_next_click_deletes", b.isOpen() && !pg::projectstore::exists("Ask 1") ? 1 : 0, 1);
+        // A row's menu's Open over an edit, chosen by a Return held on: its repeats come to the card and open nothing.
+        b.close();
+        host.settle();
+        panel.editor().setCaret(panel.editor().endPos());
+        panel.editor().insert("// nor this\n");
+        host.tick(2);
+        const std::string edited = panel.editor().text();
+        panel.openProjects();
+        host.settle();
+        drive.clickName("Once", ctrl());
+        const bool opened = host.chooseMenuItem("Open");
+        for (int i = 0; i < 4; ++i)
+        {
+            host.tick(i == 0 ? 20 : 2);
+            host.keys("return");
+        }
+        P.eq("once.menu_held_return_opens_nothing", opened && b.isOpen() && b.openLabel() == "Open anyway" && port.project().name == "Sketch 2"
+                                                        && panel.editor().text() == edited ? 1 : 0, 1);
+        // The order's menu dismissed by a click on Open, which the menu keeps for itself, then Open clicked at once: the
+        // host counts two, and this one is the button's first.
+        drive.clickName("Once");                         // a choice: nothing asked any more
+        drive.clickRect(b.places(W, H).sort);
+        const bool dismissed = host.cancelMenu();
+        funkgui::PointerEvent second;
+        second.x = b.places(W, H).open.centreX();
+        second.y = b.places(W, H).open.centreY();
+        second.clicks = 2;
+        const auto press = [&] {
+            panel.pointerDown(second);
+            panel.pointerUp(second);
+            panel.doubleClick(second);
+            host.tick(2);
+        };
+        const bool unasked = b.openLabel() == "Open";
+        press();
+        P.eq("once.click_after_a_menu_acts", dismissed && unasked && b.isOpen() && b.openLabel() == "Open anyway" ? 1 : 0, 1);
+        second.clicks = 3;                               // its own double-click's second press: nothing
+        press();
+        P.eq("once.click_after_a_menu_is_one_press", b.isOpen() && b.openLabel() == "Open anyway" && panel.editor().text() == edited ? 1 : 0, 1);
+        b.close();
+        host.settle();
+        // GIT's Disconnect..., on a project linked by hand: asked, the link there. Its answer's double-click is one press:
+        // Add from Git... comes in the button's place.
+        pg::projectstore::Link link;
+        link.id = pg::projectstore::idOf("Ask 2", &why);
+        link.folder = "Ask 2-0a1b2c3d";
+        link.remote = "https://example.com/me/ask.git";
+        const bool linked = !link.id.empty() && pg::projectstore::setLink(link, &why);
+        panel.openGit("Ask 2");
+        host.settle();
+        const pg::ui::GitCard& git = panel.gitCard();
+        const funkgui::Point disconnect = git.centreOf(pg::ui::GitCard::Button::disconnect, W, H);
+        twice(disconnect);
+        P.eq("once.double_disconnect_keeps_link", linked && git.isOpen() && git.asking() && git.link().linked
+                                                      && pg::projectstore::linkOf(link.id).has_value() ? 1 : 0, 1);
+        twice(disconnect);
+        std::printf("once: %s\n", git.line().c_str());
+        P.eq("once.next_click_disconnects", git.isOpen() && !git.link().linked && git.mode() == pg::ui::GitCard::Mode::project
+                                                && !pg::projectstore::linkOf(link.id).has_value() ? 1 : 0, 1);
+        host.keys("escape");
+        host.settle();
     }
 
     pg::projectstore::setDirectoryForTests({});

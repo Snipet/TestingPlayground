@@ -40,7 +40,7 @@
 // the tabs, the LIBRARY and EXAMPLES menus and the presets' card do. The card itself, its title and its fold button
 // are the Panel's; folded, the explorer is away (EditorPort::explorerOpen, in the session). The list scrolls as the
 // code does (Scroll.h: the wheel, a thumb that drags); every row is a button to a screen reader, every section header
-// a toggle.
+// a toggle. A double-click on a cross is one press of it: its row gone, nothing that came up in its place is pressed.
 #pragma once
 
 #include "editor/ChatStyle.h"
@@ -167,6 +167,8 @@ namespace playground::ui
         int groupOf(Section s) const;
         const Hit* hitAt(funkgui::Point p) const;
         void act(const Hit& h, bool twice);
+        // A press (or a double-click's event) of the same gesture as the press before it here.
+        bool sameGesture(const funkgui::PointerEvent& e) const;
 
         uint32_t base_;
         Hooks hooks_;
@@ -178,6 +180,8 @@ namespace playground::ui
         float contentH_ = 0.0f;
         Scroll scroll_;                               // its content: the list's height; its view: the item's
         funkgui::Point pointer_{ -1.0e4f, -1.0e4f };
+        funkgui::Point pressAt_{ -1.0e4f, -1.0e4f };  // the last press that came here, and whether it was on a cross: its
+        bool onCross_ = false;                        // double-click then ends with it, whatever comes under the pointer
         bool hidden_ = false;
         uint32_t revision_ = 1;
     };

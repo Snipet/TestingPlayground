@@ -130,7 +130,7 @@ namespace playground
         }
         ab_.st.sides[i] = std::move(side);
         ab_.request[i] = ab_.program[i] = 0;
-        ab_.told[i] = false;
+        ab_.told[i].clear();
         return true;
     }
 
@@ -452,10 +452,11 @@ namespace playground
         }
         d.active = std::clamp(ab_.active[i], 0, static_cast<int>(d.files.size()) - 1);
         // The version's samples take the place of the editor's, which no undo gives back: one that neither the version
-        // nor the project open holds is said first, and goes when asked again (as an open asks over the changes).
-        if (const std::string lost = kept.version > 0 && !ab_.told[i] ? abUnkept(ab_.samples[i]) : std::string(); !lost.empty())
+        // nor the project open holds is said first, and goes when asked again (as an open asks over the changes); one
+        // that came since then is said too.
+        if (const std::string lost = kept.version > 0 ? abUnkept(ab_.samples[i]) : std::string(); !lost.empty() && lost != ab_.told[i])
         {
-            ab_.told[i] = true;
+            ab_.told[i] = lost;
             why = lost;
             return false;
         }

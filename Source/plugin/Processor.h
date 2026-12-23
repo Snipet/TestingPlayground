@@ -766,7 +766,8 @@ namespace playground
             std::array<uint64_t, 2> request{}, program{};
             Sources beforeFiles;
             uint64_t beforeProgram = 0;
-            std::array<bool, 2> told{};                          // each side: Keep has said which samples it drops
+            std::array<std::string, 2> told;                     // each side: the samples Keep has said it drops, in
+                                                                 // its words ("": none)
             std::vector<projectstore::Dial> beforeDials;
             std::vector<uint64_t> requests;
             uint64_t seenRequest = 0;

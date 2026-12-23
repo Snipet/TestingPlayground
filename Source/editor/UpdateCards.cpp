@@ -224,7 +224,9 @@ namespace playground::ui
 
     bool OfferCard::a11yAction(uint32_t id, funkgui::A11yAction a, float width, float height)
     {
-        if (!open_ || (a != funkgui::A11yAction::press && a != funkgui::A11yAction::focus))
+        // A line that ticks gets the toggle alone, never a press.
+        const bool press = a == funkgui::A11yAction::press || a == funkgui::A11yAction::toggle;
+        if (!open_ || (!press && a != funkgui::A11yAction::focus))
             return false;
         const Places at = places(width, height);
         const funkgui::Rect* r = id == kA11yBase + 1 ? &at.factory
@@ -234,7 +236,7 @@ namespace playground::ui
                                                      : nullptr;
         if (r == nullptr)
             return false;
-        if (a == funkgui::A11yAction::press)
+        if (press)
             pointerDown({ r->centreX(), r->centreY() }, width, height);
         return true;
     }

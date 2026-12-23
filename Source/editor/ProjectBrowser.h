@@ -38,6 +38,9 @@
 //               opened first when it is not the one open). When the editor's files have changes no version holds, a
 //               second click: Open anyway
 //   Delete      the chosen project, version or preset (a second click: Delete it)
+//               One gesture answers no question it asked: a double-click's second press on the buttons is the first's,
+//               and a held Return's repeats answer nothing; nor does the one that chose Open or Delete in a row's menu,
+//               whose second press or repeats come to the card
 //   Import...   a .zip or a .fmpack another playground exported, a bundle too (the Panel's chooser), each project of
 //               it a project of its own here
 //   Export...   the chosen project's info and its export (the Panel's EXPORT card, ExportCard.h); with several chosen,
@@ -317,6 +320,9 @@ namespace playground::ui
         std::vector<std::string> categoryFor_;
         std::string nameBefore_;                         // the field before it named a category
         Ask ask_ = Ask::none;                            // what the next click on that button does
+        double enterAt_ = -1.0e9;                        // when Return last came (or a menu asked), by the host's clock
+        double askedAt_ = -1.0e9;                        // when a row's menu last asked a question
+        bool onButtons_ = false;                         // the gesture's presses reached the buttons (pointerDown)
         std::string why_;                                // the line under the field
         std::string notice_;
         bool import_ = false;

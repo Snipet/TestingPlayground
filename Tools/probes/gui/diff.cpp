@@ -33,7 +33,9 @@
 //   KEYS     Tab the next pill
 //   A11Y     the sides as combo boxes, the swap, the change buttons, the pills; its ids in a range of their own; a
 //            screen reader moving over them presses nothing
-//   OPENS    Open v1 over the editor's changes asks first (Open anyway), the second click opens it and closes the card
+//   OPENS    Open v1 over the editor's changes asks first (Open anyway), a double-click's second press answering nothing
+//            (the editor as it was); the next click opens it and closes the card. A click that the host counts as a second
+//            one because the one before it only dismissed a side's menu presses the button all the same
 //   AB       A/B... closes it and starts A/B with these two sides
 //   READING  a file another rewrote: "Reading version 1..." in the view's place, nothing read whole on this thread,
 //            then the diff once the Reader has read it
@@ -554,8 +556,37 @@ PROBE(gui, diff)
     {
         panel.openCompare(project, 1, 2);
         readBoth();
-        clickAt(host, mid(card.places(W, H).openLeft));
+        const pg::Sources mine = port.draft().files;
+        // The left side's menu dismissed by a click on Open v1, which the menu keeps for itself, then Open v1 clicked at
+        // once: the host counts two, and this one is the button's first; the next of the gesture is its second.
+        {
+            const pg::ui::DiffCard::Places at = card.places(W, H);
+            clickAt(host, mid(at.left));
+            const bool dismissed = host.cancelMenu();
+            funkgui::PointerEvent e;
+            e.x = mid(at.openLeft).x;
+            e.y = mid(at.openLeft).y;
+            for (e.clicks = 2; e.clicks <= 3; ++e.clicks)
+            {
+                panel.pointerDown(e);
+                panel.pointerUp(e);
+                host.tick(2);
+            }
+            P.eq("opens.click_after_a_menu", dismissed && card.isOpen() && card.why().find("Open anyway") != std::string::npos
+                                                 && port.draft().files == mine ? 1 : 0, 1);
+        }
+        host.keys("escape");
+        panel.openCompare(project, 1, 2);                // afresh: nothing asked
+        readBoth();
+        P.eq("opens.afresh", card.isOpen() && card.why().empty() ? 1 : 0, 1);
+        {
+            const funkgui::Point at = mid(card.places(W, H).openLeft);
+            host.doubleClick(at.x, at.y);
+            host.tick(2);
+            host.settle();
+        }
         P.eq("opens.asks", card.isOpen() && card.why().find("Open anyway") != std::string::npos ? 1 : 0, 1);
+        P.eq("opens.double_click_opens_nothing", port.project().version == 2 && port.project().edited && port.draft().files == mine ? 1 : 0, 1);
         clickAt(host, mid(card.places(W, H).openLeft));
         processor.settle();
         host.tick(2);

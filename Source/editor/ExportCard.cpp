@@ -795,8 +795,10 @@ namespace playground::ui
     bool ExportCard::a11yAction(uint32_t id, funkgui::A11yAction a, float width, float height)
     {
         const bool field = id == kDescriptionId || id == kAuthorId || id == kTagsId;
-        if (a != funkgui::A11yAction::press && !(a == funkgui::A11yAction::focus && field))
-            return false;                                // a focus takes a field and presses nothing (Items.h)
+        // A tick (Every version, a category, a genre) gets the toggle alone, never a press. A focus takes a field and
+        // presses nothing (Items.h).
+        if (a != funkgui::A11yAction::press && a != funkgui::A11yAction::toggle && !(a == funkgui::A11yAction::focus && field))
+            return false;
         const Places at = places(width, height);
         const auto at_ = [](const funkgui::Rect& r) { return funkgui::Point{ r.centreX(), r.centreY() }; };
         if (readOnly_ && field)

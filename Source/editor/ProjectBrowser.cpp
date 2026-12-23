@@ -569,6 +569,12 @@ namespace playground::ui
         const auto choice = [&](int k) -> const std::string* {
             return k >= kChoice && k - kChoice < static_cast<int>(choices.size()) ? &choices[static_cast<std::size_t>(k - kChoice)] : nullptr;
         };
+        // The click or the Return that chose the item may go on, to the card now (the menu, a window of its own, has
+        // gone): neither its second press nor its repeats answer what it asked.
+        const auto asked = [this] {
+            if (ask_ != Ask::none && host_ != nullptr)
+                askedAt_ = enterAt_ = host_->nowSeconds();
+        };
         switch (m)
         {
             case Menu::version:
@@ -595,6 +601,7 @@ namespace playground::ui
                     focus_ = L::projects;                // its newest version
                     ask_ = Ask::none;                    // a question asked before is not this command's
                     openChosen();
+                    asked();
                 }
                 else if (id == kStarItem)
                 {
@@ -611,6 +618,7 @@ namespace playground::ui
                     focus_ = L::projects;
                     ask_ = Ask::none;                    // one asked for a version or a preset is not the project's
                     remove();                            // asks first: Delete it does
+                    asked();
                 }
                 else if (id == kNewCategory)
                     startCategory(names, {});
@@ -1652,6 +1660,8 @@ namespace playground::ui
         pressRow_ = -1;
         chooseOnUp_ = false;
         dragging_ = false;
+        if (e.clicks <= 1)
+            onButtons_ = false;                          // a new gesture
         if (!at.box.contains(p))
         {
             close();                                     // as Close does; the Panel drops the press
@@ -1800,6 +1810,17 @@ namespace playground::ui
                 }
                 return;
             }
+        // A double-click's second press on the buttons is the first one's: it answers no question that one asked (Delete
+        // it, Open anyway, Replace, Add version), nor presses a button that moved under it as the words changed. The
+        // count alone does not make it one: a press that only dismissed a menu is counted, and never comes here.
+        if (e.clicks > 1 && onButtons_)
+            return;
+        // A question a row's menu asked is up this long before a press here answers it: a double-click on the menu's
+        // Delete counts as one press here.
+        constexpr double kUp = 0.5;
+        if (ask_ != Ask::none && host != nullptr && host->nowSeconds() - askedAt_ < kUp)
+            return;
+        onButtons_ = true;
         if (at.save.contains(p))
             save();
         else if (at.open.contains(p))
@@ -2018,6 +2039,14 @@ namespace playground::ui
             pressNote();                                 // FACTORY's note's action, reached by the keys
         else if (e.key == Key::enter)
         {
+            // A key's event does not say it is a repeat: held, they come closer together than this (about half a second
+            // before the first). They answer no question the first asked.
+            constexpr double kHeld = 0.75;
+            const double now = host != nullptr ? host->nowSeconds() : 0.0;
+            const bool held = host != nullptr && now - enterAt_ < kHeld;
+            enterAt_ = now;
+            if (held && ask_ != Ask::none)
+                return;
             const bool none = focus_ == L::projects ? chosenName_.empty() : chosen_[idx(focus_)] < 0;   // one folded away counts
             if (categoryMode_ || typed_ || none)
                 save();

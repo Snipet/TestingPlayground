@@ -124,7 +124,8 @@
 //             cancelled writing nothing; a press on the card's edge keeps it, a double-click outside closes it and
 //             reaches nothing under it; Import... (an open chooser) adds it as a project of its own, chosen; a factory
 //             project's EXPORT is read-only (a click or a key changes none of its info), writes its package, and Done
-//             closes it
+//             closes it; a screen reader's toggle on Every version, each category and each genre ticks it, and again
+//             unticks it
 //   KEYS      Escape leaves the editor, after which Tab moves the focus ring (and no key reaches the text)
 //   FROZEN    blocks played with no dial moving until the frozen copy plays (one wait; the freezer's delay a quarter
 //             second): the top bar shows the snowflake (drawn, left of the load, clear of the CODE / PANEL switch, its
@@ -151,6 +152,7 @@
 //             PROJECTS the frame the status's notice runs out in
 #include "FactorySet.h"
 #include "Probe.h"
+#include "Reader.h"
 
 #include "editor/CodeAssist.h"
 #include "editor/DisplayItem.h"
@@ -1915,6 +1917,11 @@ PROBE(gui, dump)
             pg::ui::ExportCard& card = panel.exportCard();
             P.eq("export.opens", card.isOpen() && !browser.isOpen() && card.project() == "My Patch" ? 1 : 0, 1);
             const pg::ui::ExportCard::Places spots = card.places(W, H);
+            // A screen reader's ticks, there and back: Every version, the categories and the genres.
+            const probe::Ticks ticks = probe::toggleEvery(host, panel, pg::ui::ExportCard::kA11yBase);
+            P.eq("export.a11y_ticks", ticks.items, static_cast<int>(1 + spots.categories.size() + spots.genres.size()));
+            P.eq("export.a11y_ticks_turn", ticks.turned, ticks.items);
+            P.eq("export.a11y_ticks_back", card.isOpen() && card.info().category.empty() && card.info().genres.empty() ? 1 : 0, 1);
             click(spots.description);
             host.setClipboard("A patch for the probe, bright and short.");   // pasted: the keys' list takes no comma
             host.keys("cmd+v");

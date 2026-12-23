@@ -13,8 +13,9 @@
 //   Dials     the same for both, or each its own (a version's saved ones, Current's as they were)
 //   Match     the louder side turned down to the quieter's loudness (measured offline: AbMatch.h), and by how much
 //   Keep A, Keep B   that side made current: its files the editor's (one undo step), a version's the project open
-//             (Return keeps the side that plays); refused once, the foot's line saying so, while a sample would go
-//             that no version holds
+//             (Return keeps the side that plays); refused, the foot's line naming it, while a sample would go that no
+//             version holds, the next Keep keeping it unless what would go has changed since (the same gesture never
+//             answers it: a double-click's second press and a held Return's repeats keep nothing)
 //   Close     or Escape: back to what played before
 // An editor opened while an A/B is on (the window closed and opened again) shows its card at once (attach).
 // While it is open it takes every pointer event and key. The A/B is the processor's: the card shows it (its revision
@@ -75,11 +76,11 @@ namespace playground::ui
         };
         Places places(float width, float height) const;
 
-        void pointerDown(funkgui::Point p, float width, float height);
+        void pointerDown(funkgui::Point p, float width, float height, int clicks = 1);
         void pointerDrag(funkgui::Point p, float width, float height);   // a thumb's drag, while pressed
         void pointerUp();
         void wheel(const funkgui::WheelEvent& e, float width, float height);
-        void key(const funkgui::KeyEvent& e, float width, float height);
+        void key(const funkgui::KeyEvent& e, funkgui::HostServices* host, float width, float height);
         funkgui::Cursor cursor(funkgui::Point p, float width, float height) const;
         void draw(funkgui::Canvas& c, const funkgui::Theme& th, float width, float height, funkgui::Point pointer,
                   bool hasPointer) const;
@@ -136,6 +137,8 @@ namespace playground::ui
         Sources diffA_, diffB_;                          // the sides the diff is of
         Scroll list_;                                    // its offset kept (listScroll)
         std::string why_;                                // the line at the foot: what went wrong
+        double enterAt_ = -1.0e9;                        // when Return last kept a side or tried to, or a repeat of it
+                                                         // came, by the host's clock
         std::string notice_;
         uint32_t revision_ = 0;
     };

@@ -48,7 +48,9 @@
 //             each) presses none: the files, the tab shown, the sections, the chat, the view and the project as they were
 //   ASSETS    none at first, its header's + a chooser of WAV, AIFF and FLAC files, those chosen its rows (a name and
 //             its length), a file dropped on the panel one more (its name tidied), the one the program that plays reads
-//             ticked, its cross removing one, and a double-click on it one too, not the next that came under it
+//             ticked, its cross removing one, and a double-click on it one too, not the next that came under it; one on
+//             the last sample's cross with FOLDER on leaves FOLDER's own cross, which comes up in its place, alone, and
+//             one on that cross turns FOLDER off, its section still open
 //   NARROW    at the least size with the chat open there is no room for it: it is away (still open in the session),
 //             the program's card keeps kProgramMinW; its button folds the chat and shows it; the chat opened again,
 //             away again; at the default size it shows
@@ -699,16 +701,14 @@ PROBE(gui, explorer)
         host.settle();
         clickAt(host, ex.centreOfClose(S::assets, 1));
         P.eq("assets.cross_removes", ex.rows(S::assets) == 2 && find(ex, S::assets, "snare.wav") < 0 ? 1 : 0, 1);
-        // A double-click on the first one's cross, with the frames between its presses that bring the next row up.
-        if (const auto r = ex.centreOfRow(S::assets, 0))
-            host.move(r->x, r->y);
-        host.settle();
-        const std::optional<funkgui::Point> cross = ex.centreOfClose(S::assets, 0);
-        if (cross)
-        {
+        // A double-click, with the frames between its presses that bring what is under the row up.
+        const auto twice = [&](const std::optional<funkgui::Point>& p) {
+            if (!p)
+                return;
             funkgui::PointerEvent e;
-            e.x = cross->x;
-            e.y = cross->y;
+            e.x = p->x;
+            e.y = p->y;
+            panel.pointerMove(e);
             e.clicks = 1;
             panel.pointerDown(e);
             panel.pointerUp(e);
@@ -718,8 +718,23 @@ PROBE(gui, explorer)
             panel.pointerUp(e);
             panel.doubleClick(e);
             host.tick(4);
-        }
+        };
+        const std::optional<funkgui::Point> cross = ex.centreOfClose(S::assets, 0);
+        twice(cross);
         P.eq("assets.double_click_removes_one", cross.has_value() && ex.rows(S::assets) == 1 && port.assets().size() == 1 ? 1 : 0, 1);
+        // The last one's, with FOLDER on: its header's cross (Stop syncing) comes up in the row's place.
+        std::string why;
+        const bool two = port.addAssets({ snare.getFullPathName().toStdString() }, why) == 1 && port.setFolderSync(true, why);
+        host.tick(4);
+        host.settle();
+        const std::optional<funkgui::Point> last = ex.centreOfClose(S::assets, 1);
+        twice(last);
+        const std::optional<funkgui::Point> stop = ex.centreOfAction(S::folder);
+        P.eq("assets.folder_cross_under", two && last && stop && std::fabs(stop->x - last->x) < 11.0f && std::fabs(stop->y - last->y) < 11.0f ? 1 : 0, 1);
+        P.eq("assets.double_click_keeps_folder", port.assets().size() == 1 && port.folder().on && ex.sectionOpen(S::folder) ? 1 : 0, 1);
+        // FOLDER's own: off, once, and nothing of the header it leaves there.
+        twice(stop);
+        P.eq("assets.double_click_folder_off", !port.folder().on && ex.sectionOpen(S::folder) ? 1 : 0, 1);
     }
 
     pg::projectstore::setDirectoryForTests({});
