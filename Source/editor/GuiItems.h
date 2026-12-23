@@ -97,6 +97,7 @@ namespace playground::ui
               menuHost_(std::move(menuHost)) {}
 
         GuiValue& value() noexcept { return value_; }
+        const GuiValue& value() const noexcept { return value_; }
         // Its element (its kind, size, direction and style), its cell, the panel's area, whether it is on the panel,
         // and its colour (its own, else the panel's accent, else "").
         void place(const GuiNode& node, const funkgui::Rect& cell, const funkgui::Rect& area, bool shown,
@@ -130,6 +131,8 @@ namespace playground::ui
         }
         bool midiMarked() const noexcept { return midiMapped_; }
         bool midiLearning() const noexcept { return midiLearning_; }
+        bool menuOpenNow() const { return kind_ == GuiKind::menu && menuOpen_ && menuOpen_(menuBox()); }   // its list is open
+        void letGo() noexcept { dragging_ = false; }     // its slot is another dial's now: a drag on it moves nothing more
         // Where its mark goes: a knob's at its cell's right edge level with its face's top (under a label on top), clear
         // of the face; another kind's at its cell's top right.
         funkgui::Point midiMarkAt() const noexcept;
@@ -163,7 +166,6 @@ namespace playground::ui
         void drawSlider(funkgui::Canvas& c, const funkgui::Theme& th, bool hot) const;
         void openMenu(funkgui::GestureController& g, funkgui::HostServices& h);
         bool openMenuFromHost(funkgui::GestureController& g);   // a menu control's, from menuHost_: false when none
-        bool menuOpenNow() const { return kind_ == GuiKind::menu && menuOpen_ && menuOpen_(menuBox()); }
         float sliderValueAt(funkgui::Point p) const;
 
         GuiValue value_;
@@ -196,12 +198,18 @@ namespace playground::ui
     public:
         explicit GuiXyItem(uint32_t id) : id_(id) {}
 
-        // Its parameters (the controls' values of its x and y slots: they change with the program), null for none.
+        // Its parameters (the controls' values of its x and y slots: they change with the program), null for none. A
+        // press is over the parameters it began on: with others, its drag moves nothing more.
         void bind(GuiValue* x, GuiValue* y)
         {
+            if (x != vx_ || y != vy_)
+                letGo();
             vx_ = x;
             vy_ = y;
         }
+        bool writes(const GuiValue& v) const noexcept { return &v == vx_ || &v == vy_; }
+        bool dragging() const noexcept { return dragging_; }
+        void letGo() noexcept { dragging_ = false; }
         void place(const GuiNode& node, const funkgui::Rect& cell, const funkgui::Rect& area, bool shown,
                    const std::string& color);
         funkgui::Rect pad() const;               // its square, under its label
@@ -395,6 +403,10 @@ namespace playground::ui
         void press(const funkgui::PointerEvent& e, funkgui::GestureController& g);
         void drag(const funkgui::PointerEvent& e, funkgui::GestureController& g);
         void release();                                  // the gesture ends (a release, the element hidden)
+        // The slots whose gesture is open (slotBit); and those of `slots` other dials' now (a program landed): their
+        // gestures end with nothing written there, and what else is pressed ends as at a release.
+        uint64_t held() const noexcept;
+        void letGo(uint64_t slots);
         void leave();                                    // the editor going: the gesture ends, and hover= goes low
         void doubleClick(funkgui::GestureController& g);
         bool wheel(const funkgui::WheelEvent& e, funkgui::GestureController& g, double now);

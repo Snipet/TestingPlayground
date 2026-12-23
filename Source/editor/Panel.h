@@ -716,6 +716,23 @@ namespace playground::ui
         bool moveFocus(int dir);
         void setFocus(int item);
         void refresh(double nowSec);                     // the port's status, draft and dials, when they changed
+        // What the user holds or has open on a dial is that dial's, by its name: its drag, a wheel's burst, a pad's or a
+        // pointer element's press, its MIDI menu, a .gui dropdown's list. A program that lands with another dial in the
+        // slot ends each there (letGo, as refresh() takes the program's dials), one end for each gesture begun; a dial of
+        // the same name goes on in the hand. What the hand wrote in the slot since the new program took its dials
+        // (CompileStatus::carry, made just before its first block; the status comes after it) was the old dial's: the
+        // slot takes the value the carry gives it. A drag, a release, the wheel and a menu's answer take a program that
+        // landed since the last frame first (takeLanded), so none of them writes over it.
+        void letGo(const Controls& next, const DialCarry& carry);
+        void takeLanded();
+        uint64_t heldSlots() const;                      // the slots a drag, a burst or a press writes (slotBit)
+        void noteHeld();                                 // their values as the hand left them (handed_)
+        funkgui::ParamPort* portOf(int slot) const;      // a slot's port, null for none
+        std::array<float, kMaxControls> handed_{};
+        bool burstOver_ = false;                         // the wheel's burst went with its dial: the rest of it (each
+        double burstAt_ = 0.0;                           // event within kWheelIdle of the last) turns nothing else
+        int dialMenuSlot_ = -1;                          // the dial menu opened last: its slot, its request (menuSerial_)
+        uint32_t dialMenuSerial_ = 0;
         void openExamples();
         void openLibrary();
         uint32_t nextSeed();                             // RANDOM's: from the clock and a count
@@ -1142,6 +1159,15 @@ namespace playground::ui
         uint64_t seenStatus_ = 0, seenDraft_ = 0;
         uint64_t syncedFiles_ = 0;                       // the files' revision last given to the port
         Draft given_;                                    // the port's draft as the editor last gave or merged it
+        // Typing stays in the file typed in: while the user types in the editor (its last key less than kTypingHold
+        // seconds ago, or a tab's name or a part's field open) a draft that shows another file (the one Claude edited)
+        // leaves the tab shown; that file (asked_) shows once they pause, unless they went to another tab since
+        // (askedOver_: the one they typed in).
+        static constexpr double kTypingHold = 2.0;
+        double typedAt_ = -1.0e9;                        // the editor's last key (the host's clock)
+        std::string asked_, askedOver_;
+        bool typing() const;
+        void showAsked();
         bool pushedFiles_ = false;                       // ... by a schematic gesture since the last refresh
         bool edited_ = false;                            // the files differ from the program's that plays
         Sources running_;                                // the files of the program that plays, as statuses say them

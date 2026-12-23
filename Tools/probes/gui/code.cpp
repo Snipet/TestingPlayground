@@ -91,7 +91,8 @@
 //             scrolling it both ways (a trackpad's sideways stroke too) and a plain wheel over the text not, the bar under
 //             the pointer and its drag, the chevrons stepping a tab, the files dropdown (every file, the shown one
 //             checked; a choice showing it), Ctrl-Tab and Ctrl-Shift-Tab wrapping, a double-click renaming a tab and its
-//             close box closing one, the +, the IR tab and the dropdown never moving as it scrolls
+//             close box closing one, the +, the IR tab and the dropdown never moving as it scrolls; a file removed
+//             while the dropdown is open: the choice shows the file of its name, or nothing when that is the one gone
 //   SIZE      the text size, this machine's preference: Cmd-=, Cmd-+, Cmd-- and Cmd-0 step it through 9, 10, 11, 12, 13,
 //             14, 16, 18, 20, 24 px, stopping at 9 and 24 (the keys still taken there), every file tab drawn in it, the
 //             row height round(px * 1.4); the line at the text's top and the caret where they were; the status line's
@@ -123,6 +124,14 @@
 //             bar's number goes on across a merge
 //   MERGED    a draft that changes lines above and below the caret: the caret stays in its line, the text the draft's;
 //             Cmd-Z gives the text, the caret and a selection back, and the next key adds itself alone
+//   TYPING    a write that shows another file (as edit_file's does) between two words typed in program.fm: both words are
+//             there, the other file is the write's text, and program.fm stays shown until 2 s after the last key, when
+//             the write's file shows; a write 3 s after the last key shows its file at once; a tab the user went to
+//             meanwhile stays, and so does one whose name is being typed
+//   CROSS     text typed and a write of the same file before a frame gave it: changes in other lines both stay (a line
+//             the write puts in just above the one typed in too), the caret in its line, the processor has both, and
+//             Cmd-Z takes the write's back; in the same line the write's shows, the status saying so; which changes of
+//             two hands go together, a table of them
 //   LIST      the completion list under the pointer: a notch of the wheel moves it three rows and stays so (a wheel
 //             "reversed" the same way), a key brings the choice back into view; a double-click on a row accepts it, the
 //             caret after the word and nothing selected
@@ -1511,6 +1520,27 @@ PROBE(gui, code)
             P.eq("many.close", panel.fileCount(), static_cast<int64_t>(pg::kMaxFiles) - 1);
             P.eq("many.plus_back", panel.tabStrip().newTab().isEmpty() ? 0 : 1, 1);
         }
+        // The dropdown open while Claude removes a file: the choice is the file of its name, or none when it is the one gone.
+        {
+            const auto removed = [&](const char* file, const char* chosen) {
+                const funkgui::Rect m = panel.tabStrip().menu();
+                host.click(m.centreX(), m.centreY());
+                const pg::Draft read = port.draft();
+                pg::Draft d = read;
+                std::erase_if(d.files, [&](const pg::SourceFile& f) { return f.name == file; });
+                d.active = 0;
+                processor.chatHost().chatSetDraft(d, read);
+                host.tick(2);
+                const std::string before = panel.fileName(panel.activeFile());
+                const bool took = host.chooseMenuItem(chosen);
+                host.tick(2);
+                const std::string now = panel.fileName(panel.activeFile());
+                std::printf("the dropdown: %s removed, %s chosen: %s, then %s shown\n", file, chosen, before.c_str(), now.c_str());
+                return took ? now == chosen ? 1 : now == before ? 0 : -1 : -2;
+            };
+            P.eq("menu.file_by_name", removed("file1.fm", "file7.fm"), 1);
+            P.eq("menu.file_gone", removed("file2.fm", "file2.fm"), 0);
+        }
         {
             funkgui::UiPreferences::get().setTheme(1);
             pg::ui::Panel paper(processor.ports(), port);
@@ -2167,7 +2197,9 @@ PROBE(gui, code)
             const bool open = typeOsc();
             write({ { "program.fm", withLine(osc, blank, typed) }, { "new.fm", a } }, 1);
             host.tick(2);
-            P.eq("stale.new_file_closes", open && panel.activeFile() == 1 && !code.completionOpen() ? 1 : 0, 1);
+            const bool kept = panel.activeFile() == 0 && code.completionOpen();   // the word is being typed
+            host.tick(130);
+            P.eq("stale.new_file_closes", open && kept && panel.activeFile() == 1 && !code.completionOpen() ? 1 : 0, 1);
 
             // A line's number being typed goes on across a merge of the same file.
             setFiles({ { "program.fm", osc } });
@@ -2210,6 +2242,119 @@ PROBE(gui, code)
                 wrong += ed.text() == withLine(was, "// two", "// txwo") ? 0 : 1;
             }
             P.eq("merged.undo_then_a_key", wrong, 0);
+        }
+
+        // TYPING
+        {
+            const std::string util = "float util(float x) { return x; }\n", more = util + "float more(float x) { return x; }\n";
+            const auto claude = [&](int file, const std::string& text) {   // as edit_file writes: over the text it read, shown
+                const pg::Draft read = port.draft();
+                pg::Draft d = read;
+                d.files[static_cast<std::size_t>(file)].text = text;
+                d.active = file;
+                return processor.chatHost().chatSetDraftIf(d, { read.files[static_cast<std::size_t>(file)] });
+            };
+            const auto caretAtEnd = [&] {
+                funkgui::TextEditor& ed = panel.editor();
+                ed.setCaret({ 8, static_cast<int>(ed.line(8).size()) });
+            };
+            const std::string line = "    // the last words of the file";
+            setFiles({ { "program.fm", osc }, { "util.fm", util }, { "third.fm", "// third\n" } });
+            caretAtEnd();
+            type(panel, host, " hello");
+            const bool wrote = claude(1, more);
+            type(panel, host, " world");
+            std::printf("typing: shown %s; \"%s\"; util.fm \"%s\"\n", panel.fileName(panel.activeFile()).c_str(),
+                        panel.fileEditor(0).line(8).c_str(), panel.fileEditor(1).line(0).c_str());
+            P.eq("typing.words_together", wrote && panel.fileEditor(0).text() == withLine(osc, line, line + " hello world") ? 1 : 0, 1);
+            P.eq("typing.write_whole", panel.fileEditor(1).text() == more && port.draft().files[1].text == more ? 1 : 0, 1);
+            P.eq("typing.file_stays", panel.activeFile() == 0 && port.draft().active == 0
+                                          && port.draft().files[0].text == panel.fileEditor(0).text() ? 1 : 0, 1);
+            host.tick(110);
+            const bool still = panel.activeFile() == 0;
+            host.tick(15);
+            P.eq("typing.shown_at_the_pause", still && panel.activeFile() == 1 && port.draft().active == 1 ? 1 : 0, 1);
+
+            setFiles({ { "program.fm", osc }, { "util.fm", util }, { "third.fm", "// third\n" } });
+            caretAtEnd();
+            type(panel, host, "x");
+            host.tick(180);
+            (void)claude(1, more);
+            host.tick(1);
+            P.eq("typing.write_after_a_pause", panel.activeFile(), 1);
+
+            setFiles({ { "program.fm", osc }, { "util.fm", util }, { "third.fm", "// third\n" } });
+            caretAtEnd();
+            type(panel, host, "x");
+            (void)claude(1, more);
+            host.tick(2);
+            const funkgui::Point third = panel.centreOfTab(2);
+            host.click(third.x, third.y);
+            host.tick(150);
+            P.eq("typing.tab_chosen_stays", panel.activeFile(), 2);
+
+            setFiles({ { "program.fm", osc }, { "util.fm", util }, { "third.fm", "// third\n" } }, 2);
+            const funkgui::Point name = panel.centreOfTab(2);
+            host.doubleClick(name.x, name.y);
+            host.keys("a");
+            (void)claude(1, more);
+            host.tick(150);
+            const bool naming = panel.renamingFile() && panel.activeFile() == 2;
+            host.keys("escape");
+            host.tick(130);
+            P.eq("typing.name_first", naming && panel.activeFile() == 1 ? 1 : 0, 1);
+        }
+
+        // CROSS
+        {
+            const std::string was = "// one\n// two\n// three\n// four\n// five\n";
+            const auto crossed = [&](const std::string& mine, const std::string& theirs) {   // both since the last frame
+                setFiles({ { "program.fm", was } });
+                panel.editor().selectAll();
+                panel.editor().insert(mine);
+                write({ { "program.fm", theirs } });
+                host.tick(1);
+                return panel.editor().text();
+            };
+            setFiles({ { "program.fm", was } });
+            funkgui::TextEditor& ed = panel.editor();
+            ed.setCaret({ 3, 7 });
+            ed.insert("x");
+            write({ { "program.fm", "// one\n// two\n// three\n// Claude's\n// four\n// five\n" } });
+            host.tick(2);
+            const std::string both = "// one\n// two\n// three\n// Claude's\n// fourx\n// five\n";
+            P.eq("cross.both_stay", ed.text() == both && port.draft().files[0].text == both ? 1 : 0, 1);
+            P.eq("cross.caret_in_its_line", ed.caret() == funkgui::TextPos{ 4, 8 } ? 1 : 0, 1);
+            host.keys("cmd+z");
+            P.eq("cross.undo_takes_the_write", ed.text() == withLine(was, "// four", "// fourx") ? 1 : 0, 1);
+            const char* const notice = "OVER WHAT WAS JUST TYPED THERE";
+            const std::string same = "// one\n// two\n// three\n// FOUR\n// five\n";
+            P.eq("cross.same_line_the_write", crossed(withLine(was, "// four", "// fourx"), same) == same
+                                                  && panel.statusText().find(notice) != std::string::npos ? 1 : 0, 1);
+            host.tick(300);                              // the notice runs out
+            struct Case { const char* mine; const char* theirs; const char* both; };   // "" : they overlap
+            const Case cases[] = {
+                { "// one\n// 2\n// three\n// four\n// five\n", "// one\n// two\n// 3\n// four\n// five\n", "// one\n// 2\n// 3\n// four\n// five\n" },
+                { "// one\n// two\n// three\n// four\n// five\n// six", "// ONE\n// two\n// three\n// four\n// five\n", "// ONE\n// two\n// three\n// four\n// five\n// six" },
+                { "// one\n// two\n// three\n// fo\nur\n// five\n", "// one\n// two\n// three\n// four\n// new\n// five\n", "// one\n// two\n// three\n// fo\nur\n// new\n// five\n" },
+                { "// two\n// three\n// four\n// five\n", "// one\n// two\n// three\n// four\n", "// two\n// three\n// four\n" },
+                { "// one\n// 2\n// three\n// four\n// five\n", "// one\n// 2\n// three\n// four\n// 5\n", "// one\n// 2\n// three\n// four\n// 5\n" },
+                { "// one\n// mine\n// two\n// three\n// four\n// five\n", "// one\n// theirs\n// two\n// three\n// four\n// five\n", "" },
+                { "// one\n// two\n// 3\n// four\n// five\n", "// one\n// five\n", "" },
+            };
+            int wrong = 0;
+            for (const Case& c : cases)
+            {
+                const std::string text = crossed(c.mine, c.theirs);
+                const std::string want = c.both[0] != 0 ? c.both : c.theirs;
+                if (text != want || (panel.statusText().find(notice) != std::string::npos) != (c.both[0] == 0))
+                {
+                    ++wrong;
+                    std::printf("cross: mine\n%stheirs\n%sgives\n%s(%s)\n", c.mine, c.theirs, text.c_str(), panel.statusText().c_str());
+                }
+                host.tick(300);
+            }
+            P.eq("cross.table", wrong, 0);
         }
 
         // LIST

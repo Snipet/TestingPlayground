@@ -460,14 +460,8 @@ namespace playground::ui
         st_->selected = std::move(kept);
         std::vector<Run> runs;
         for (const Run& r : runs_)
-        {
-            const int n = d_.net(r.net);
-            if (n < 0)
-                continue;
-            const std::vector<cir::UnitEdge>& edges = d_.nets[static_cast<std::size_t>(n)].edges;
-            if (std::all_of(r.edges.begin(), r.edges.end(), [&](const cir::UnitEdge& e) { return std::binary_search(edges.begin(), edges.end(), e); }))
+            if (holdsRun(r))
                 runs.push_back(r);
-        }
         runs_ = std::move(runs);
         computeLoose();
         computeMarks();                                  // their parts are this drawing's
@@ -657,6 +651,16 @@ namespace playground::ui
         }
         r.edges.assign(got.begin(), got.end());
         return r;
+    }
+
+    bool SchematicView::holdsRun(const Run& r) const
+    {
+        const int n = d_.net(r.net);
+        if (n < 0)
+            return false;
+        const std::vector<cir::UnitEdge>& edges = d_.nets[static_cast<std::size_t>(n)].edges;
+        return std::all_of(r.edges.begin(), r.edges.end(),
+                           [&](const cir::UnitEdge& e) { return std::binary_search(edges.begin(), edges.end(), e); });
     }
 
     std::vector<SchematicView::Run> SchematicView::runsOf(int net) const
@@ -2921,8 +2925,8 @@ namespace playground::ui
             request.items.push_back(std::move(item));
         }
         // the choice carried to the canvas; a screen reader's placed at once, as the toolbar's parts are
-        host_->showMenu(request, [this, reader](int chosen) {
-            if (chosen < 1 || chosen > static_cast<int>(std::size(kMore)) || !showing())
+        host_->showMenu(request, [this, reader, file = file_](int chosen) {
+            if (chosen < 1 || chosen > static_cast<int>(std::size(kMore)) || !showingFile(file))
                 return;
             const cir::Kind kind = kMore[static_cast<std::size_t>(chosen - 1)].kind;
             if (reader)
@@ -2969,9 +2973,21 @@ namespace playground::ui
                 }
             }
             withKeys(request);
-            host_->showMenu(request, [this, name, tagged](int chosen) {
-                if (!showing())
+            // The answer is this part's: with another netlist shown by then, or the part gone from this one, nothing.
+            // The selection goes with it while it holds the part (a group's rotate); else the part alone.
+            host_->showMenu(request, [this, name, tagged, file = file_](int chosen) {
+                if (chosen < 1 || !showingFile(file))
                     return;
+                ensure();
+                const int part = d_.part(name);
+                if (part < 0)
+                {
+                    say(name + " is not in the netlist any more");
+                    return;
+                }
+                const std::string& now = d_.parts[static_cast<std::size_t>(part)].name;
+                if (std::find(st_->selected.begin(), st_->selected.end(), now) == st_->selected.end())
+                    setSelection({ now }, {});
                 switch (chosen)
                 {
                     case 1: rotate(true); break;
@@ -3005,11 +3021,18 @@ namespace playground::ui
                               { 19, pinned ? "Unpin probe   Alt-click" : "Pin probe   Alt-click", !ground },
                               { 0, {}, true, false, true },   { 13, "Show in netlist" } };
             withKeys(request);
-            host_->showMenu(request, [this, net, at, r](int chosen) {
-                if (!showing())
+            // The answer is this wire's and its net's: with another netlist shown by then, or what it names gone from
+            // there, nothing.
+            host_->showMenu(request, [this, net, at, r, file = file_](int chosen) {
+                if (chosen < 1 || !showingFile(file))
                     return;
                 ensure();
                 const int n = d_.net(net);
+                if (n < 0 || ((chosen == 11 || chosen == 18) && !holdsRun(r)) || (chosen == 14 && hitAt(at).net != n))
+                {
+                    say("That wire is not there any more");
+                    return;
+                }
                 if (chosen == 18 && n >= 0)
                     setSelection({}, { r });                     // probe slot 0 follows the run selected
                 else if (chosen == 19)
@@ -3054,8 +3077,8 @@ namespace playground::ui
                           { 0, {}, true, false, true },   { 24, "Netlist view   Cmd-Shift-D" }, { 0, {}, true, false, true },
                           { 25, "Undo   Cmd-Z", ed_->canUndo() }, { 26, "Redo   Cmd-Shift-Z", ed_->canRedo() } };
         withKeys(request);
-        host_->showMenu(request, [this, pasteAt](int chosen) {
-            if (!showing())
+        host_->showMenu(request, [this, pasteAt, file = file_](int chosen) {
+            if (!showingFile(file))
                 return;
             switch (chosen)
             {
@@ -3125,6 +3148,8 @@ namespace playground::ui
             if (!easing_)
                 persist();                               // the view framed (F, Home, .): the session keeps where it landed
         }
+        if (drag_ == Drag::knob && gestures_ != nullptr && !gestures_->dragging())
+            drag_ = Drag::none;                          // its slot is another program's dial now: the Panel let go of it
         if (!notice_.empty() && ed_->revision() != noticeRev_)
             quiet();                                     // an undo, a redo, typing or a merge since it was said
         if (noticeLeft_ > 0.0f)

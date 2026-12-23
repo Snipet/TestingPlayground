@@ -65,7 +65,10 @@
 //             the part; the info strip's count steps through them; the structural marks (kMarks): an unconnected pin's
 //             open circle, none on a ground pin alone on 0, one dot where pins of two nets touch, both bodies of a hand
 //             edit's overlap outlined
-//   MENUS     the part's, the wire's, the canvas's and More's menus (pendingMenu), each item working (chooseMenuItem)
+//   MENUS     the part's, the wire's, the canvas's and More's menus (pendingMenu), each item working (chooseMenuItem);
+//             each open while Claude's write shows another netlist with parts of the same names: its answer changes
+//             neither netlist and takes up no tool; a part's and a wire's gone from the same netlist by the answer: nothing,
+//             the strip saying so; a part's menu after the selection moved on: the part's all the same
 //   A11Y      the group, an item a part and a net, their ids the same across a pan and a zoom, the revision too, every
 //             item visible, at 400 % too with parts off the canvas (bounds on it); the focus action selects and centres;
 //             the toolbar's buttons (toggles, More a combo box, Undo off with nothing to undo), a part's button and
@@ -77,7 +80,9 @@
 //   DIALS     a program holding screamer.cir's module, never calling its set(): a knob beside Pdrive, Ptone and Plevel
 //             on the slots of their dials; a drag up on one turns its dial (the program card's) and leaves the text
 //             alone, the info strip saying its value; a double-click its default, closing the drag its second press
-//             began; the body still moves the part; a switch's chip steps its position; a program that calls the
+//             began; the body still moves the part; a knob held while a run puts another dial in its slot (a parameter
+//             added: the pots' dials come after it) lets go, the new dial standing at its default; a switch's chip steps
+//             its position; a program that calls the
 //             module's set() itself gets no knobs, and the info strip says why; the host's automation of a dial moves
 //             the view (the full rate) and it settles a quarter second after
 //   PLAY      a netlist no program #includes: the banner's Play this circuit writes program.fm (CirTemplates.h's host
@@ -1905,6 +1910,93 @@ PROBE(gui, schematic)
         }
     }
 
+    // ---- MENUS: open while Claude writes ------------------------------------------------------------------------------------
+    {
+        Rig r(draftWith(std::string(pg::kExamples[0].source), { { "a.cir", planted }, { "b.cir", planted } }, 1));
+        pg::ui::Panel& panel = *r.panel;
+        funkgui::HeadlessHost& host = *r.host;
+        pg::EditorPort& port = r.processor.editorPort();
+        SV& v = r.view();
+        const auto show = [&](int tab) {
+            const funkgui::Point t = panel.centreOfTab(tab);
+            host.click(t.x, t.y);
+            host.tick(1);
+            panel.setSchematic(true);
+            host.settle();
+            frame(v, host);
+        };
+        // Claude's write of a netlist, the tab it shows after it
+        const auto claude = [&](int file, const std::string& text) {
+            const pg::Draft read = port.draft();
+            pg::Draft d = read;
+            d.files[static_cast<std::size_t>(file)].text = text;
+            d.active = file;
+            const bool ok = r.processor.chatHost().chatSetDraftIf(d, { read.files[static_cast<std::size_t>(file)] });
+            host.tick(2);
+            return ok;
+        };
+        const auto at = [&](const std::string& what) {
+            return what == "part" ? partAt(v, "R2") : what == "wire" ? v.screenOf(midWire(v.drawing(), "a").value_or(cir::Pt{}))
+                 : what == "more" ? v.centreOfButton(SV::Button::more)
+                                  : funkgui::Point{ v.canvasRect().x + 20.0f, v.canvasRect().bottom() - 20.0f };
+        };
+        show(2);
+        v.selectPart("R2", false);
+        int k = 0;
+        for (const auto& [what, item] : { std::pair<std::string, std::string>{ "part", "Delete" }, { "part", "Rotate" }, { "wire", "Delete wire" },
+                                          { "wire", "Show as labels" }, { "canvas", "Tidy" }, { "canvas", "Select all" }, { "more", "OTA" } })
+        {
+            show(1);
+            const funkgui::Point p = at(what);
+            host.click(p.x, p.y, what == "more" ? funkgui::Mods{} : popupMods());
+            const bool open = hasLabel(menuLabels(host), item);
+            const bool wrote = claude(2, "* Claude's " + std::to_string(++k) + "\n" + planted);
+            const std::string b = panel.fileEditor(2).text();
+            const std::vector<std::string> selected = v.selection();
+            const bool shown = panel.activeFile() == 2 && panel.schematicShown() && v.file() == "b.cir";
+            const bool chosen = choose(host, item);
+            host.tick(2);
+            const bool still = panel.fileEditor(1).text() == planted && panel.fileEditor(2).text() == b && v.selection() == selected
+                            && v.tool() == SV::Tool::select;
+            std::printf("menus: %s's %s over b.cir: open %d, chosen %d, unchanged %d\n", what.c_str(), item.c_str(), open ? 1 : 0, chosen ? 1 : 0, still ? 1 : 0);
+            std::string key = "menus.other_netlist_" + what + "_" + item;
+            std::replace(key.begin(), key.end(), ' ', '_');
+            std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            P.eq(key, open && wrote && shown && chosen && still ? 1 : 0, 1);
+            v.setTool(SV::Tool::select);
+        }
+        // the same netlist, the part (its wire's net) gone from it by the answer
+        std::string gone = planted;
+        for (const auto& [line, by] : { std::pair<std::string, std::string>{ "R2 a out 2.2k\n", "" }, { "C1 a 0 10n\n", "C1 in 0 10n\n" },
+                                        { "R1 in a 1k\n", "R1 in out 1k\n" } })
+            gone.replace(gone.find(line), line.size(), by);
+        for (const auto& [what, item] : { std::pair<std::string, std::string>{ "part", "Delete" }, { "wire", "Delete wire" } })
+        {
+            (void)claude(1, planted);
+            show(1);
+            const funkgui::Point p = at(what);
+            host.click(p.x, p.y, popupMods());
+            const bool wrote = claude(1, gone);
+            const bool chosen = choose(host, item);
+            const std::string said = v.notice();
+            host.tick(1);
+            std::printf("menus: %s's %s once it is gone: \"%s\"\n", what.c_str(), item.c_str(), said.c_str());
+            P.eq("menus.gone_" + what, wrote && chosen && panel.fileEditor(1).text() == gone && has(said, "any more") ? 1 : 0, 1);
+        }
+        // the part's menu, the selection moved on by the answer: the part's
+        {
+            (void)claude(1, planted);
+            show(1);
+            const funkgui::Point p = at("part");
+            host.click(p.x, p.y, popupMods());
+            v.selectPart("R1", false);
+            const bool chosen = choose(host, "Delete");
+            host.tick(1);
+            const cir::Netlist now = cir::read(panel.fileEditor(1).text());
+            P.eq("menus.part_of_its_own", chosen && now.element("R1") >= 0 && now.element("R2") < 0 ? 1 : 0, 1);
+        }
+    }
+
     // ---- POINTER: a moved part's own flags, a marquee over a wire selected already ----------------------------------------
     {
         Rig r(draftWith(dialsProgram("diodetone.cir", 1), { { "diodetone.cir", libraryText("diodetone.cir") } }, 1));
@@ -2551,6 +2643,26 @@ PROBE(gui, schematic)
                     moved != nullptr ? moved->origin.y : 0);
         P.eq("dials.body_still_moves", moved != nullptr && !(moved->origin == was)
                                            && drive.value01() == pg::normOf(port.controls()[0], port.controls()[0].def) ? 1 : 0, 1);
+        // a knob held while a run puts another dial in its slot
+        {
+            const funkgui::Point at = v.centreOfKnob("Pdrive").value_or(funkgui::Point{});
+            host.press(at.x, at.y);
+            host.moveTo(at.x, at.y - 30.0f, 4);
+            const bool turned = drive.value01() > before + 0.1f;
+            pg::Draft d = port.draft();
+            d.files[0].text.insert(d.files[0].text.find("    Screamer amp"), "    param float tilt [[fminus::range(0, 48)]] [[fminus::default(6)]];\n");
+            r.processor.chatHost().chatSetDraft(d, port.draft());
+            port.run(d.files);
+            r.processor.settle();
+            host.tick(2);
+            const bool let = !v.gestureOn() && !host.log.unbounded;
+            host.moveTo(at.x, at.y - 90.0f, 4);
+            host.release();
+            host.tick(2);
+            const pg::Control tilt = port.controls()[0];
+            std::printf("a knob held as %s takes its slot: %.3f\n", tilt.name, static_cast<double>(drive.value01()));
+            P.eq("dials.held_knob_lets_go", turned && let && std::string(tilt.name) == "tilt" && drive.value01() == pg::normOf(tilt, tilt.def) ? 1 : 0, 1);
+        }
     }
     {
         // A switch's chip: a click steps its position (ClipSwitch, FMinus's switch.cir, open by default).

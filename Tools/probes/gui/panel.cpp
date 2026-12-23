@@ -115,6 +115,13 @@
 //   WRAP      a wrapping row placed at its natural width (align=center), its menu's names of 1 to 20 letters, in areas
 //             of 200 to 400 px: its lines the ones it was measured with, one line where there is room, the label after
 //             it below them; so with maxwidth= on the row and on a column around it
+//   LANDS     what is held or open on a dial while a run that adds a parameter above it lands, over a processor of its own:
+//             a plain dial, a .gui knob, slider, pad and pointer element (x=, y=, down=, release=spring) held, then the
+//             hand going on: each gesture begun has ended, and every dial of the new program stands at its default; so
+//             with the panel's own dials (a knob, and hover=, which follows its dial to its new slot) and with a wheel's
+//             burst, the rest of which turns nothing; with a hand that never rests while the audio plays, too; a .gui
+//             dropdown's list closes; on the same dial in its slot (a parameter added below) the drag goes on in its one
+//             gesture and the list stays, a choice being the value of the name chosen, wherever the run put it
 //   NARROW    a shader that is not built, 12 and 20 px wide: its placeholder drawn (the plate alone; a letter a line)
 #include "Cadence.h"
 #include "Probe.h"
@@ -138,16 +145,17 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <complex>
 #include <cstdio>
 #include <numbers>
 #include <string>
+#include <thread>
 #include <vector>
 
-#if defined(_WIN32)
-#include <chrono>
-#else
+#if !defined(_WIN32)
 #include <time.h>
 #endif
 
@@ -2554,6 +2562,236 @@ PROBE(gui, panel)
             std::printf("a shader not built, %d px wide: %d glyphs over it\n", w, glyphs);
             P.eq("narrow.shown_" + std::to_string(w), item.shown() && item.program() == 0 && std::fabs(item.cell().w - static_cast<float>(w)) < 0.5f ? 1 : 0, 1);
             P.eq("narrow.text_" + std::to_string(w), (w == 12 ? glyphs == 0 : glyphs >= 4) ? 1 : 0, 1);
+        }
+        proc.removeListener(&gestures);
+    }
+
+    // ---- LANDS -----------------------------------------------------------------------------------------------------------
+    {
+        constexpr int kLevel = 0, kMix = 1, kGate = 2, kMode = 3, kHeld = 4;
+        const auto program = [](const std::string& first, const std::string& last) {
+            const std::string params = first + "    param float level [[fminus::range(0, 1)]] [[fminus::default(0.5)]];\n"
+                                               "    param float mix [[fminus::range(0, 1)]] [[fminus::default(0.25)]];\n"
+                                               "    param bool gate [[fminus::default(0)]];\n"
+                                               "    param int mode [[fminus::range(0, 2)]] [[fminus::default(0)]];\n" + last;
+            return kInstrument ? "module Voice\n{\n" + params + "    void start(float n, float v) {}\n"
+                                     "    bool process(float* restrict left, float* restrict right, int n) { return false; }\n};\n"
+                               : "module Effect\n{\n" + params + "    void process(float* restrict left, float* restrict right, int n) {}\n};\n";
+        };
+        const std::string drive = "    param float drive [[fminus::range(0, 48)]] [[fminus::default(6)]];\n";
+        const std::string was = program("", ""), above = program(drive, ""), below = program("", drive);
+        pg::Processor proc;
+        pg::EditorPort& lport = proc.editorPort();
+        Gestures gestures;
+        proc.addListener(&gestures);
+        pg::ui::Panel lp(proc.ports(), lport);
+        funkgui::HeadlessHost lh(lp, 0, 2.0f);
+        lh.settle();
+        const auto files = [](const std::string& text, const std::string& interfaceText) {
+            pg::Sources f{ { pg::kProgramName, text } };
+            if (!interfaceText.empty())
+                f.push_back({ "panel.gui", interfaceText });
+            return f;
+        };
+        const auto run = [&](const std::string& text, const std::string& interfaceText) {
+            lport.setDraft({ files(text, interfaceText), 0 });
+            lport.run(files(text, interfaceText));
+            proc.settle();
+            lh.tick(2);
+        };
+        const auto dial = [&](int slot) -> funkgui::ParamPort& { return *proc.ports()[static_cast<std::size_t>(slot)]; };
+        // Every dial of the program that plays plays its default (as the run left those new to their slots).
+        const auto untouched = [&] {
+            bool all = true;
+            const pg::Controls cs = lport.controls();
+            for (int c = 0; c < pg::kMaxControls; ++c)
+                if (const pg::Control& k = cs[static_cast<std::size_t>(c)]; k.used && std::fabs(pg::plainOf(k, dial(c).value01()) - k.def) > 1e-5f)
+                {
+                    std::printf("lands: %s stands at %g, its default %g\n", k.name,
+                                static_cast<double>(pg::plainOf(k, dial(c).value01())), static_cast<double>(k.def));
+                    all = false;
+                }
+            return all;
+        };
+        const auto closed = [&](int slot) { return gestures.begins[static_cast<std::size_t>(slot)] == gestures.ends[static_cast<std::size_t>(slot)]; };
+        const auto start = [&](const std::string& interfaceText) {
+            run(was, interfaceText);
+            lh.settle();
+            const pg::Controls cs = lport.controls();
+            for (int c = 0; c < kHeld; ++c)
+                dial(c).setValue01(pg::normOf(cs[static_cast<std::size_t>(c)], cs[static_cast<std::size_t>(c)].def));
+            gestures.clear();
+        };
+
+        // A dial in the plain rows, a .gui knob, slider, pad and pointer element: held, the run lands, the hand goes on.
+        struct Held { const char* row; const char* gui; int slot; };
+        const Held held[] = { { "dial", "", kLevel }, { "knob", "row {\n    knob level\n}\n", kLevel }, { "slider", "row {\n    slider level\n}\n", kLevel },
+                              { "pad", "row {\n    xy level mix\n}\n", kLevel },
+                              { "area", "row {\n    area x=level y=mix down=gate release=spring width=200 height=100\n}\n", kGate } };
+        for (const Held& h : held)
+        {
+            const std::string key = std::string("lands.") + h.row;
+            start(h.gui);
+            const std::string name = h.row;
+            const funkgui::Rect area = name == "pad" ? static_cast<const pg::ui::GuiXyItem&>(lp.guiItem(0, 0)).pad()
+                                     : lp.guiLayout().rects.size() > 2 ? lp.guiLayout().rects[2] : funkgui::Rect{};
+            const funkgui::Point at = name == "dial" ? lp.centreOfDial(kLevel).value_or(funkgui::Point{})
+                                    : name == "area" || name == "pad" ? funkgui::Point{ area.centreX(), area.centreY() }
+                                                                      : lp.guiControl(kLevel).centre();
+            lh.press(at.x, at.y);
+            lh.moveTo(at.x + 10.0f, at.y - 12.0f, 4);
+            lh.tick(1);
+            const float moved = dial(kLevel).value01();
+            P.eq(key + "_held", std::fabs(moved - 0.5f) > 0.01f && gestures.begins[static_cast<std::size_t>(h.slot)] >= 1 ? 1 : 0, 1);
+            run(above, h.gui);
+            P.eq(key + "_let_go", closed(kLevel) && closed(kMix) && closed(kGate) && !lh.log.unbounded ? 1 : 0, 1);
+            lh.moveTo(at.x - 10.0f, at.y - 40.0f, 4);
+            lh.tick(1);
+            lh.release();
+            lh.tick(2);
+            proc.poll();
+            P.eq(key + "_moves_no_other", untouched() ? 1 : 0, 1);
+        }
+
+        // The same dial in its slot (a parameter added below it): the hand goes on, in one gesture.
+        {
+            start("");
+            const funkgui::Point at = lp.centreOfDial(kLevel).value_or(funkgui::Point{});
+            lh.press(at.x, at.y);
+            lh.moveTo(at.x, at.y - 10.0f, 4);
+            lh.tick(1);
+            const float first = dial(kLevel).value01();
+            run(below, "");
+            P.eq("lands.same_dial_kept", gestures.begins[kLevel] == 1 && gestures.ends[kLevel] == 0 ? 1 : 0, 1);
+            lh.moveTo(at.x, at.y - 30.0f, 4);
+            lh.release();
+            lh.tick(2);
+            std::printf("lands: level dragged to %.3f, a run, then %.3f\n", static_cast<double>(first), static_cast<double>(dial(kLevel).value01()));
+            P.eq("lands.same_dial_goes_on", dial(kLevel).value01() > first + 0.02f && gestures.begins[kLevel] == 1 && gestures.ends[kLevel] == 1 ? 1 : 0, 1);
+        }
+
+        // The wheel: its burst ends, and the rest of it turns nothing; a later one turns the dial there now.
+        {
+            start("row {\n    knob level\n}\n");
+            const funkgui::Point at = lp.guiControl(kLevel).centre();
+            lh.wheel(at.x, at.y, 0.1f);
+            P.eq("lands.wheel_held", gestures.begins[kLevel] == 1 && gestures.ends[kLevel] == 0 ? 1 : 0, 1);
+            run(above, "row {\n    knob drive\n    knob level\n}\n");
+            P.eq("lands.wheel_let_go", closed(kLevel) ? 1 : 0, 1);
+            const funkgui::Point now = lp.guiControl(kLevel).centre();   // drive's, in level's slot
+            for (int k = 0; k < 20; ++k)
+            {
+                lh.wheel(now.x, now.y, 0.1f);
+                lh.tick(3);
+            }
+            P.eq("lands.wheel_rest_turns_nothing", untouched() ? 1 : 0, 1);
+            lh.tick(40);
+            lh.wheel(now.x, now.y, 0.1f);
+            P.eq("lands.wheel_after_turns", untouched() ? 0 : 1, 1);
+            lh.tick(40);
+        }
+
+        // A .gui dropdown's list open: closed by a run that puts another dial in its slot; on the same dial it stays, and
+        // the choice is the value of the name chosen, wherever a run put it.
+        {
+            const auto open = [&](const char* names) {
+                start(std::string("row {\n    menu mode ") + names + "\n}\n");
+                const funkgui::Rect box = lp.guiControl(kMode).menuBox();
+                lh.click(box.centreX(), box.centreY());
+                return lh.pendingMenu() != nullptr;
+            };
+            const bool shown = open("\"ALPHA\" \"BETA\" \"GAMMA\"");
+            run(above, "row {\n    menu mode \"ALPHA\" \"BETA\" \"GAMMA\"\n}\n");
+            P.eq("lands.menu_closed", shown && lh.pendingMenu() == nullptr ? 1 : 0, 1);
+            const bool again = open("\"ALPHA\" \"BETA\" \"GAMMA\"");
+            run(was, "row {\n    menu mode \"GAMMA\" \"BETA\" \"ALPHA\"\n}\n");
+            const bool stays = again && lh.pendingMenu() != nullptr;
+            const bool chosen = lh.chooseMenuItem("GAMMA");
+            lh.tick(2);
+            P.eq("lands.menu_by_name", stays && chosen && dial(kMode).value01() == 0.0f ? 1 : 0, 1);
+        }
+
+        // The panel's own dials: a knob of one held, and one the pointer's presence writes (hover=).
+        {
+            std::string hosts;
+            for (int k = kHeld; k < pg::kHostControls; ++k)
+                hosts += "    param float f" + std::to_string(k) + " [[fminus::range(0, 1)]] [[fminus::default(0.5)]];\n";
+            const std::string own = "    param float lit [[fminus::range(0, 1)]] [[fminus::default(0.25)]];\n"
+                                    "    param float glow [[fminus::range(0, 1)]] [[fminus::default(0.25)]];\n";
+            const std::string bloom = "    param float bloom [[fminus::range(0, 1)]] [[fminus::default(0.75)]];\n";
+            const std::string face = "row {\n    area hover=lit width=200 height=100\n    knob glow\n}\n";
+            constexpr int lit = pg::kHostControls, glow = lit + 1;
+            run(program("", hosts + own), face);
+            lh.settle();
+            const funkgui::Point at = lp.guiControl(glow).centre();
+            lh.press(at.x, at.y);
+            lh.moveTo(at.x, at.y - 20.0f, 4);
+            lh.tick(1);
+            const bool held1 = dial(glow).value01() > 0.3f;
+            run(program("", hosts + bloom + own), face);
+            lh.moveTo(at.x, at.y - 60.0f, 4);
+            lh.release();
+            lh.tick(2);
+            proc.poll();
+            P.eq("lands.panel_dial", held1 && untouched() ? 1 : 0, 1);
+            run(program("", hosts + own), face);
+            lh.settle();
+            const funkgui::Rect area = lp.guiLayout().rects.size() > 2 ? lp.guiLayout().rects[2] : funkgui::Rect{};
+            lh.move(area.centreX(), area.centreY());
+            lh.tick(2);
+            const bool hovered = dial(lit).value01() == 1.0f;
+            run(program("", hosts + bloom + own), face);
+            P.near("lands.hover_leaves_the_slot", hovered ? static_cast<double>(dial(lit).value01()) : -1.0, 0.75, 1e-6);   // bloom's
+            P.near("lands.hover_follows_its_dial", static_cast<double>(dial(glow).value01()), 1.0, 1e-6);                   // lit's
+            lh.move(area.right() + 200.0f, area.bottom() + 100.0f);
+            lh.tick(2);
+        }
+
+        // A hand that never rests, the audio playing: what it writes after the new program took its dials (the carry, some
+        // blocks before the status says it plays) was the old dial's; the new one stands at its default.
+        for (const bool polled : { false, true })
+        {
+            start("");
+            proc.prepareToPlay(48000.0, 256);
+            std::atomic<bool> over{ false };
+            std::thread audio([&] {
+                juce::AudioBuffer<float> buffer(2, 256);
+                while (!over.load())
+                {
+                    buffer.clear();
+                    juce::MidiBuffer midi;
+                    proc.processBlock(buffer, midi);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(4));
+                }
+            });
+            const funkgui::Point at = lp.centreOfDial(kLevel).value_or(funkgui::Point{});
+            lh.press(at.x, at.y);
+            const uint64_t seen = lport.statusRevision();
+            lport.setDraft({ files(above, ""), 0 });
+            lport.run(files(above, ""));
+            const auto by = std::chrono::steady_clock::now() + probe::kWorkWait;
+            int k = 0;
+            while (lport.statusRevision() == seen && std::chrono::steady_clock::now() < by)
+            {
+                if (polled && k % 5 == 0)
+                    proc.poll();
+                lh.moveTo(at.x, at.y - 20.0f - static_cast<float>(++k % 40), 1);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            for (int more = 0; more < 5; ++more)
+            {
+                if (polled)
+                    proc.poll();
+                lh.moveTo(at.x, at.y - 20.0f - static_cast<float>(++k % 40), 1);
+            }
+            proc.settle();
+            lh.tick(2);
+            lh.release();
+            lh.tick(2);
+            proc.poll();
+            over.store(true);
+            audio.join();
+            P.eq(polled ? "lands.moving_hand_polled" : "lands.moving_hand", untouched() && closed(kLevel) ? 1 : 0, 1);
         }
         proc.removeListener(&gestures);
     }

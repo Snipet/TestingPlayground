@@ -81,6 +81,11 @@ namespace playground::ui
         return static_cast<GuiControlItem&>(*items_[static_cast<std::size_t>(controls_[static_cast<std::size_t>(slot)])]);
     }
 
+    const GuiControlItem& GuiView::control(int slot) const
+    {
+        return static_cast<const GuiControlItem&>(*items_[static_cast<std::size_t>(controls_[static_cast<std::size_t>(slot)])]);
+    }
+
     std::array<GuiValue*, 5> GuiView::pointerValues(const PanelPointer& p)
     {
         std::array<GuiValue*, 5> out{};
@@ -111,10 +116,57 @@ namespace playground::ui
 
     void GuiView::setControls(const Controls& cs, const PanelSpec& spec)
     {
+        uint64_t others = 0;                             // the slots with another dial than before
         for (int c = 0; c < kMaxControls; ++c)
             if (const int i = controlItem(c); i >= 0)
-                control(c).value().set(cs[static_cast<std::size_t>(c)], spec.labels[static_cast<std::size_t>(c)],
-                                       spec.options[static_cast<std::size_t>(c)]);
+            {
+                const auto k = static_cast<std::size_t>(c);
+                GuiControlItem& item = control(c);
+                if (const Control& was = item.value().control(); was.used && (!cs[k].used || !sameName(was, cs[k])))
+                {
+                    others |= slotBit(c);
+                    item.letGo();
+                }
+                item.value().set(cs[k], spec.labels[k], spec.options[k]);
+            }
+        if (others == 0)
+            return;
+        for (const int i : pads_)
+            if (auto& pad = static_cast<GuiXyItem&>(*items_[static_cast<std::size_t>(i)]); (padSlots(pad) & others) != 0)
+                pad.letGo();
+        for (const int i : pointers_)
+            static_cast<GuiPointerItem&>(*items_[static_cast<std::size_t>(i)]).sink().letGo(others);
+        for (const int i : shaders_)
+            static_cast<GuiShaderItem&>(*items_[static_cast<std::size_t>(i)]).sink().letGo(others);
+    }
+
+    uint64_t GuiView::padSlots(const GuiXyItem& pad) const
+    {
+        uint64_t slots = 0;
+        for (int c = 0; c < kMaxControls && pad.dragging(); ++c)
+            if (controlItem(c) >= 0 && pad.writes(control(c).value()))
+                slots |= slotBit(c);
+        return slots;
+    }
+
+    uint64_t GuiView::held() const
+    {
+        uint64_t slots = 0;
+        for (const int i : pads_)
+            slots |= padSlots(static_cast<const GuiXyItem&>(*items_[static_cast<std::size_t>(i)]));
+        for (const int i : pointers_)
+            slots |= static_cast<const GuiPointerItem&>(*items_[static_cast<std::size_t>(i)]).sink().held();
+        for (const int i : shaders_)
+            slots |= static_cast<const GuiShaderItem&>(*items_[static_cast<std::size_t>(i)]).sink().held();
+        return slots;
+    }
+
+    int GuiView::menuSlot() const
+    {
+        for (int c = 0; c < kMaxControls; ++c)
+            if (controlItem(c) >= 0 && control(c).menuOpenNow())
+                return c;
+        return -1;
     }
 
     void GuiView::layout(const PanelSpec& spec, const Controls& controls, funkgui::Rect area)

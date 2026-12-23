@@ -866,6 +866,14 @@ place (its `products/<key>.cmake`, and its names in the docs).
 - Flags: `-ffp-contract=off`, never `-ffast-math`. Product constants come from the generated `Product.h`, never from
   `JucePlugin_*`. The editor never uses JUCE's parameter attachments: widgets write through FunkGui's
   `GestureController` to the ports (`funkgui::JuceParamPort`).
+- **What a hand holds or opens is what it was held or opened on.** The dials' items are one a slot, reused by the next
+  program, so a drag, a wheel's burst, a pad's or a pointer element's press, a dial's menu and a `.gui` dropdown's list
+  belong to the dial, by its name: a program that lands with another dial in the slot ends each (`Panel::letGo`,
+  `GuiView::setControls`), one end for each gesture begun and nothing written to the dial there now; the same dial goes
+  on in the hand. A menu's answer comes later, when the tabs, the netlist shown or the program may be others: it takes
+  what it acts on by its name (a file, a part, a dial and a value's name), never by an index or by what shows by then,
+  and does nothing when that is gone. A new held gesture or menu keeps both (`gui.panel` LANDS, `gui.midi` LANDS,
+  `gui.schematic` MENUS, `gui.code` TABS).
 
 ## The settings card and its Debug page
 
@@ -1197,8 +1205,10 @@ place (its `products/<key>.cmake`, and its names in the docs).
   is overwritten). Typing reaches the processor the same way, in the key's own event (`Panel::key`: a draft not merged
   merges first, so the key lands on it, then `giveTyping`; `Panel::pushFiles`, never over a draft not merged: that
   one merges first, each tab keeping what was typed where the draft left its file, and a tab added, renamed or closed
-  since staying so where the draft left that file as given: `Panel::mergeDraft`, which says so when a file both
-  changed shows the draft's, the typing an undo away); a field open when the view goes is
+  since staying so where the draft left that file as given: `Panel::mergeDraft`, where a file both changed takes both
+  changes when they are in lines of their own, else shows the draft's, saying so, the typing an undo away). The file
+  typed in stays the one shown while the user types (`Panel::typing`): the file a draft shows then (the one Claude
+  edited) shows once they pause for 2 s, unless they went to another tab; a field open when the view goes is
   written, as a press outside it. The view, zoom and pan of each file are the session's alone (`EditorPort::fileViews`; never in the
   Draft, a project, an export or Claude's view), kept on the user's gestures only (a framing, F, Home or `.`, where its
   easing lands). Its navigation is Blender's Node Editor's (SchematicView.h's "Navigation"): every gesture a host may
