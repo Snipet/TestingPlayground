@@ -1791,6 +1791,25 @@ namespace playground::ui
         asked_ = filesOf(tabs_);                         // RUN compiles them: they need no check
     }
 
+    void CodeAssist::checkSent(uint64_t number, Sources files)
+    {
+        checking_ = number != 0;
+        checkNumber_ = number;
+        checkFiles_ = std::move(files);
+    }
+
+    bool CodeAssist::takeCheck(const CheckStatus& c)
+    {
+        if (!checking_ || c.asked < checkNumber_)
+            return false;
+        checking_ = false;
+        if (c.asked == checkNumber_ || c.sources == checkFiles_)
+            return true;
+        checkDue_ = true;
+        asked_.clear();                                  // whatever the files are by then (takeCheckRequest)
+        return false;
+    }
+
     void CodeAssist::updateOccurrences()
     {
         funkgui::TextEditor& E = ed();

@@ -29,6 +29,9 @@
 //           edit's: Q's carry is written all the same (the gain 1.5 under the log taper), compare's previous_run is
 //           what played before Q (before poll() and after: only panel.gui differs from what plays), and a dial moved
 //           under Q (1.0) keeps its value across the next compile (its meaning Q's, not the program's before)
+//   HIDDEN  an edit that shows another field, then a RUN that does not compile, both before poll() looks: the processor
+//           has the edit's panel (its table, its display) and its files all the same (a session saved then keeps them),
+//           and so has an editor's Panel, before poll() and after
 //   WAIT    an edit that adds a display while the audio thread plays blocks of its own, a millisecond apart: when its
 //           status is out, the newest frame was read by the edit's table already (editPanel waited for that block). A
 //           try in which the audio thread stalled 15 ms or more (a busy machine; the wait rightly takes 20 ms for idle)
@@ -520,6 +523,39 @@ PROBE(plugin, reload)
         const pg::CompileStatus next = skip.run(filesOf(program("    // a comment\n"), relabelled(kGuiTaper, "\"LEVEL\"", "\"DRIVE\""), kGlow));
         P.eq("skipped.next_compiles", next.ok && !next.panelOnly && next.program != sq.program ? 1 : 0, 1);
         P.near("skipped.moved_dial_kept", static_cast<double>(skip.dial(0)), 1.0, 1e-4);
+    }
+
+    // ---- HIDDEN: a panel's edit behind a RUN that does not compile, neither seen by poll() ----------------------------
+    {
+        Host h;
+        const pg::CompileStatus s0 = h.run(filesOf(program(), kGui, kGlow));
+        pg::EditorPort& port = h.p.editorPort();
+        pg::ui::Panel panel(h.p.ports(), port);
+        funkgui::HeadlessHost host(panel, 0, 1.0f);
+        host.tick(2);
+        const pg::Sources after = filesOf(program(), kGuiEdited, kGlow);
+        port.setDraft({ after, 0 });
+        port.run(after);
+        h.p.compiler().wait();
+        const pg::CompileStatus e = port.status();
+        port.run(filesOf(program() + "nonsense here\n", kGuiEdited, kGlow));
+        h.p.compiler().wait();
+        const pg::CompileStatus broken = port.status();
+        const auto has1 = [&](const pg::PanelSpec& spec) {
+            return e.panel.tapTable != 0 && spec.tapTable == e.panel.tapTable && spec.gui == e.panel.gui && tapOf(spec, "mark") >= 0;
+        };
+        P.eq("hidden.setup", s0.ok && e.ok && e.panelOnly && !broken.ok && broken.program == s0.program && port.running() == s0.sources ? 1 : 0, 1);
+        host.tick(1);
+        P.eq("hidden.editor_before_poll", has1(panel.panelSpec()) ? 1 : 0, 1);
+        h.p.poll();
+        host.tick(1);
+        P.eq("hidden.processor", has1(port.panel()) && port.program() == s0.program ? 1 : 0, 1);
+        P.eq("hidden.editor", has1(panel.panelSpec()) ? 1 : 0, 1);
+        juce::MemoryBlock saved;
+        h.p.getStateInformation(saved);
+        pg::Processor again;
+        again.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+        P.eq("hidden.session", port.running() == after && again.editorPort().running() == after ? 1 : 0, 1);
     }
 
     // ---- WAIT: an edit's new table read before its status is out, the audio thread playing ---------------------------

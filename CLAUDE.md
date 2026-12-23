@@ -526,6 +526,13 @@ place (its `products/<key>.cmake`, and its names in the docs).
   whole before it asks, so no page faults there), or taken back unclaimed. The audio thread never deletes a Patch.
   `Engine::setControls` and `process` allocate, lock and log nothing; `prepare()` (audio stopped) is the only place
   that sizes buffers.
+- **Taking what landed** (Compiler.h's section of that name): whoever takes a program from the compiler's status (the
+  processor's `poll()`, a state's load, a Panel's refresh, a picture) takes it from `playsOf(status)`, in whatever order
+  they look: never from another who looked, and never what it had before because the newest RUN failed, since a program,
+  a panel's edit or a refine may have come out behind that RUN. A status that is not `ok` holds the status of
+  the program that plays (`plays`), so a new path that publishes one sets it (`Compiler::playing`); `poll()` takes first
+  what is newer there than its last look. `gui.panel` LANDS, `plugin.reload` HIDDEN and `plugin.state` STOPPED and
+  BROKEN check.
 - **The dials' carry** (Controls.h's `DialCarry` and `carryValue`, Compiler.h's and Engine.h's "The dials' carry",
   `Processor::apply`): the host's values are normalised, so a run whose declarations change (a range, a taper, an int's
   options) would give an old value another meaning. A dial of the name its slot had keeps its value in its units
@@ -543,17 +550,17 @@ place (its `products/<key>.cmake`, and its names in the docs).
   a later one's carry is out leaves its dials, given ones too, to that one, `unwritten_`), then stores
   `meaningProgram_` (release; `readParameters` and `chatDialValue` read it before the values): keep that order. No lock
   is held while the host is told of a dial (another of its threads may hold the host's own in a state load);
-  `goingIn_` says what is being written, and a carrier waits for it a quarter second at most. A program that landed
-  since the last `poll()` and is hidden behind a RUN that failed after it is taken from `offers_`. The carrier never
-  calls the Compiler (a refine asks under its mutex), and it takes `programMutex_`: so nothing that holds that one calls
-  the Compiler or takes `assetsMutex_`, under which a change of the samples calls it (`assetsNow()` comes first).
+  `goingIn_` says what is being written, and a carrier waits for it a quarter second at most. The carrier never calls
+  the Compiler (a refine asks under its mutex), and it takes `programMutex_`: so nothing that holds that one calls the
+  Compiler or takes `assetsMutex_`, under which a change of the samples calls it (`assetsNow()` comes first).
   chatDialValue says the carried value until `apply` has run, so run_program reports what plays. Projects and presets
   keep a value's name with its number (`projectstore::Dial::label`, an added field; a version saved again unchanged
   gains the names it lacked). `plugin.state` CARRY and OPENED and `plugin.projects` LABEL check.
 - **A state's load, beside `poll()`** (`setStateInformation`: the message thread's, or a thread of the host's; neither
   waits for the other): the load applies its own program (`compileNow(files, false, ...)`, its values the carry's,
-  `carryOfState`, so that it plays them from its first block while the program going out keeps those before, `Hold`),
-  then puts its values in (`replaceState`, no gesture) and says what they mean (`adoptMeaning`). `loads_` counts the
+  `carryOfState`, so that it plays them from its first block while the program going out keeps those before, `Hold`;
+  one that does not compile: the program that plays on, which `poll()` may not have seen, with none of its dials), then
+  puts its values in (`replaceState`, no gesture) and says what they mean (`adoptMeaning`). `loads_` counts the
   loads begun and `loading_` those under way: `poll()` leaves the compiler's status while one is (`untaken`; `seen_` is
   its own), and every value the plugin itself writes to a dial goes through `writeOwn` with the count taken as it was
   chosen, which stops once a load has begun and puts the load's back where the two crossed. What was asked before a load
@@ -1434,9 +1441,12 @@ place (its `products/<key>.cmake`, and its names in the docs).
   the same bits.
 - **The check while typing** runs on the compiler's thread after a RUN waiting, never swaps the program that plays,
   and its messages land only in tabs whose text is what was checked (a later edit waits for the next check); RUN's do
-  the same. RUN's messages are kept (`CodeAssist::setRunDiagnostics`): a check of the files RUN compiled shows them
-  again, as they hold what only RUN finds, and RUN cancels a check due. The chat's message box is a TextEditor too and
-  gets none of this.
+  the same. One check waits and one runs for every window (a second editor's, a picture's), so each has a number, its
+  outcome's `CheckStatus::asked`: a window takes its own outcome, or a later check's of the same files, and asks again
+  only when another's took its place (`CodeAssist::takeCheck`; Compiler.h, "Whose check it was"; `gui.code` WHOSE).
+  RUN's messages are kept (`CodeAssist::setRunDiagnostics`): a check of the files RUN compiled shows them again, as they
+  hold what only RUN finds, and RUN cancels a check due. The chat's message box is a TextEditor too and gets none of
+  this.
 - **The IR tab is never part of the program** (`editor/IrView.h`; `Compiler.h`, "The IR"; `gui.ir`). It is a view of
   what FMinus made of the program (LLVM IR: optimised, lowered, the frozen copy's), not a file: never in `Draft` (so
   never compiled, read by an `#include`, saved in the session or a project, exported, or sent to Claude), counted by no

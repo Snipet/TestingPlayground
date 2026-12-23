@@ -1237,32 +1237,9 @@ namespace playground
         }
         if (!s.ok)
         {
-            // The program that played plays on, unless a refine (Compiler.h, "The self-test") compiled it again since
-            // this compile failed: a new program, the same files and dials (its carry their values as they are).
-            if (!s.refined)
-                return true;
-            Sources files;
-            Controls controls;
-            DialOptions options;
-            {
-                const std::lock_guard<std::mutex> lock(programMutex_);
-                if (s.program == 0 || s.program == program_ || loads_.load() != loads)
-                    return true;
-                program_ = s.program;
-                panel_.tapTable = 0;                             // it compiled the panel's files as they are, so its own
-                                                                 // taps are the panel's, in place of a panel's edit's
-                files = running_;
-                runningPins_ = s.circuits;
-                controls = controls_;
-                options = panel_.options;
-            }
-            capture_.noteProgram(s.program, files, controls, s.circuits);
-            if (run)
-            {
-                w = planDials(s, controls, options, given, gone);
-                writeDials(w, s, controls, options, loads);
-            }
-            return !run || w.mine;
+            // The program that plays is its own status's (Compiler.h, "Taking what landed"), which poll() took before
+            // this one when it was new.
+            return true;
         }
         capture_.noteProgram(s.program, s.sources, s.controls, s.circuits);   // a recording's replay compiles these
         if (run)
@@ -1374,22 +1351,7 @@ namespace playground
                              : to.def;                           // a parameter new to the slot: its default
             k.slots |= slotBit(c);
         }
-        constexpr std::size_t kOffers = 3;                       // (more than poll() can miss but for a stalled one)
-        if (offers_.size() >= kOffers)
-            offers_.erase(offers_.begin());
-        offers_.push_back(compiled);
-        offers_.back().request = request;
-        offers_.back().carry = k;
         return k;
-    }
-
-    std::optional<CompileStatus> Processor::offered(uint64_t program) const
-    {
-        const std::lock_guard<std::mutex> lock(meaningMutex_);
-        for (const CompileStatus& o : offers_)
-            if (o.program == program && program != 0)
-                return o;
-        return std::nullopt;
     }
 
     // Its values are the host's once setStateInformation has put them in: no ticket, so that no one writes them again.
@@ -1547,7 +1509,6 @@ namespace playground
         {
             const std::lock_guard<std::mutex> lock(meaningMutex_);
             goingIn_.reset();
-            offers_.clear();
             if (brings_.request <= s.request)
                 brings_ = {};                                    // what a program asked for before it was to bring
             if (known)
@@ -1742,6 +1703,7 @@ namespace playground
         // is taken with the dials of a version opened before a load.
         const uint64_t loads = loads_.load();
         const bool loading = loading_.load() != 0;
+        const uint64_t looked = std::max(seen_, loadTook_.load());   // the revision of the last look, a load's too
         abSessionLoaded();                                       // a session loaded since ends the A/B (ProcessorAb.cpp)
         const std::optional<CompileStatus> landed = loading ? std::nullopt : untaken(loads);
         const auto take = [&](const CompileStatus& s, uint64_t gone) {
@@ -1840,11 +1802,12 @@ namespace playground
         };
         if (landed)
         {
-            // A compile that failed leaves the program before it playing, which may have landed since the last poll():
-            // taken first (or its dials, left to this one).
-            if (!landed->ok && landed->restored.empty())
-                if (const std::optional<CompileStatus> plays = offered(landed->program); plays && (unwritten_ || plays->program != program()))
-                    take(*plays, landed->carry.ticket);
+            // Behind a RUN that failed, what plays (Compiler.h, "Taking what landed"): a program, a panel's edit or a
+            // refine that came out since the last look is taken first, or its dials, left to that RUN. (The program
+            // played again after a stop is taken with the stop: apply.)
+            if (const CompileStatus& plays = playsOf(*landed);
+                &plays != &*landed && landed->restored.empty() && (unwritten_ || plays.revision > looked))
+                take(plays, landed->carry.ticket);
             take(*landed, 0);
         }
         else if (unwritten_ && !loading)
@@ -1856,8 +1819,8 @@ namespace playground
                 tickets = carryTickets_;
             }
             if (!compiler_.busy() && compiler_.revision() == seen_)
-                if (const std::optional<CompileStatus> plays = offered(program()))
-                    take(*plays, tickets);
+                if (const CompileStatus s = compiler_.status(); playsOf(s).program == program())
+                    take(playsOf(s), tickets);
         }
         // The presets in turn: a program MIDI or the host asked for, the list read again, the host told of a change.
         if constexpr (product::kIsInstrument)
@@ -2516,7 +2479,12 @@ namespace playground
             return carryOfState(compiled, norms, sounding);
         });
         if (!s.ok)
-            hold_.program.store(0);                              // none of it comes
+        {
+            // None of it comes: what plays plays on, a program, or a panel's edit, that poll() may not have seen yet
+            // (Compiler.h, "Taking what landed"). Taken with none of its dials: the values are the state's.
+            hold_.program.store(0);
+            (void)apply(playsOf(s), false, false, Given{}, load.count);
+        }
         (void)apply(s, false, true, Given{}, load.count);
         {
             // Those Claude set before the state (set_dial, tune_dials) are behind it.
@@ -2718,8 +2686,8 @@ namespace playground
     bool Processor::compiling() const { return compiler_.busy(); }
     CompileStatus Processor::status() const { return compiler_.status(); }
     uint64_t Processor::statusRevision() const { return compiler_.revision(); }
-    void Processor::check(const Sources& files) { compiler_.check(files); }
-    CheckStatus Processor::checkStatus() const { return compiler_.checkStatus(); }
+    uint64_t Processor::check(const Sources& files) { return compiler_.check(files); }
+    CheckStatus Processor::checkStatus(uint64_t asked) const { return compiler_.checkStatus(asked); }
 
     // The probes' owners (EditorPort.h): the newest with a set armed reaches the Engine, only when that changes.
     int Processor::addProbeOwner()

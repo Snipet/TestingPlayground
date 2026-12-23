@@ -8,9 +8,27 @@
 //                       after the compile the thread runs, if one does (below, "One compile offers at a time")
 //   check(files)        the editor's check while typing: Patch::check on the compiler's thread, after any RUN waiting,
 //                       its messages in checkStatus(); nothing is offered, the program that plays plays on. A check
-//                       asked while another waits replaces it
+//                       asked while another waits replaces it, whoever asked for either (below, "Whose check it was")
 //
 // The files are the program's (Sources.h): the first plays, and the others are what its #includes read.
+//
+// Taking what landed. Statuses come out faster than anyone looks (the processor's poll(), twenty times a second; each
+// Panel's refresh, at its frames; a host's state load, on its own thread), and status() holds the newest alone, so one
+// look may find a RUN that failed and, behind it, a program, a panel's edit, a refine or a program played again after a
+// stop that no look has seen. The rule for everyone who looks, whatever the order they look in: the newest status says
+// how the last RUN went, and what plays is playsOf() of it, never what another who looks has taken so far. That is the
+// status itself when it compiled; when it failed, `plays`, the status of the program that plays as it last was, with
+// its dials, its panel, its files, its carry and its revision. So the editor and the processor show and keep the same
+// program whichever looked first. The processor takes each program once (its dials are written, its run journalled): one
+// whose revision is newer than its last look's is not taken yet, and goes before the failure after it.
+//
+// Whose check it was. One check at most waits and one runs, whoever asks: an editor's window, the code window, a
+// picture. check() gives each a number, and its outcome names it (CheckStatus::asked), so nobody takes another's for its
+// own. checkStatus(number) is that check's outcome while it is among the newest kChecksKept, else the newest there is. A
+// lower number there: the check asked for is still on its way. A higher one: it never ran (another took its place), or
+// its outcome is kept no more, and whoever asked asks again, unless that later one was of the same files. The newest
+// asked for always runs, and a window that looks at each frame finds the outcome of one that ran, so each comes to its
+// own messages and then asks no more.
 //
 // A program that compiles is offered to the Engine at once (Engine::offer), compiled for its current rate; one that
 // does not leaves the running one playing. Either way the outcome is the status (status(); revision() bumps when one
@@ -206,6 +224,9 @@ namespace playground
                                                // stopped (this compile's stop, or one before it) with none to go back to
         Sources     restored;                  // after a stop, the files of `program` when this thread played the
                                                // program before again (above): `controls` and `panel` are its then
+        std::shared_ptr<const CompileStatus> plays;   // `ok` false: the status of the program that plays (or of the last
+                                               // that did: `silent`) as it last was, one that is `ok` (above, "Taking what
+                                               // landed"; playsOf); null when `ok`, and when none has compiled yet
         CircuitPins circuits;                  // the configuration each netlist of `program` was generated with
                                                // (Patch::Recipe::pins): what a recording's replay compiles it with
         // The circuit fields of `program`'s main module (Patch.h, "Circuits"; Patch::Recipe::bindings): each one's field,
@@ -227,6 +248,10 @@ namespace playground
         DialCarry   carry;
     };
 
+    // What plays, as `s` says it (above, "Taking what landed"): `s` when it compiled, else the status of the program that
+    // plays on, or again.
+    inline const CompileStatus& playsOf(const CompileStatus& s) noexcept { return s.ok || s.plays == nullptr ? s : *s.plays; }
+
     // The program that stopped as it played, as `s` says it (above, "A program that stops"): its id (0: none did) and its
     // stop's message.
     inline uint64_t stoppedAsItPlayed(const CompileStatus& s) noexcept
@@ -237,10 +262,11 @@ namespace playground
     }
     inline const std::string& stopMessageOf(const CompileStatus& s) noexcept { return s.playedStopped != 0 ? s.playedErrors : s.errors; }
 
-    // The last check's outcome (Compiler::check).
+    // A check's outcome (Compiler::check, checkStatus).
     struct CheckStatus
     {
         uint64_t    revision = 0;              // 0 before the first check; bumps with each one that finishes
+        uint64_t    asked = 0;                 // the check's number (above, "Whose check it was")
         std::string errors;                    // as CompileStatus::errors
         double      ms = 0.0;
         Sources     sources;                   // the files checked
@@ -308,8 +334,10 @@ namespace playground
         // The carrier of every compile but a state load's. Set it before the first compile.
         void setDialCarrier(DialCarrier carrier);
 
-        void check(Sources files);
-        CheckStatus checkStatus() const;
+        // The check asked for, by its number (1 the first); its outcome, or the newest (above, "Whose check it was").
+        uint64_t check(Sources files);
+        CheckStatus checkStatus(uint64_t asked = 0) const;
+        static constexpr std::size_t kChecksKept = 4;    // (more than the windows that ask at once)
 
         CompileStatus status() const;
         uint64_t revision() const noexcept { return revision_.load(std::memory_order_acquire); }
@@ -384,6 +412,8 @@ namespace playground
         // A panel's edit (above): `files` applied as RUN `id` to the program that plays, its status published; false,
         // and nothing done, when they are not one (the caller compiles them).
         bool editPanel(const Sources& files, uint64_t id, const ShaderTools& tools, const Assets& assets);
+        // The status of the program that plays, for one that fails to hold (CompileStatus::plays; under mutex_).
+        std::shared_ptr<const CompileStatus> playing() const;
         // The Engine's stops of the program that plays since last looked at (above): the status, and the program
         // before it played again. Under mutex_ (let go while it compiles).
         void checkStops(std::unique_lock<std::mutex>& lock);
@@ -434,9 +464,11 @@ namespace playground
         uint64_t nowId_ = 0;                   // compileNow's last (answer)
         CompileStatus status_;
         std::atomic<uint64_t> revision_{ 0 };
-        Sources checkQueued_;                  // the check waiting (mutex_)
+        Sources checkQueued_;                  // the check waiting (mutex_), and its number, the last one given
         bool hasCheck_ = false;
-        CheckStatus check_;
+        uint64_t checksAsked_ = 0;
+        std::array<CheckStatus, kChecksKept> checks_;   // the newest outcomes, each at its revision % kChecksKept
+        uint64_t checksDone_ = 0;              // the newest's revision
         // The freezer's: the recipe of the program last offered, whether to freeze and after how long, the values
         // tried for which program.
         Patch::Recipe recipe_;                 // mutex_

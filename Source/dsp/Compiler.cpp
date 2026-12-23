@@ -704,6 +704,7 @@ namespace playground
                     s.stopped = true;
                     s.stoppedProgram = id;
                     s.program = recipe_.program;
+                    s.plays = playing();
                     s.errors = program + ":1:1: error: " + failure::sentence("starting the program") + "\n";
                 }
                 status_ = std::move(s);
@@ -840,6 +841,7 @@ namespace playground
         stoppedProgram_ = st.program;
         const float rate = engine_.rate();
         CompileStatus s = status_;
+        s.plays = playing();                       // the one that stopped, unless the program before it plays again
         // The newest RUN failed, and this one had played on: that RUN's errors and files stay, the stop beside them.
         const bool runFailed = !s.ok && !s.errors.empty() && (!s.stopped || s.restored.empty() || s.playedStopped != 0);
         std::string& said = runFailed ? s.playedErrors : s.errors;
@@ -857,6 +859,7 @@ namespace playground
         s.refined = false;
         s.restored.clear();
         s.program = st.program;                    // (silent) until the program before it plays again
+        std::shared_ptr<CompileStatus> again;      // then that program's own status
         if (previous_.program != 0 && !previous_.files.empty())
         {
             // The program before it, compiled again with its netlists' configurations and offered as a refine is.
@@ -879,6 +882,8 @@ namespace playground
                 if (b->patch && recipe_.program == st.program)   // (else another program plays now)
                 {
                     carryInto(*b, carrier_, 0);        // the dials as they are now, under mutex_ (as a refine's)
+                    again = std::make_shared<CompileStatus>(b->status);
+                    again->request = 0;                // it answers none
                     engine_.offer(std::move(b->patch));
                     s.program = id;
                     s.restored = b->status.sources;
@@ -926,8 +931,18 @@ namespace playground
         }
         s.silent = recipe_.program == stoppedProgram_;   // no program before it plays again
         s.revision = status_.revision + 1;
+        if (again != nullptr)
+        {
+            again->revision = s.revision;
+            s.plays = std::move(again);
+        }
         status_ = std::move(s);
         revision_.store(status_.revision, std::memory_order_release);
+    }
+
+    std::shared_ptr<const CompileStatus> Compiler::playing() const
+    {
+        return status_.ok ? std::make_shared<const CompileStatus>(status_) : status_.plays;
     }
 
     CompileStatus Compiler::finish(CompileStatus s)
@@ -935,6 +950,7 @@ namespace playground
         const std::lock_guard<std::mutex> lock(mutex_);
         if (!s.ok)
         {
+            s.plays = playing();
             s.program = recipe_.program;           // the program that played plays on, unless it had stopped
             s.silent = recipe_.program == 0 || recipe_.program == stoppedProgram_ || engine_.hasStopped(recipe_.program);
             s.circuits = recipe_.pins;
@@ -990,20 +1006,26 @@ namespace playground
         b.patch->setCarry(b.status.carry);
     }
 
-    void Compiler::check(Sources files)
+    uint64_t Compiler::check(Sources files)
     {
+        uint64_t asked = 0;
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             checkQueued_ = std::move(files);
             hasCheck_ = true;
+            asked = ++checksAsked_;
         }
         wake_.notify_all();
+        return asked;
     }
 
-    CheckStatus Compiler::checkStatus() const
+    CheckStatus Compiler::checkStatus(uint64_t asked) const
     {
         const std::lock_guard<std::mutex> lock(mutex_);
-        return check_;
+        for (const CheckStatus& c : checks_)
+            if (asked != 0 && c.asked == asked)
+                return c;
+        return checks_[checksDone_ % kChecksKept];
     }
 
     CompileStatus Compiler::status() const
@@ -1092,10 +1114,18 @@ namespace playground
             compiled = true;
             idle_.notify_all();                    // wait() (when no other RUN waits) and compileNow
         }
+        // A program that stopped as it played (above, "A program that stops"): said, and the one before it played
+        // again. Ahead of the check and the IR, which let go of mutex_: a RUN that failed as what played stopped says so
+        // (`silent`), and whoever waits for it (answer) has what plays after that, compiling_ held from the one to the
+        // other. Never while another thread compiles (compileNow): its program is offered last, and compiling_ is its own
+        // to clear; the stop is looked at on the next pass.
+        if (!hasQueued_ && !compiling_ && !stop_)
+            checkStops(lock);
         if (hasCheck_ && !hasQueued_ && !stop_)
         {
             // The editor's check, once no RUN waits: its messages only.
             Sources files = std::move(checkQueued_);
+            const uint64_t asked = checksAsked_;   // the one waiting is the last asked for
             hasCheck_ = false;
             lock.unlock();
             std::string errors;
@@ -1112,10 +1142,13 @@ namespace playground
                 errors.clear();                    // an exception (fminus/Failure.h): no messages for this check
             }
             lock.lock();
-            check_.revision += 1;
-            check_.errors = std::move(errors);
-            check_.ms = ms;
-            check_.sources = std::move(files);
+            ++checksDone_;
+            CheckStatus& c = checks_[checksDone_ % kChecksKept];
+            c.revision = checksDone_;
+            c.asked = asked;
+            c.errors = std::move(errors);
+            c.ms = ms;
+            c.sources = std::move(files);
         }
         if (irDue_ && !hasQueued_ && !stop_)
         {
@@ -1160,11 +1193,6 @@ namespace playground
             ir_.making = irDue_;
             bumpIr();
         }
-        // A program that stopped as it played (above, "A program that stops"): said, and the one before it played
-        // again. Never while another thread compiles (compileNow): its program is offered last, and compiling_ is its
-        // own to clear; the stop is looked at on the next pass.
-        if (!hasQueued_ && !compiling_ && !stop_)
-            checkStops(lock);
         // The self-test's answer for the program that plays, compiled in when it may be (above), at a pass of its
         // own: never the one whose compile made it due (a RUN's waiter and the processor have that compile's status
         // first).
@@ -1395,11 +1423,17 @@ namespace playground
             out = status_;                         // a failed compile's outcome stays: its errors, its files
             out.program = s.program;
             out.carry = s.carry;
-            out.circuits = std::move(s.circuits);
-            out.circuitDials = std::move(s.circuitDials);
-            out.probes = std::move(s.probes);
-            out.samples = std::move(s.samples);
-            out.assets = std::move(s.assets);
+            out.circuits = s.circuits;
+            out.circuitDials = s.circuitDials;
+            out.probes = s.probes;
+            out.samples = s.samples;
+            out.assets = s.assets;
+            // What plays: the refine's, answering the request of the program it refines.
+            s.request = status_.plays != nullptr ? status_.plays->request : 0;
+            s.notes += chosen;
+            s.refined = true;
+            s.revision = status_.revision + 1;
+            out.plays = std::make_shared<const CompileStatus>(std::move(s));
         }
         out.notes += chosen;
         out.refined = true;

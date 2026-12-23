@@ -100,6 +100,11 @@ namespace funkgui
     class HostServices;
 }
 
+namespace playground
+{
+    struct CheckStatus;                                  // dsp/Compiler.h
+}
+
 namespace playground::ui
 {
     // The code's text size: FunkGui's UiPreferences int under kKey, in tenths of a px (its ints only), kLeast to kMost,
@@ -301,24 +306,16 @@ namespace playground::ui
         // its undo comes back; so do any files once messages could not land on a tab (its text had moved on).
         bool takeCheckRequest();
         void cancelCheck();                              // RUN: the files as they are need no check
-        // A check sent; `revisionBefore` is the check status's revision as it was before (CheckStatus::revision):
-        // an outcome from then (an earlier check's, or one this window never asked for: a window opened after them) is
-        // not this check's.
-        void checkSent(uint64_t revisionBefore) noexcept
-        {
-            checking_ = true;
-            checkSeen_ = revisionBefore;
-        }
-        void checkDone() noexcept { checking_ = false; }
+        // A check of `files` sent, its number as EditorPort::check gave it (0: none was made): checking() until its
+        // outcome is taken.
+        void checkSent(uint64_t number, Sources files);
         bool checking() const noexcept { return checking_; }
-        // A check's outcome not seen yet (CheckStatus::revision): true once for each.
-        bool takeCheckResult(uint64_t revision) noexcept
-        {
-            if (revision == checkSeen_)
-                return false;
-            checkSeen_ = revision;
-            return true;
-        }
+        uint64_t checkNumber() const noexcept { return checkNumber_; }
+        // `c`, what there is for that number (EditorPort::checkStatus): true when it says what the check would, its own
+        // outcome or a later check's of the same files, whose messages the caller then shows (setCheckDiagnostics). An
+        // earlier check's is not looked at. A later one's of other files (another window's: Compiler.h, "Whose check
+        // it was"): this check never ran, or its outcome is gone, so one is due again.
+        bool takeCheck(const CheckStatus& c);
         int errorCount() const;                          // the squiggles in every tab, by severity
         int warningCount() const;
         // A tab's messages where its squiggles are now (they follow edits as the decorations do): its file, the line
@@ -527,8 +524,9 @@ namespace playground::ui
         Sources checkSources_;
         Sources asked_;                                  // the files the last check asked for, RUN compiled, or a
                                                          // drawing-only change left (empty: messages missed a tab)
-        bool checking_ = false;
-        uint64_t checkSeen_ = 0;
+        bool checking_ = false;                          // a check sent, its outcome not taken: its number, its files
+        uint64_t checkNumber_ = 0;
+        Sources checkFiles_;
         uint64_t editedRevision_ = 0;                    // the files' revision at the last edit seen
         float sinceEdit_ = 0.0f;
         bool checkDue_ = false;
