@@ -65,7 +65,12 @@
 //     followed the host;
 //   - processBlock before any prepareToPlay: the Engine is not called; an effect passes its input through, sanitised
 //     (NaN and inf as 0), an instrument is silent;
-//   - a NaN written to a parameter: the Engine keeps the last good value, and the host's text for it is a dash.
+//   - a NaN written to a parameter: the Engine keeps the last good value, which a session saved then has, and the host's
+//     text for it is a dash;
+//   - a state loaded or saved at any moment, on any thread, as audio plays: the program loaded plays the state's dials
+//     from its first block, whatever poll() does meanwhile, and a session saved has one program and its own dials
+//     (loads_, coming_, landing_). A state that is damaged past reading, or made to harm (StateXml.h), is refused, and
+//     the plugin stays as it was.
 //
 // Threads: the audio thread reads the parameters' atomics once a block and calls the Engine; it never allocates,
 // locks, or touches the editor or the compiler. The editor (message thread) reaches the processor only through ports()
@@ -271,22 +276,48 @@ namespace playground
             uint64_t slots = 0;                                  // slotBit(c)
             std::array<float, kMaxControls> plain{};
         };
-        void apply(const CompileStatus& s, bool run, bool loaded, const Given& given);
+        using DialOptions = std::array<std::vector<std::string>, kMaxControls>;
+        // `loads`: loads_ as the caller looked (a load's own count, for its own): nothing is done once a state load has
+        // begun since. False when its dials are not in: a later program's carry was made meanwhile, which is made from
+        // the same host values and writes them instead (`gone`: the ticket of one whose program never came to play, so
+        // that this one's are written after all).
+        bool apply(const CompileStatus& s, bool run, bool loaded, const Given& given, uint64_t loads, uint64_t gone = 0);
         // The dials' carry (Compiler::setDialCarrier): how the host's values, in the controls of meaningProgram_, come
-        // across to a program of `controls`. On the thread that offers.
-        DialCarry carryFor(const Controls& controls, const PanelSpec& panel);
+        // across to the program `compiled`, or the values that request `request` brings with it (brings_). On the thread
+        // that offers. carryOfState: a state's program's, its dials `norms` (normalised; a NaN: its default); `sounding`:
+        // the audio runs, and what plays until then keeps its own (Hold).
+        DialCarry carryFor(const CompileStatus& compiled, uint64_t request);
+        DialCarry carryOfState(const CompileStatus& compiled, const std::array<float, kMaxControls>& norms, bool sounding);
         // Whether a RUN now may be a panel's edit (Compiler.h, "A panel's edit"): not while an A/B is on. Any thread.
         bool panelEdits() const;
-        // The carry of `s` (or `given`) written as host gestures, a slot whose value the host or the user moved since
-        // left as it is; then the values' meaning is `s`'s program (unless a carry was made since: it writes instead).
-        // A carry writes once: `s` applied again (a new revision, the same program) writes only `given`.
-        void writeCarry(const CompileStatus& s, const Controls& controls,
-                        const std::array<std::vector<std::string>, kMaxControls>& options, const Given& given);
-        // The values' meaning set to a program whose values came with it (a state load), any carry made before stale.
+        // What applying `s` does to the dials: the carry of `s` (or `given`) where it moves one (`slots`), a slot whose
+        // value the host or the user moved since the carry was made left as it is; `norms` every slot's value once it is
+        // done. A carry writes once: `s` applied again (a new revision, the same program) writes only `given`. Not `mine`:
+        // a later carry writes instead. writeDials writes them as host gestures, then the values' meaning is `s`'s
+        // program.
+        struct DialWrites
+        {
+            bool mine = false;
+            uint64_t slots = 0, given = 0;                       // slotBit(c): to be written; those `given` gave
+            std::array<float, kMaxControls> was{}, norms{};
+        };
+        DialWrites planDials(const CompileStatus& s, const Controls& controls, const DialOptions& options,
+                             const Given& given, uint64_t gone);
+        void writeDials(const DialWrites& w, const CompileStatus& s, const Controls& controls, const DialOptions& options,
+                        uint64_t loads);
+        // One of the plugin's own values on a dial (a run's, a version's, a preset's, Claude's), chosen when loads_ was
+        // `loads`: nothing once a state load has begun since, and a write one crossed is put back to the load's. False
+        // then. Message thread.
+        bool writeOwn(int c, float norm, uint64_t loads);
+        // The values' meaning set to the program a state load leaves playing: the state's, whose values came with it, any
+        // carry made before stale; or, the state's not compiling, the one that plays on.
         void adoptMeaning(const CompileStatus& s);
         // A version's or a preset's dials by name (each by its option's name first, ProjectStore.h's Dial), in units.
-        static Given givenByName(const Controls& cs, const std::array<std::vector<std::string>, kMaxControls>& options,
-                                 const std::vector<projectstore::Dial>& dials);
+        static Given givenByName(const Controls& cs, const DialOptions& options, const std::vector<projectstore::Dial>& dials);
+        static Given givenDefaults(const Controls& cs);          // every dial at its default (a fresh start's)
+        // poll(): the compiler's status when it is a new one, none while a state loads (which takes its own) or once one
+        // has begun since `loads`.
+        std::optional<CompileStatus> untaken(uint64_t loads);
         void timerCallback() override;
 
         // EditorPort
@@ -535,7 +566,9 @@ namespace playground
                                       const Assets& reuse, std::vector<std::string>& refused);
 
         // The program: what plays, the editor's draft, the dials. Message thread, and a host's state calls. Declared
-        // before the parameters, whose names and texts read controls_ (control()).
+        // before the parameters, whose names and texts read controls_ (control()). The carrier (carryFor) takes it under
+        // the Compiler's mutex, which a change of the samples takes under assetsMutex_: so whoever holds it neither calls
+        // the Compiler nor takes assetsMutex_ (assetsNow() comes before it).
         mutable std::mutex programMutex_;
         Sources running_;
         Sources previous_;                                       // what played before running_ (chatPrevious): a run's
@@ -741,6 +774,41 @@ namespace playground
         uint64_t dialsRequest_ = 0;
         // A fresh start's compile (startAfresh): every dial to its default when it lands (poll; message thread).
         uint64_t defaultsRequest_ = 0;
+        // The programs offered last, as they compiled, each with its carry and the request whose dials it takes
+        // (carryFor's; meaningMutex_): the compiler's status holds the newest outcome alone, so one that landed since
+        // poll() looked is behind a RUN that failed after it, though it plays (offered: its status, to be taken first).
+        std::vector<CompileStatus> offers_;
+        std::optional<CompileStatus> offered(uint64_t program) const;
+        // The program applied last left its dials to one after it (apply: false). Should that one never play (it stopped
+        // as it began), they go in after all. Message thread.
+        bool unwritten_ = false;
+        // What a compile on its way brings, for the carrier (meaningMutex_), so that its program plays those dials from its
+        // first block: poll() writes the same to the host once it has seen it. The request `request`'s, and any after it
+        // (`later`) until poll() has taken one: `dials` by name, every dial at its default (`afresh`), or both sides' of
+        // an A/B as they are when it lands (`shared`: abShared, in place of `dials`). And while an A/B is on or ending
+        // (`ab`), what a program past `after` and none of its own requests' takes: those Close puts back (`over`); and one
+        // played again after a side stopped, which answers no request: with each side its own dials, those of the side
+        // whose program it is (`sides`), else `over`.
+        // bring() makes it anew from the message thread's fields above and below, whenever they change; a state load
+        // empties it.
+        struct Brings
+        {
+            uint64_t request = 0;
+            bool later = false, afresh = false, shared = false;
+            std::vector<projectstore::Dial> dials;
+            bool ab = false;
+            uint64_t after = 0;
+            std::vector<uint64_t> own;
+            std::vector<projectstore::Dial> over;
+            struct Side
+            {
+                Sources files;
+                std::vector<projectstore::Dial> dials;
+            };
+            std::vector<Side> sides;
+        };
+        Brings brings_;
+        void bring();
         // A/B listening (ProcessorAb.cpp; EditorPort::ab), the message thread's: what it shows (`st`), each side's dials (its
         // own, by name: a version's saved ones, Current's as they were, then as the user left them on that side), its
         // circuits' answers (a version's, restored before it compiles), the request that compiled each side last (or that
@@ -829,22 +897,54 @@ namespace playground
         // A state whose program did not compile here (another build's, say) leaves the program before it playing, but a
         // session saved then keeps the state's own program and its values, which mean nothing in the program that plays,
         // until another program runs (programMutex_; `request` the load's, or the A/B's Close since).
-        struct Unloaded
+        struct Kept
         {
             bool on = false;
             uint64_t request = 0;
             Sources run;
-            std::array<float, kMaxControls> norms{};
+            std::array<float, kMaxControls> norms{};             // normalised; a NaN: its default
         };
-        Unloaded unloaded_;
+        Kept unloaded_;
+        // What is on its way in the program's place, which a session saved meanwhile keeps already (programMutex_): a
+        // version's or a fresh start's program from the moment it is the draft until poll() has applied it, a state's
+        // from the moment its files are the draft until its dials are in. comingOf: `files`' and its dials' (`dials` by
+        // name, else every one at its default), as its declarations read before it has compiled.
+        Kept coming_;
+        Kept comingOf(const Sources& files, const std::vector<projectstore::Dial>* dials, Controls* declared = nullptr,
+                      DialOptions* named = nullptr) const;       // (its controls and options as read, when asked for)
+        void comesWith(uint64_t request);                        // its compile's request, once asked for
+        void comesAt(const std::vector<projectstore::Dial>& dials);   // its dials changed meanwhile (a preset applied)
+        // And, from the moment apply() has made a program running_ until its dials are written, their values (so that no
+        // session pairs it with the values of the program before).
+        std::optional<std::array<float, kMaxControls>> landing_;
         std::array<float, kMaxControls> stateNorms() const;      // each slot's value as a session saved now keeps it
                                                                  // (programMutex_ held)
+        // State loads (setStateInformation, any thread, beside the message thread's poll()): how many have begun, how
+        // many are under way, the compiler's revision the last one took itself, and the values the last one put in
+        // (normalised), published with its count just before. Neither thread waits for the other: poll() leaves the
+        // compiler's status while one is under way, and what the message thread had begun to write stops (writeOwn).
+        std::atomic<uint64_t> loads_{ 0 };
+        std::atomic<int> loading_{ 0 };
+        std::atomic<uint64_t> loadTook_{ 0 };
+        std::array<std::atomic<float>, kMaxControls> loadNorms_{};
+        std::atomic<uint64_t> loadNormsOf_{ 0 };
+        // From the carry of a state loaded as the audio runs until the audio thread plays its program, or one after it
+        // (`program`; 0: none on its way): the values the carry was made from (normNow's) and whose controls they are
+        // in, which the audio thread goes on with meanwhile (readParameters; but for a dial moved since the load), so
+        // that the program going out never plays the state's values as its own.
+        struct Hold
+        {
+            std::atomic<uint64_t> program{ 0 }, meaning{ 0 };
+            std::array<std::atomic<float>, kMaxControls> norms{};
+        };
+        Hold hold_;
         // A session loaded (setStateInformation, any thread): its compile's request, for poll() to end the A/B with (the
         // message thread's); `abLoading_` meanwhile lets the program it plays be untrimmed at once (trimOutput).
         std::atomic<uint64_t> abStateLoaded_{ 0 };
         std::atomic<bool> abLoading_{ false };
-        void abLanded(const CompileStatus& s);                   // poll(): a compile landed
-        void abStopped(const CompileStatus& s, int side);        // abLanded: that side's program stopped as it played
+        // poll(): a compile landed (`loads`: writeOwn's); abStopped: that side's program stopped as it played.
+        void abLanded(const CompileStatus& s, uint64_t loads);
+        void abStopped(const CompileStatus& s, int side, uint64_t loads);
         void abMatched();                                        // poll(): the loudness measured, when it is
         void abSessionLoaded();                                  // poll(), each A/B call, a save, a preset applied: a
                                                                  // session loaded ends it, and drops the dials of a
@@ -858,7 +958,7 @@ namespace playground
         void abStop(uint64_t ending = 0);
         void abPlay(int side, bool journal, bool again = false); // `again`: compiled anew though it plays
         bool abSide(const projectstore::Project* p, int version, int k, std::string& why);   // side k read
-        void setDialsToDefaults(const Controls& cs);
+        void setDialsToDefaults(const Controls& cs, uint64_t loads);
         std::vector<projectstore::Dial> dialsNow() const;        // the program's dials, by name, in its own units
         std::vector<projectstore::Dial> dialsHeld() const;       // ... with programMutex_ held
         // The dials poll() sets once the compile on its way lands (a version's, a preset's, an A/B side's; empty for a
@@ -871,7 +971,7 @@ namespace playground
         static std::vector<projectstore::Dial> overlay(std::vector<projectstore::Dial> over,
                                                        const std::vector<projectstore::Dial>& dials);
         void setDialsByName(const Controls& cs, const std::array<std::vector<std::string>, kMaxControls>& options,
-                            const std::vector<projectstore::Dial>& dials);
+                            const std::vector<projectstore::Dial>& dials, uint64_t loads);
         // `how`: the chat's change of owner (open: the project's own chats show; the plugin's own chat's open, carry:
         // the conversation goes on with the project it asked for, as a save's does).
         bool openVersion(const projectstore::Project& p, const projectstore::Version& v, std::string& why,
@@ -921,12 +1021,27 @@ namespace playground
         // panelValues_, the host told its state changed (no parameter moved). Whether it moved.
         bool writeDial(int c, float norm);
         float dialDefault01(int c) const;                        // an unused slot's value (a new instance's)
+        float normNow(std::size_t c) const;                      // slot c's normalised value as it plays: the host's, or,
+                                                                 // that a NaN, the last good one (polled_)
         // The values' meaning (the dials' carry, apply()): the program whose controls the host's values are in, its
         // controls and options, the carries made (each a ticket) and the last one written. The audio thread and
         // chatDialValue read meaningProgram_ before the values (release after apply's writes); the rest under
-        // meaningMutex_, which apply holds while it writes and the carrier while it reads (never calling the Compiler
-        // under it: a refine asks under the Compiler's mutex).
+        // meaningMutex_, never held while the host is called (it may hold a lock of its own that another of its threads
+        // holds in a state load) nor while the Compiler is (a refine asks under the Compiler's mutex). While a program's
+        // values are written, goingIn_ says which and what they will be: a carrier meanwhile waits for them, for as long
+        // as kGoingInMs, then takes them as written.
         mutable std::mutex meaningMutex_;
+        struct GoingIn
+        {
+            uint64_t program = 0;
+            Controls controls{};
+            DialOptions options;
+            std::array<float, kMaxControls> norms{};
+        };
+        std::optional<GoingIn> goingIn_;
+        std::condition_variable wentIn_;
+        static constexpr int kGoingInMs = 250;
+        void waitForDials(std::unique_lock<std::mutex>& lock);   // meaningMutex_'s
         Controls meaningControls_{};
         std::array<std::vector<std::string>, kMaxControls> meaningOptions_{};
         uint64_t carryTickets_ = 0;
@@ -986,7 +1101,7 @@ namespace playground
         bool previewGateHeld_ = false;                           // previewMutex_
 #endif
 
-        uint64_t seen_ = 0;                                      // the compiler's revision poll() last applied
+        uint64_t seen_ = 0;                                      // the compiler's revision poll() last took (its own)
         uint64_t journaled_ = 0;                                 // the editor's RUN poll() last journalled
         uint64_t stopJournaled_ = 0;                             // the program whose stop poll() last journalled
         std::atomic<uint64_t> chatStopJournaled_{ 0 };           // the program whose stop chatRun journalled

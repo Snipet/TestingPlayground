@@ -60,6 +60,11 @@
 //            program plays again, and the A/B says so (A plays, B stopped, in get_status too), A at its own trim (12.04
 //            dB down, not B's 0 dB); measured again at that dial, B stops in its test: not matched, saying why; B asked
 //            for at that dial stops in its first blocks: A plays on, and B "stopped as it began", not "does not compile"
+//   FIRST    what plays from a program's first block, before poll() has written its dials: a side at its own; Current,
+//            the same dials for both, at a dial the side before it lacks; a program from elsewhere, and Close's, at those
+//            Close puts back; the program played again after a side stopped, at both sides' dials, at its own side's, or,
+//            no side's, at those Close puts back (each silent at its dial, and heard at the one before it or at the
+//            default)
 #include "Probe.h"
 
 #include "plugin/EditorPort.h"
@@ -80,6 +85,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -141,6 +147,14 @@ namespace
             : head + "module Effect\n{\n" + body
                   + "    void process(float* restrict left, float* restrict right, int n)\n    {\n" + loop
                   + "            left[i] = y;\n            right[i] = y;\n        }\n    }\n};\n" } };
+    }
+    // FIRST's: `params` and `out` from them (`stops`: named()'s).
+    pg::Sources heard(const std::string& tag, const std::string& params, const std::string& out, bool stops = false)
+    {
+        pg::Sources files = named(tag, params, stops);
+        const std::string y = "const float y = 0.1f;";
+        files.front().text.replace(files.front().text.find(y), y.size(), "const float y = " + out + ";");
+        return files;
     }
     std::string param(const std::string& name, const std::string& range, const std::string& def)
     {
@@ -944,6 +958,115 @@ PROBE(plugin, ab)
             P.eq(row + "kept_then_preset", ok && ep.running() == now && ep.project().preset == "High"
                                                && dialsAre(p, { { "drive", 5 }, { "cutoff", 99 }, { "res", 30 }, { "air", 0.9 } }) ? 1 : 0, 1);
         }
+        p.releaseResources();
+    }
+
+    // ---- FIRST ---------------------------------------------------------------------------------------------------------
+    {
+        pg::Processor p;
+        p.compiler().setFreezing(false);
+        p.compiler().setSelfTesting(false);
+        pg::EditorPort& ep = p.editorPort();
+        p.prepareToPlay(kRate, kBlock);
+        Host h{ p };
+        const std::string level = param("level", "0, 1", "0.5"), air = param("air", "0, 1", "0.5"), name = "First";
+        const pg::Sources now = heard("now", level, "level[i]"), mute = heard("mute", level, "0.0f * level[i]"),
+                          lacks = heard("lacks", air, "0.0f * air[i]");
+        const auto edit = [&](const pg::Sources& files, float at) {
+            ep.setDraft({ files, 0 });
+            ep.run(files);
+            p.settle();
+            setNamed(p, "level", at);
+            p.poll();
+        };
+        edit(lacks, 0.0f);
+        bool ok = ep.saveVersion(name, saved, why);              // 1: no level
+        edit(now, 0.0f);
+        ok = ok && ep.saveVersion(name, saved, why);             // 2: heard at its level, 0
+        edit(mute, 1.0f);
+        ok = ok && ep.saveVersion(name, saved, why) && saved.number == 3;   // 3: silent, its level 1
+        const std::string drive = param("drive", "0, 10", "1");
+        const pg::Sources stops = heard("stops", drive, "0.0f", true), its = heard("stops, a level", drive + level, "0.0f * level[i]", true);
+        edit(stops, 0.0f);
+        ok = ok && ep.saveVersion(name, saved, why);             // 4: silent, no level, stops once its drive passes 8
+        edit(its, 1.0f);
+        ok = ok && ep.saveVersion(name, saved, why) && saved.number == 5;   // 5: the same with a level, 1
+        P.eq("first.saved", ok ? 1 : 0, 1);
+        // Side k asked for, or `begin`: its program compiled, 16 blocks with no poll() between, then poll().
+        const auto first = [&](const std::function<void()>& begin) {
+            (void)h.play(8);
+            begin();
+            p.compiler().wait();
+            const float peak = h.loudest(16);
+            p.settle();
+            return static_cast<double>(std::max(peak, h.loudest(8)));
+        };
+        edit(mute, 1.0f);
+        ok = ep.startAb(name, 0, 2, why);
+        ep.setAbOwnDials(true);
+        ep.setAbMatch(false);
+        P.le("first.own_dials", first([&] { ep.playAb(1); }), 1e-6);
+        ep.endAb();
+        p.settle();
+        edit(now, 0.0f);
+        ok = ok && ep.startAb(name, 0, 1, why);
+        ep.setAbMatch(false);
+        (void)first([&] { ep.playAb(1); });
+        P.le("first.same_dials", first([&] { ep.playAb(0); }), 1e-6);
+        ep.endAb();
+        p.settle();
+        for (const bool other : { true, false })
+        {
+            edit(now, 0.0f);
+            ok = ok && ep.startAb(name, 0, 3, why);
+            ep.setAbOwnDials(true);
+            ep.setAbMatch(false);
+            (void)first([&] { ep.playAb(1); });
+            ok = ok && std::fabs(dialNamed(p, "level") - 1.0) < 1e-3;
+            P.le(other ? "first.from_elsewhere" : "first.closed",
+                 first([&] { other ? ep.run(heard("elsewhere", level, "level[i]")) : ep.endAb(); }), 1e-6);
+            ok = ok && !ep.ab().on && std::fabs(dialNamed(p, "level")) < 1e-3;
+        }
+        // The program that plays stops, its drive turned past 8, and the one before it plays again: its first 16 blocks
+        // with no poll() between, then poll().
+        const auto again = [&] {
+            const uint64_t was = p.engine().playingProgram();
+            setNamed(p, "drive", 9.0f);
+            float peak = 0.0f;
+            const auto until = std::chrono::steady_clock::now() + probe::kWorkWait;
+            while (p.engine().playingProgram() == was && std::chrono::steady_clock::now() < until)
+            {
+                peak = std::max(peak, h.loudest(1));
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            ok = ok && p.engine().playingProgram() != was;
+            peak = std::max(peak, h.loudest(16));
+            p.settle();
+            ok = ok && std::fabs(dialNamed(p, "level")) < 1e-3;
+            return static_cast<double>(std::max(peak, h.loudest(8)));
+        };
+        for (const bool own : { false, true })                   // B stops, A plays again: the same dials; each its own
+        {
+            edit(now, 0.0f);
+            ok = ok && ep.startAb(name, 0, own ? 5 : 4, why);
+            ep.setAbOwnDials(own);
+            ep.setAbMatch(false);
+            (void)first([&] { ep.playAb(1); });
+            P.le(own ? "first.again_own_dials" : "first.again_same_dials", again(), 1e-6);
+            ok = ok && ep.ab().on && ep.ab().playing == 0;
+            ep.endAb();
+            p.settle();
+        }
+        edit(now, 0.0f);                                         // A stops, no side's program before it: the A/B ends
+        ok = ok && ep.startAb(name, 5, 3, why);
+        ep.setAbOwnDials(true);
+        ep.setAbMatch(false);
+        p.settle();
+        (void)h.play(8);
+        ok = ok && std::fabs(dialNamed(p, "level") - 1.0) < 1e-3;
+        P.le("first.again_no_side", again(), 1e-6);
+        ok = ok && !ep.ab().on;
+        P.eq("first.sides_played", ok ? 1 : 0, 1);
         p.releaseResources();
     }
 

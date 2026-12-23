@@ -3,13 +3,13 @@
 // A side plays as a run of its files (Compiler::request): the Engine takes it as any program (the effect crossfades over
 // 20 ms, the synth's old voices fade and the held keys start again on it), and the editor's draft stays as it is, so
 // what plays and what the editor shows differ until a side is kept. Its dials land by name when its compile does
-// (poll()'s abDialsRequest_), as a version's do: the same ones for both sides (Processor.h's AbKept, `shared`: whatever
-// the sides' parameters and their slots are, a dial one lacks keeps its value for the other), or, with each side its
-// own, that side's (the side left keeps the dials as the user left them there). The loudness is measured offline
-// (AbMatch.h), again once the dials have moved and come to rest, and the louder side turned down on the audio thread by
-// the program that plays (trimOutput: keyed by Patch::program, so the trim changes the block the program does; a
-// program it does not know, a side's refine or its old program while its next compiles, keeps the gain that plays, so
-// nothing is turned up on the way).
+// (poll()'s abDialsRequest_), and play from its first block (bring()), as a version's do: the same ones for both sides
+// (Processor.h's AbKept, `shared`: whatever the sides' parameters and their slots are, a dial one lacks keeps its value
+// for the other), or, with each side its own, that side's (the side left keeps the dials as the user left them there).
+// The loudness is measured offline (AbMatch.h), again once the dials have moved and come to rest, and the louder side
+// turned down on the audio thread by the program that plays (trimOutput: keyed by Patch::program, so the trim changes
+// the block the program does; a program it does not know, a side's refine or its old program while its next compiles,
+// keeps the gain that plays, so nothing is turned up on the way).
 //
 // A program that lands from anything else (Claude's run, the folder's run on save, a version or an example opened)
 // ends it, and so does a session loaded (setStateInformation, abSessionLoaded): that program plays on (AbState::ended
@@ -25,7 +25,6 @@
 // (any thread).
 #include "plugin/Processor.h"
 
-#include "editor/ProgramDials.h"
 #include "fminus/CirDoc.h"
 #include "fminus/Circuits.h"
 #include "fminus/Numbers.h"
@@ -164,7 +163,7 @@ namespace playground
         // The request the program that plays answers (a refine of it carries it: abLanded).
         uint64_t nowRequest = compiler_.status().request;
         for (int c = 0; c < kMaxControls; ++c)
-            norms[static_cast<std::size_t>(c)] = raw_[static_cast<std::size_t>(c)]->load();
+            norms[static_cast<std::size_t>(c)] = normNow(static_cast<std::size_t>(c));
         // The dials of both sides, by name: the editor's files' (dialsDue), and what a compile on its way brings besides.
         run.currentDials = dialsDue(run.currentFiles);
         run.beforeDials = dialsNow();
@@ -199,14 +198,7 @@ namespace playground
             before.run = run.beforeFiles;
             before.norms = norms;
             if (ending)
-            {
-                before.controls = sandbox::controlsOf(sandbox::readProgram(before.run, product::kIsInstrument).dials);
-                const Given given = givenByName(before.controls, before.options, run.beforeDials);
-                for (int c = 0; c < kMaxControls; ++c)
-                    if (const Control& k = before.controls[static_cast<std::size_t>(c)]; k.used)
-                        before.norms[static_cast<std::size_t>(c)] =
-                            normOf(k, (given.slots & slotBit(c)) != 0 ? given.plain[static_cast<std::size_t>(c)] : k.def);
-            }
+                before.norms = comingOf(before.run, &run.beforeDials, &before.controls, &before.options).norms;
         }
         run.latest = p ? p->latest().number : 0;
         run.st.project = p ? p->name : std::string();
@@ -342,18 +334,20 @@ namespace playground
             ab_.dials[static_cast<std::size_t>(ab_.st.playing)] = dialsNow();
         for (const projectstore::Answer& a : ab_.answers[i])         // a version's netlists' answers, before it compiles
             circuits::restore(a.key, a.text);
-        // Its trim published before its compile is offered (Patch::program is its request); the program that plays until
-        // then keeps its gain, known or not (trimOutput).
-        const uint64_t id = compiler_.request(ab_.st.sides[i].files, false);   // a side is a compile of its own
-        ab_.requests.push_back(id);
-        ab_.request[i] = ab_.program[i] = id;
-        ab_.st.pending = side;
-        ab_.pendingRequest = id;
         {
             const std::lock_guard<std::mutex> lock(programMutex_);
             abDials_ = ab_.st.ownDials ? ab_.dials[i] : abShared();
         }
-        abDialsRequest_ = id;
+        // Its trim published before its compile is offered (Patch::program is its request); the program that plays until
+        // then keeps its gain, known or not (trimOutput). A side is a compile of its own, its dials known before it is.
+        const uint64_t id = compiler_.request(ab_.st.sides[i].files, false, [this](uint64_t asked) {
+            ab_.requests.push_back(asked);
+            abDialsRequest_ = asked;
+            bring();
+        });
+        ab_.request[i] = ab_.program[i] = id;
+        ab_.st.pending = side;
+        ab_.pendingRequest = id;
         ab_.st.why.clear();
         ++ab_.st.revision;
         abPublish();
@@ -366,6 +360,7 @@ namespace playground
 
     void Processor::setAbOwnDials(bool own)
     {
+        const uint64_t loads = loads_.load();
         abSessionLoaded();
         if (!ab_.st.on || own == ab_.st.ownDials)
             return;
@@ -394,7 +389,7 @@ namespace playground
                     cs = controls_;
                     options = panel_.options;
                 }
-                setDialsByName(cs, options, ab_.dials[static_cast<std::size_t>(playing)]);
+                setDialsByName(cs, options, ab_.dials[static_cast<std::size_t>(playing)], loads);
             }
         }
         else
@@ -553,6 +548,7 @@ namespace playground
 
     void Processor::endAb()
     {
+        const uint64_t loads = loads_.load();
         abSessionLoaded();
         if (!ab_.st.on)
             return;
@@ -561,12 +557,14 @@ namespace playground
         uint64_t ending = 0;
         if (!same && !ab_.beforeFiles.empty())
         {
-            ending = compiler_.request(ab_.beforeFiles, false);
             {
                 const std::lock_guard<std::mutex> lock(programMutex_);
                 abDials_ = ab_.st.ownDials ? ab_.beforeDials : abShared();
             }
-            abDialsRequest_ = ending;
+            ending = compiler_.request(ab_.beforeFiles, false, [this](uint64_t asked) {
+                abDialsRequest_ = asked;
+                bring();
+            });
             abEndingFiles_ = ab_.beforeFiles;
             abEndingDials_ = abDials_;
         }
@@ -579,7 +577,7 @@ namespace playground
                 cs = controls_;
                 options = panel_.options;
             }
-            setDialsByName(cs, options, ab_.beforeDials);
+            setDialsByName(cs, options, ab_.beforeDials, loads);
         }
         {
             // A state's program that did not compile is still what a session keeps: nothing was kept over it.
@@ -630,7 +628,10 @@ namespace playground
         if (shared)
             abShare(std::move(*shared));
         if (abEnding_ != 0)
+        {
             abDials_ = abEndingDials_ = overlay(abEndingDials_, dials);
+            bring();
+        }
     }
 
     // ---- poll()'s ----------------------------------------------------------------------------------------------------
@@ -653,7 +654,7 @@ namespace playground
         return ab_.st.on ? ab_.beforeDials : abEndingDials_;
     }
 
-    void Processor::abLanded(const CompileStatus& s)
+    void Processor::abLanded(const CompileStatus& s, uint64_t loads)
     {
         // Close's or Keep's compile landed (or failed, or another came after it): the trims go, and a session saved
         // keeps what plays.
@@ -677,7 +678,7 @@ namespace playground
             for (int k = 0; k < 2; ++k)
                 if (ab_.program[static_cast<std::size_t>(k)] == s.stoppedProgram)
                 {
-                    abStopped(s, k);
+                    abStopped(s, k, loads);
                     return;
                 }
         bool changed = false;
@@ -750,7 +751,7 @@ namespace playground
         }
     }
 
-    void Processor::abStopped(const CompileStatus& s, int k)
+    void Processor::abStopped(const CompileStatus& s, int k, uint64_t loads)
     {
         // Side k's program stopped (a dial, a note, the input set it off), and the compiler played the program before it
         // again under a new id (`restored`, its files; apply() has made it what plays), or nothing (`program` the one
@@ -782,7 +783,7 @@ namespace playground
                 cs = controls_;
                 options = panel_.options;
             }
-            setDialsByName(cs, options, back >= 0 ? ab_.dials[static_cast<std::size_t>(back)] : ab_.beforeDials);
+            setDialsByName(cs, options, back >= 0 ? ab_.dials[static_cast<std::size_t>(back)] : ab_.beforeDials, loads);
         }
         if (over)
         {
@@ -806,6 +807,7 @@ namespace playground
             return;
         abDials_.clear();                                        // a side's dials on their way: the session's stand
         abDialsRequest_ = 0;
+        unwritten_ = false;
         if (dialsRequest_ <= loaded)                             // a version's, a preset's, a fresh start's as well, but
         {                                                        // for one asked for since
             projectDials_.clear();
@@ -813,6 +815,7 @@ namespace playground
         }
         if (defaultsRequest_ <= loaded)
             defaultsRequest_ = 0;
+        bring();
         if (ab_.st.on || abEnding_ != 0)
         {
             const bool was = ab_.st.on;
@@ -970,6 +973,7 @@ namespace playground
         }
         abTrims_.hold.store(live, std::memory_order_relaxed);
         abTrims_.sequence.store(sequence + 2u, std::memory_order_release);
+        bring();                                                 // what a side, or a program that ends it, takes
         std::string line;
         if (st.on)
         {
