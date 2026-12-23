@@ -41,6 +41,7 @@
 #include "fminus/Numbers.h"
 #include "fminus/Patch.h"
 #include "fminus/Utf8Path.h"
+#include "text/Json.h"
 #include "text/JuceText.h"
 
 #include "Product.h"
@@ -323,7 +324,7 @@ namespace
             return false;
         juce::var v;
         const juce::String json = pg::juceText(text);
-        if (const juce::Result r = juce::JSON::parse(json, v); r.failed())
+        if (const juce::Result r = pg::json::parse(json, v); r.failed())
         {
             why = "the request is not JSON: " + r.getErrorMessage().toStdString();
             return false;

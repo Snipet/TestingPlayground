@@ -3,7 +3,7 @@
 
 #include "fminus/Failure.h"
 #include "plugin/FileReplace.h"
-#include "plugin/Json.h"
+#include "text/Json.h"
 #include "text/JuceText.h"
 
 #include "plugin/ClaudeApi.h"

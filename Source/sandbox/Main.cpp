@@ -14,6 +14,7 @@
 // the server starts it again on the next call.
 #include "sandbox/Sandbox.h"
 #include "sandbox/SandboxProtocol.h"
+#include "text/Json.h"
 #include "text/JuceText.h"
 
 #include "mcp/McpProtocol.h"
@@ -94,7 +95,8 @@ int main()
             line.pop_back();
         if (line.empty())
             continue;
-        const juce::var request = juce::JSON::parse(pg::juceText(line));
+        juce::var request;
+        pg::json::parse(pg::juceText(line), request, pg::json::kOwnDepth);   // the server's, a call's arguments in it
         const juce::var id = request["id"];
         const std::string op = request["op"].toString().toStdString();
         if (op == "quit")

@@ -1,6 +1,6 @@
 // Source/plugin/McpLink.cpp: see McpLink.h.
 #include "plugin/McpLink.h"
-#include "plugin/Json.h"
+#include "text/Json.h"
 #include "text/JuceText.h"
 
 #include "mcp/McpProtocol.h"

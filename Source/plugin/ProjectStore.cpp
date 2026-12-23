@@ -4,9 +4,9 @@
 #include "plugin/EditorPort.h"
 #include "plugin/Factory.h"
 #include "plugin/FileReplace.h"
-#include "plugin/Json.h"
 #include "fminus/Failure.h"
 #include "fminus/Xdg.h"
+#include "text/Json.h"
 #include "text/JuceText.h"
 
 #include "Product.h"

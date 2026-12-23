@@ -1,12 +1,12 @@
 // Source/plugin/FactoryStore.cpp: see FactoryStore.h.
 #include "plugin/FactoryStore.h"
 #include "plugin/FileReplace.h"
+#include "text/Json.h"
 #include "text/JuceText.h"
 
 #include "plugin/ClaudeApi.h"
 #include "plugin/EditorPort.h"
 #include "plugin/FactoryKeys.h"
-#include "plugin/Json.h"
 #include "plugin/ProjectExport.h"
 #include "plugin/Verify.h"
 

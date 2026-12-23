@@ -35,7 +35,7 @@
 //            (sealed, the instance's), the next session holds none of it; loaded again, the same instance and chat,
 //            kept once; old sessions whose chat was empty or a lone note: nothing adopted, an instance of its own each,
 //            a chat started in one in none of the others, and still in its own when its session is loaded again
-//   DEEP     a tool call's input nested as deep as one is taken (64, plugin/Json.h): the chat kept opens again with every
+//   DEEP     a tool call's input nested as deep as one is taken (64, text/Json.h): the chat kept opens again with every
 //            message, and the next one is written after them, never over them; one of an earlier build's sessions with an
 //            input nested deeper still is adopted with its messages
 //   RENAME   a project renamed in the Finder since the session named it: found by its id, its chat with it

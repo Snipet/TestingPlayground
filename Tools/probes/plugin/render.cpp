@@ -14,7 +14,7 @@
 //            past its budget after a quarter of a second: 3, the report beginning with the stop, the WAV still written
 //            whole; one that reaches past its array: 3, saying so; one whose init never ends: 3, nothing written; a hold
 //            past 300 s, a glide whose at + over ends past it and an instrument's note whose at + len does, the user's
-//            recording, JSON that is none, a folder without program.fm, an option it has not: 1,
+//            recording, JSON that is none or is nested 200,000 deep, a folder without program.fm, an option it has not: 1,
 //            each saying why; a program that reads a sample (#pragma sample): 1, naming it, nothing written (its
 //            fields still listed); what the standard library reports by throwing: a name too long and the effect's
 //            --input given a folder: 1, in words; a link to itself beside program.fm (not on Windows) is no file of the
@@ -497,6 +497,10 @@ PROBE(plugin, render)
         P.eq("exit.too_long", tooLong.code == 1 && has(tooLong.out, "hold_seconds is at most 300 s") ? 1 : 0, 1);
         P.eq("exit.recording", recording.code == 1 && has(recording.out, "the user's recording") ? 1 : 0, 1);
         P.eq("exit.not_json", notJson.code == 1 && has(notJson.out, "not JSON") ? 1 : 0, 1);
+        const juce::File deepFile = work.getChildFile("deep.json");
+        deepFile.replaceWithText("{\"a\":" + juce::String::repeatedString("[", 200000));
+        const Ran deep = render({ at, "-r", deepFile.getFullPathName().toStdString() });
+        P.eq("exit.too_deep", deep.code == 1 && has(deep.out, "nested too deeply") ? 1 : 0, 1);
         P.eq("exit.no_program", noProgram.code == 1 && has(noProgram.out, "has no program.fm") ? 1 : 0, 1);
         P.eq("exit.no_option", noOption.code == 1 && has(noOption.out, "no option --loudly") ? 1 : 0, 1);
         // What lasts ends by the cap, as the tools take it: a glide past 300 s, and an instrument's note, refused.

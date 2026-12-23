@@ -2,7 +2,7 @@
 #include "plugin/ProjectStore.h"
 
 #include "plugin/FileReplace.h"
-#include "plugin/Json.h"
+#include "text/Json.h"
 #include "text/JuceText.h"
 
 #include <juce_core/juce_core.h>

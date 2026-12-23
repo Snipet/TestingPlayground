@@ -2,7 +2,7 @@
 #include "plugin/ChatScenario.h"
 
 #include "plugin/ClaudeApi.h"
-#include "plugin/Json.h"
+#include "text/Json.h"
 #include "text/JuceText.h"
 
 #include "fminus/Numbers.h"

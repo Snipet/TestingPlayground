@@ -47,7 +47,7 @@
 //            GPU, its text says; on Linux by SoftRaster, saying why), its arguments an empty array (an empty map as some
 //            languages write it) no harm; an unknown tool, and ask_user, are errors;
 //            tune_dials refuses a metric that is none, naming the plugin's; a call whose arguments nest past the link's
-//            limit (plugin/Json.h) is answered by its id, saying so
+//            limit (text/Json.h) is answered by its id, saying so
 //   WAVE     on a second connection, with a slow program in the editor: get_status and info answered while a tune runs
 //            (each reply a whole line); the tune cancelled, its dial as it was (another call cancelled right after it
 //            too); a call waiting behind it cancelled, answered at once; a tune with a time limit of a second stops
@@ -87,7 +87,9 @@
 //            3)") reaches none, though a track's name holds the digit; a track named in Cyrillic reached in another case
 //            and by its words; a fresh server, with both open and none named, asks which one; to that server (of
 //            2025-03-26) a batch answered as one array (a request, a notification, an unknown method, a number), and
-//            JSON that is no request an invalid request, alone or in a batch (an array too)
+//            JSON that is no request an invalid request, alone or in a batch (an array too); a call with a NUL, half of
+//            a surrogate pair or an empty key in its arguments, or nested 200,000 deep, answered by its id with a parse
+//            error that says which, a batch with one by each of its ids, and the next request as usual
 //   TARGET   Claude Desktop's target (mcp/McpTarget.h): two open and none chosen, a call naming none is refused with
 //            both described, never guessed (though the server's calls went to the second just before), and
 //            list_instances says none is; the second chosen in its plugin (EditorPort::chooseDesktop), such calls go
@@ -1690,6 +1692,26 @@ PROBE(plugin, mcp)
                     P.eq("server.not_a_request", static_cast<int>(number["error"]["code"]) == -32600 ? 1 : 0, 1);
                     const juce::var nested = lineOf("[[]]");
                     P.eq("server.batch_of_array", nested.size() == 1 && static_cast<int>(nested[0]["error"]["code"]) == -32600 ? 1 : 0, 1);
+                    // Lines JUCE's parser refuses, JSON as a client may write it or nested without end: each answered by
+                    // its request's id (the request's own, not one deeper in it), saying why, a batch's by each of its ids.
+                    const auto refusedCall = [&](const char* key, const std::string& id, const std::string& argument, const char* why) {
+                        const juce::var v = lineOf("{\"params\":{\"id\":0,\"name\":\"read_file\",\"arguments\":{" + argument + "}},\"id\":" + id
+                                                   + ",\"jsonrpc\":\"2.0\",\"method\":\"tools/call\"}");
+                        const std::string said = v["error"]["message"].toString().toStdString();
+                        std::printf("%s: %s\n", key, line(v).c_str());
+                        P.eq(key, line(v["id"]) == id && static_cast<int>(v["error"]["code"]) == -32700 && has(said, why) ? 1 : 0, 1);
+                    };
+                    refusedCall("server.refused_nul", "901", "\"find\":\"a\\u0000b\"", "a NUL");
+                    refusedCall("server.refused_half_pair", "\"nine\"", "\"find\":\"\\ud83d\\ude00 \\ud83d\"", "half of a surrogate pair");
+                    refusedCall("server.refused_empty_key", "903", "\"\":1", "an empty key");
+                    refusedCall("server.refused_deep", "904", "\"find\":" + std::string(200000, '[') + std::string(200000, ']'), "nested too deeply");
+                    const juce::var two = lineOf("[{\"id\":905,\"method\":\"ping\"},{\"method\":\"notifications/initialized\"},"
+                                                 "{\"id\":\"b906\",\"method\":\"ping\",\"params\":{\"id\":1,\"x\":\"\\u0000\"}}]");
+                    P.eq("server.refused_batch", two.size() == 2 && static_cast<int>(two[0]["id"]) == 905 && two[1]["id"].toString() == "b906"
+                                                     && has(two[0]["error"]["message"].toString().toStdString(), "a NUL")
+                                                     && two[1].hasProperty("error") ? 1 : 0, 1);
+                    const juce::var after = lineOf("{\"id\":907,\"method\":\"ping\"}");
+                    P.eq("server.refused_next", static_cast<int>(after["id"]) == 907 && after.hasProperty("result") ? 1 : 0, 1);
                 }
                 fresh.stop();
             }

@@ -44,7 +44,7 @@
 //
 // A file read back is anyone's: what it holds is counted as it is read, never taken from the sizes it declares (at most
 // a project file's largest, ProjectStore.h; a bundle's, 2 * kMaxBundleBytes in all), a zip that lists more files than a
-// project keeps is refused, and so is JSON nested past 64 (plugin/Json.h), and its program's files come in as the editor
+// project keeps is refused, and so is JSON nested past 64 (text/Json.h), and its program's files come in as the editor
 // holds them (ChatAgent.h's asEditorHolds: `held` says what that changed, by file).
 #pragma once
 

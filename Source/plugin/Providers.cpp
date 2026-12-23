@@ -2,7 +2,7 @@
 #include "plugin/Providers.h"
 
 #include "plugin/EditorPort.h"
-#include "plugin/Json.h"
+#include "text/Json.h"
 #include "text/JuceText.h"
 
 #include "fminus/Lang.h"

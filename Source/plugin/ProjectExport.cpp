@@ -5,8 +5,8 @@
 #include "plugin/ChatAgent.h"
 #include "plugin/EditorPort.h"
 #include "plugin/FileReplace.h"
-#include "plugin/Json.h"
 #include "plugin/XzDecode.h"
+#include "text/Json.h"
 #include "text/JuceText.h"
 
 #include "fminus/Failure.h"

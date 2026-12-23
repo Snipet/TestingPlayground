@@ -49,7 +49,7 @@
 //   CAP      a project keeps its newest 100 versions, the numbers going on
 //   REFUSE   a project of the other kind is refused (the why names it), a damaged file and a missing name too, and the
 //            draft is untouched; a file (and the view's) nested 200,000 deep refused as a damaged one, its parse never
-//            begun (plugin/Json.h: 64 deep parses, 65 does not, brackets in a string of either quote no depth)
+//            begun (text/Json.h: 64 deep parses, 65 does not, brackets in a string of either quote no depth)
 //   CATEGORY the listing's entries carry the info's category, tags and description (PROJECTS groups by the first and
 //            searches all three); setProjectCategory sets it alone (tidied: spaces collapsed, cut to 24), the rest of the
 //            info as it was, and "" clears it; a project that is not there is refused
@@ -132,7 +132,7 @@
 #include "fminus/Failure.h"
 #include "plugin/EditorPort.h"
 #include "plugin/FileReplace.h"
-#include "plugin/Json.h"
+#include "text/Json.h"
 #include "plugin/ProjectExport.h"
 #include "plugin/ProjectStore.h"
 #include "plugin/Processor.h"

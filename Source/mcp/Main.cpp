@@ -24,6 +24,8 @@
 // writer. A call that passes its deadline (kCallMs, under Claude Desktop's own limit) is answered then ("still running;
 // asked the plugin to stop") and the plugin is asked to stop it; its late reply is dropped, as is the reply to a request
 // the client cancelled (notifications/cancelled, passed on to the plugin as a cancel): never two answers to one id.
+// Nor is a request left unanswered because its line does not read (a NUL or half a surrogate pair in a string, an empty
+// key, nesting past kLineDepth): it is answered by its id, saying why, and so is each of a batch.
 // A slow instance is never dropped: only one whose socket closes. Nor does the loop ever wait to write to one: the
 // sockets are non-blocking, what an instance has not taken yet waits in its outbox (sent on POLLOUT), and the loop
 // keeps reading meanwhile, so a large request and a large reply crossing each other cannot leave the server and the
@@ -36,6 +38,7 @@
 #include "mcp/McpSchema.h"
 #include "mcp/McpTarget.h"
 #include "sandbox/SandboxProtocol.h"
+#include "text/Json.h"
 #include "text/JuceText.h"
 
 #include "Library.h"
@@ -205,6 +208,94 @@ namespace
 
     // A JSON-RPC id as a key (a number and a string are different ids).
     std::string key(const juce::var& id) { return juce::JSON::toString(id, true).toStdString(); }
+
+    // How deep a line may nest: more than a call's arguments may (json::kMaxDepth), so that the plugin refuses those
+    // itself, in a tool's result.
+    constexpr int kLineDepth = pg::json::kOwnDepth;
+
+    // A line that does not parse: why, in words, and the id its request has, or each one's of a batch, read from the text.
+    // Beside what is no JSON, and what nests past kLineDepth, JUCE's parser refuses a NUL (\u0000), half of a surrogate
+    // pair and an empty key, all of which a client may send as JSON (a tool call's arguments are the model's words).
+    struct Refused
+    {
+        std::string why;                                 // "" when it is no JSON at all
+        juce::Array<juce::var> ids;
+        bool batch = false;
+    };
+
+    Refused refusedLine(const std::string& line)
+    {
+        Refused r;
+        const std::size_t size = line.size();
+        const auto past = [&](std::size_t at) {          // the white space from `at` on
+            while (at < size && std::strchr(" \t\r\n", line[at]) != nullptr && line[at] != 0)
+                ++at;
+            return at;
+        };
+        const auto unit = [&](std::size_t at) {          // the four digits of the \u at `at`, or -1 when it is none
+            if (at + 6 > size || line[at] != '\\' || line[at + 1] != 'u')
+                return -1;
+            int v = 0;
+            for (std::size_t k = at + 2; k < at + 6; ++k)
+            {
+                const int d = juce::CharacterFunctions::getHexDigitValue(static_cast<juce::juce_wchar>(static_cast<unsigned char>(line[k])));
+                if (d < 0)
+                    return -1;
+                v = v * 16 + d;
+            }
+            return v;
+        };
+        bool nul = false, half = false, noKey = false;
+        // The end, past its closing quote, of the string whose opening one is at `at`.
+        const auto stringEnd = [&](std::size_t at) {
+            for (++at; at < size && line[at] != '"';)
+            {
+                const int u = unit(at);
+                const bool low = u >= 0xdc00 && u < 0xe000, high = u >= 0xd800 && u < 0xdc00;
+                const int next = high ? unit(at + 6) : -1;
+                const bool pair = next >= 0xdc00 && next < 0xe000;
+                nul = nul || u == 0;
+                half = half || low || (high && !pair);
+                at += pair ? 12 : u >= 0 ? 6 : line[at] == '\\' ? 2 : 1;
+            }
+            return std::min(at + 1, size);
+        };
+        std::size_t at = past(0);
+        r.batch = at < size && line[at] == '[';
+        const int request = r.batch ? 2 : 1;             // how deep a request's own keys are
+        int depth = 0;
+        while (at < size)
+        {
+            const char c = line[at];
+            depth += c == '{' || c == '[' ? 1 : c == '}' || c == ']' ? -1 : 0;
+            if (c != '"')
+            {
+                ++at;
+                continue;
+            }
+            const std::size_t begin = at + 1;
+            at = stringEnd(at);
+            const std::size_t colon = past(at);
+            if (colon >= size || line[colon] != ':')
+                continue;                                // no key
+            noKey = noKey || at == begin + 1;
+            if (depth != request || line.compare(begin, at - begin, "id\"") != 0)
+                continue;
+            // A string or a number: nothing of an array or an object, which is no id, and may be the depth refused.
+            const std::size_t value = at = past(colon + 1);
+            if (value < size && line[value] == '"')
+                at = stringEnd(value);
+            else if (value < size && line[value] != '[' && line[value] != '{')
+                at = std::min(line.find_first_of(",]} \t\r\n", value), size);
+            r.ids.add(at > value ? juce::JSON::fromString(str(line.substr(value, at - value))) : juce::var());
+        }
+        r.why = pg::json::tooDeep(str(line), kLineDepth) ? "nested too deeply (" + std::to_string(kLineDepth) + " levels at most)"
+              : nul   ? "a string holds a NUL (\\u0000), which no text here may hold"
+              : half  ? "a string holds half of a surrogate pair (a \\ud800 to \\udfff without its other half)"
+              : noKey ? "an object has an empty key"
+                      : "";
+        return r;
+    }
 
     // Whether the other end of `fd` is still there (a peer gone reads as end of file).
     bool alive(int fd) { return pg::mcp::peerAlive(fd); }
@@ -591,6 +682,27 @@ namespace
             settleBatch(n);
         }
 
+        // A line that does not read: its request answered by its id, saying why, or each of a batch's, in one array. The
+        // id is null when the line has none, or when it is another request's still open, whose own answer is to come.
+        void refuse(const std::string& line)
+        {
+            const Refused r = refusedLine(line);
+            const auto error = [&](const juce::var& id) {
+                return object({ { "jsonrpc", "2.0" }, { "id", stillOpen(id) ? juce::var() : id },
+                                { "error", object({ { "code", -32700 },
+                                                    { "message", str("Parse error" + (r.why.empty() ? std::string() : ": " + r.why)) } }) } });
+            };
+            if (!r.batch || r.ids.isEmpty())
+            {
+                send(error(r.ids.isEmpty() ? juce::var() : r.ids[0]));
+                return;
+            }
+            juce::Array<juce::var> answers;
+            for (const juce::var& id : r.ids)
+                answers.add(error(id));
+            send(juce::var(answers));
+        }
+
         bool stillOpen(const juce::var& id) const { return open_.count(key(id)) != 0; }
 
         void onClientLine(std::string line)
@@ -599,7 +711,9 @@ namespace
                 line.pop_back();
             if (line.empty())
                 return;
-            const juce::var msg = juce::JSON::parse(str(line));
+            const juce::String text = str(line);
+            juce::var msg;
+            pg::json::parse(text, msg, kLineDepth);
             if (const juce::Array<juce::var>* items = msg.getArray())
             {
                 batch(*items);
@@ -607,13 +721,12 @@ namespace
             }
             if (!msg.isObject())
             {
-                // JSON that is no request (a number, a string) is an invalid request; what is no JSON, a parse error.
-                const juce::String trimmed = str(line).trim();
-                if (!juce::JSON::fromString(trimmed).isVoid() || trimmed == "null")
+                // JSON that is no request (a number, a string) is an invalid request; what does not read, a parse error.
+                const juce::String trimmed = text.trim();
+                if (!pg::json::tooDeep(text, kLineDepth) && (!juce::JSON::fromString(trimmed).isVoid() || trimmed == "null"))
                     send(invalidRequest());
                 else
-                    send(object({ { "jsonrpc", "2.0" }, { "id", juce::var() },
-                                  { "error", object({ { "code", -32700 }, { "message", "Parse error" } }) } }));
+                    refuse(line);
                 return;
             }
             handle(msg);
@@ -890,7 +1003,13 @@ namespace
                 std::string line;
                 if (!it->second.reader->take(line))
                     return;
-                const juce::var r = juce::JSON::parse(str(line));
+                juce::var r;
+                if (!pg::json::parse(str(line), r, kLineDepth).wasOk())
+                {
+                    const Refused bad = refusedLine(line);   // answered at once, not at its deadline
+                    r = object({ { "id", bad.ids.isEmpty() ? juce::var() : bad.ids[0] },
+                                 { "error", str("its answer does not read" + (bad.why.empty() ? std::string() : ": " + bad.why)) } });
+                }
                 const int number = static_cast<int>(r["id"]);
                 const auto a = std::find_if(asks_.begin(), asks_.end(), [&](const Ask& x) { return x.instance == id && x.number == number; });
                 if (a == asks_.end())
@@ -1739,7 +1858,8 @@ namespace
             std::string line;
             while (sbReader_ && sbReader_->take(line))
             {
-                const juce::var r = juce::JSON::parse(str(line));
+                juce::var r;
+                pg::json::parse(str(line), r, kLineDepth);
                 if (!sbBusy_ || static_cast<int>(r["id"]) != sbBusyId_)
                     continue;                            // a reply nobody waits for
                 sbUsed_ = Clock::now();

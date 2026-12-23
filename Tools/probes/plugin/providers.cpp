@@ -7,7 +7,7 @@
 //             query or fragment; no slash at the end), its origin, host and path; the presets by their address; an
 //             address the system reads otherwise never local (a leading zero, hex, a short form, a trailing dot; a
 //             backslash, a '%', a bracket left open or followed by a name, a port that is no number), the plain ones are
-//   JSON      a server's text nested 200,000 deep is no JSON (plugin/Json.h), where juce::JSON's own parse would use up the
+//   JSON      a server's text nested 200,000 deep is no JSON (text/Json.h), where juce::JSON's own parse would use up the
 //             stack; one as deep as any answer reads; a message of the history whose call is nested as deep as one is taken
 //             is copied whole for Anthropic
 //   STORE     another provider's key sealed and bound to its server: read back for that origin only, never in clear

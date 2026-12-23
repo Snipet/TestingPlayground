@@ -26,7 +26,7 @@
 // line by line in find's own case, never a netlist's *@ line, in one file or every file: all or none, at most
 // kMaxReplaced, in one chatSetDraftIf of every file it read.
 #include "plugin/ChatAgent.h"
-#include "plugin/Json.h"
+#include "text/Json.h"
 
 #include "dsp/Regex.h"
 #include "dsp/TextDiff.h"
