@@ -1,4 +1,5 @@
 #include "plugin/ChatImages.h"
+#include "plugin/PictureDecode.h"
 #include "text/JuceText.h"
 
 #include <juce_graphics/juce_graphics.h>
@@ -35,6 +36,7 @@ namespace playground::chatimages
 
         bool isPng(const std::vector<uint8_t>& b) { return startsWith(b, { 0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a }); }
         bool isJpeg(const std::vector<uint8_t>& b) { return startsWith(b, { 0xff, 0xd8, 0xff }); }
+        bool isGif(const std::vector<uint8_t>& b) { return startsWith(b, { 'G', 'I', 'F' }); }
 
         // At most `edge` px on its long side, its proportions kept.
         juce::Image within(const juce::Image& img, int edge)
@@ -112,12 +114,11 @@ namespace playground::chatimages
         std::atomic<std::size_t> decoded{ 0 };
 
         // ---- A picture's size from its header, before anything decodes it ------------------------------------------
-        // What JUCE's loaders take a stream for (ImageFileFormat::findImageFormatForStream, in its order: "PNG" at its
-        // second byte, then FF D8 FF, then "GIF"), read as their decoders read it, so that no bytes make a decoder size
-        // the picture from other bytes than these readers do. Each must stay in step with the code it follows (JUCE
-        // 8.0.4's juce_graphics/image_formats: juce_GIFLoader.cpp, jpglib/jdmarker.c, pnglib/pngread.c and
-        // pngrutil.c): where the decoder ends with no picture these may refuse, never the other way. Every read is
-        // bounded by the bytes.
+        // The formats decode() knows by their first bytes (a PNG's second to fourth, then FF D8 FF, then "GIF"), read as
+        // their decoders read them, so that no bytes make a decoder size the picture from other bytes than these readers
+        // do. A GIF's reader is its decoder's too; the other two must stay in step with the code they follow (JUCE 8.0.4's
+        // juce_graphics/image_formats: jpglib/jdmarker.c, pnglib/pngread.c and pngrutil.c): where the decoder ends with no
+        // picture these may refuse, never the other way. Every read is bounded by the bytes.
         struct HeaderSize
         {
             enum class Kind { other, unreadable, sized } kind = Kind::other;
@@ -126,7 +127,6 @@ namespace playground::chatimages
         };
 
         uint32_t be16(const std::vector<uint8_t>& b, std::size_t at) { return (uint32_t{ b[at] } << 8) | b[at + 1]; }
-        uint32_t le16(const std::vector<uint8_t>& b, std::size_t at) { return uint32_t{ b[at] } | (uint32_t{ b[at + 1] } << 8); }
 
         bool overPixels(uint64_t w, uint64_t h) { return w > kMaxPixels || h > kMaxPixels || w * h > kMaxPixels; }
 
@@ -147,9 +147,9 @@ namespace playground::chatimages
         // libjpeg's read_markers: SOI, then markers found as next_marker finds them (bytes up to an FF passed over, FF
         // fill, FF 00 passed over), a segment skipped by its length (APPn, COM, DNL, DAC: skip_variable or
         // get_interesting_appn; DHT, DQT and DRI consume exactly their length or fail), up to the first SOFn, whose
-        // height and width size the picture. Any error (a second SOF, SOS or EOI before one, an unknown marker) is
-        // marked by JUCE's silent error handler, and JUCE then makes no picture. A length under 2 (which libjpeg skips
-        // as 2) and data that ends inside a segment are refused here.
+        // height and width size the picture. Any error (a second SOF, SOS or EOI before one, an unknown marker) ends the
+        // decoder with no picture. A length under 2 (which libjpeg skips as 2) and data that ends inside a segment are
+        // refused here.
         HeaderSize jpegSize(const std::vector<uint8_t>& b)
         {
             HeaderSize s{ HeaderSize::Kind::unreadable, "JPEG" };
@@ -188,84 +188,28 @@ namespace playground::chatimages
             return s;
         }
 
-        // JUCE's GIFLoader, step for step over the bytes as its MemoryInputStream gives them (a read takes what is
-        // left, at most what it asks): the header and the logical screen, its three bytes, the palette, then its main
-        // loop (';' ends it, '!' an extension as readExtension reads one, ',' the image descriptor whose width and
-        // height size the picture, any other byte passed over). readExtension of a graphic control extension (0xf9)
-        // reads one data block first whatever its size, 0 included, then data blocks until one of size 0. The logical
-        // screen's size is refused past the cap too (macOS's loader may size the picture by it).
+        // The first frame's (PictureDecode.h). The logical screen's size is refused past the cap too (macOS's loader may
+        // size the picture by it).
         HeaderSize gifSize(const std::vector<uint8_t>& b)
         {
             HeaderSize s{ HeaderSize::Kind::unreadable, "GIF" };
-            std::size_t at = 0;
-            const auto read = [&](std::size_t k) {
-                const std::size_t n = std::min(k, b.size() - at);
-                at += n;
-                return n;
-            };
-            const auto readDataBlock = [&]() -> int {
-                if (read(1) != 1)
-                    return -1;
-                const std::size_t n = b[at - 1];
-                if (n == 0 || read(n) == n)
-                    return static_cast<int>(n);
-                return -1;
-            };
-            const auto readExtension = [&]() -> bool {
-                if (read(1) != 1)
-                    return false;
-                if (b[at - 1] == 0xf9 && readDataBlock() < 0)
-                    return true;
-                int n = 0;
-                do
-                    n = readDataBlock();
-                while (n > 0);
-                return n >= 0;
-            };
-            if (read(6) != 6 || (std::memcmp(b.data(), "GIF87a", 6) != 0 && std::memcmp(b.data(), "GIF89a", 6) != 0)
-                || read(4) != 4)
+            picturedecode::GifFrame f;
+            if (!picturedecode::gifFrame(b, f))
                 return s;
-            const uint64_t screenW = le16(b, 6), screenH = le16(b, 8);
-            if (screenW == 0 || screenH == 0 || read(3) != 3)
-                return s;                                    // JUCE's loader makes no picture
-            if ((b[10] & 0x80) != 0)
-                for (int i = 0, n = 2 << (b[10] & 7); i < n; ++i)
-                    (void)read(3);                           // the global palette, a short read passed over as JUCE does
-            for (;;)
-            {
-                if (read(1) != 1 || b[at - 1] == ';')
-                    return s;
-                const uint8_t c = b[at - 1];
-                if (c == '!')
-                {
-                    if (readExtension())
-                        continue;
-                    return s;
-                }
-                if (c != ',')
-                    continue;
-                if (read(9) != 9)
-                    return s;
-                s.width = le16(b, at - 9 + 4);
-                s.height = le16(b, at - 9 + 6);
-                if (s.width > 0 && s.height > 0)
-                    s.kind = HeaderSize::Kind::sized;
-                if (s.kind == HeaderSize::Kind::sized && !overPixels(s.width, s.height) && overPixels(screenW, screenH))
-                {
-                    s.width = screenW;
-                    s.height = screenH;
-                }
-                return s;
-            }
+            s.kind = HeaderSize::Kind::sized;
+            const bool screen = !overPixels(f.width, f.height) && overPixels(f.screenWidth, f.screenHeight);
+            s.width = screen ? f.screenWidth : f.width;
+            s.height = screen ? f.screenHeight : f.height;
+            return s;
         }
 
         HeaderSize headerSize(const std::vector<uint8_t>& b)
         {
             if (b.size() >= 4 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G')
                 return pngSize(b);
-            if (b.size() >= 3 && b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff)
+            if (isJpeg(b))
                 return jpegSize(b);
-            if (b.size() >= 3 && b[0] == 'G' && b[1] == 'I' && b[2] == 'F')
+            if (isGif(b))
                 return gifSize(b);
             return {};
         }
@@ -276,11 +220,18 @@ namespace playground::chatimages
                  + std::to_string(kMaxPixels / 1'000'000) + " megapixels is not read (make it smaller first).";
         }
 
-        juce::Image decode(const uint8_t* data, std::size_t size)
+        // A PNG, a JPEG or a GIF, with JUCE's loaders (on macOS the system's), but for the last two off macOS, where
+        // JUCE's own are never given a file (PictureDecode.h).
+        juce::Image decode(const std::vector<uint8_t>& bytes)
         {
             decoded.fetch_add(1, std::memory_order_relaxed);
-            juce::MemoryInputStream in(data, size, false);
-            return juce::ImageFileFormat::loadFrom(in);   // JUCE's PNG, JPEG and GIF
+#if ! defined(__APPLE__)
+            if (isJpeg(bytes))
+                return picturedecode::jpeg(bytes);
+            if (isGif(bytes))
+                return picturedecode::gif(bytes);
+#endif
+            return juce::ImageFileFormat::loadFrom(bytes.data(), bytes.size());
         }
 
 #if defined(__APPLE__)
@@ -420,9 +371,9 @@ namespace playground::chatimages
                 return out;
         }
 #endif
-        if (!sized.isValid() && header.kind == HeaderSize::Kind::sized)   // JUCE's loaders read these three alone
+        if (!sized.isValid() && header.kind == HeaderSize::Kind::sized)   // decode() reads these three alone
         {
-            const juce::Image img = decode(bytes.data(), bytes.size());
+            const juce::Image img = decode(bytes);
             if (img.isValid())
             {
                 fileW = img.getWidth();
@@ -491,7 +442,7 @@ namespace playground::chatimages
             picture.thumbData.clear();                       // never kept again
             return false;
         }
-        const juce::Image img = decode(picture.thumbData.data(), picture.thumbData.size());
+        const juce::Image img = decode(picture.thumbData);
         if (!img.isValid())
             return false;
         picture.thumbWidth = img.getWidth();
@@ -505,7 +456,7 @@ namespace playground::chatimages
         Fitted out;
         out.data = picture;
         out.mediaType = isJpeg(picture) ? "image/jpeg" : "image/png";
-        const juce::Image img = decode(picture.data(), picture.size());
+        const juce::Image img = decode(picture);
         out.width = out.fromWidth = img.isValid() ? img.getWidth() : 0;
         out.height = out.fromHeight = img.isValid() ? img.getHeight() : 0;
         if (picture.size() <= maxBytes || !img.isValid())

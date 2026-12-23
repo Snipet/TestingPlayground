@@ -275,7 +275,10 @@
 //            read as the decoders read them, a GIF whose graphic control extension begins with a block of 0 (a 1 x 1
 //            descriptor's bytes in the blocks after it, 65,535 x 65,535 after those) and a JPEG whose APP0 says a
 //            length of 0 refused, none decoded, while a GIF with a graphic control extension and a JPEG with an APP1
-//            are taken; a picture of 4000 x 3000 taken (scaled to 1568 x 1176);
+//            are taken; a picture of 4000 x 3000 taken (scaled to 1568 x 1176); off
+//            macOS, small JPEGs and GIFs of each kind (common/PictureFiles.h) read as JUCE's loaders read them, pixel for
+//            pixel, and opened when their end is missing, about a thousand damaged ones (a byte changed, or cut) read or
+//            refused, each the same twice, and a progressive JPEG of 600 scans refused;
 //            detach takes one back; the message's pictures go before its words as base64
 //            image blocks, the entry shows them and the box empties; a message sent while its pictures are still read
 //            shows at once and goes with them all once they are in (one that is no picture refused on the way), the box
@@ -361,6 +364,7 @@
 //            begins with, while the file is held, stand once it opens, here and in the file
 //   NEW      newChat forgets the conversation
 #include "DiskFaults.h"
+#include "PictureFiles.h"
 #include "Pictures.h"
 #include "Probe.h"
 
@@ -401,10 +405,12 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
+#include <random>
 #include <string>
 #include <thread>
 #include <utility>
@@ -5722,6 +5728,129 @@ PROBE(plugin, chat)
             for (const pg::ChatPicturePtr& p : st.attached)
                 agent.detach(p->id);
         }
+        // The decoders of a JPEG and a GIF off macOS (PictureDecode.h), over the pictures of common/PictureFiles.h and one
+        // JUCE writes.
+#if defined(__APPLE__)
+        probe::skip(P, "pictures.damaged", "macOS reads a JPEG and a GIF with ImageIO, not with PictureDecode.h's decoders");
+#else
+        {
+            struct Read
+            {
+                bool taken = false;
+                int width = 0, height = 0;
+                std::vector<uint8_t> rgba;                           // its pixels: its thumbnail, when that is no smaller
+                bool operator==(const Read&) const = default;
+            };
+            const auto read = [](const std::vector<uint8_t>& bytes) {
+                Read r;
+                if (const pg::chatimages::Prepared p = pg::chatimages::fromBytes(bytes, "a picture"); p.why.empty() && p.picture != nullptr)
+                {
+                    const pg::ChatPicture& c = *p.picture;
+                    r = { true, c.width, c.height, {} };
+                    if (c.thumbWidth == c.width && c.thumbHeight == c.height)
+                        r.rgba = c.thumb;
+                }
+                return r;
+            };
+            std::vector<std::vector<uint8_t>> files;
+            const auto add = [&files](const juce::MemoryOutputStream& m) {
+                const auto* d = static_cast<const uint8_t*>(m.getData());
+                files.push_back({ d, d + m.getDataSize() });
+            };
+            for (const char* base64 : probe::kPictureFiles)
+            {
+                juce::MemoryOutputStream m;
+                juce::Base64::convertFromBase64(m, base64);
+                add(m);
+            }
+            juce::MemoryOutputStream written;
+            juce::JPEGImageFormat().writeImageToStream(clear.convertedToFormat(juce::Image::RGB), written);
+            add(written);
+            std::vector<Read> whole;
+            for (const std::vector<uint8_t>& f : files)
+                whole.push_back(read(f));
+            int alike = 0;
+            for (std::size_t k = 0; k < files.size(); ++k)
+            {
+                const juce::Image img = juce::ImageFileFormat::loadFrom(files[k].data(), files[k].size());
+                bool same = img.isValid() && whole[k].taken && img.getWidth() == whole[k].width && img.getHeight() == whole[k].height
+                         && whole[k].rgba.size() == static_cast<std::size_t>(img.getWidth() * img.getHeight()) * 4u;
+                for (int i = 0; same && i < img.getWidth() * img.getHeight(); ++i)
+                {
+                    const juce::Colour c = img.getPixelAt(i % img.getWidth(), i / img.getWidth());
+                    const uint8_t* q = whole[k].rgba.data() + static_cast<std::size_t>(i) * 4u;
+                    same = q[0] == c.getRed() && q[1] == c.getGreen() && q[2] == c.getBlue() && q[3] == c.getAlpha();
+                }
+                alike += same ? 1 : 0;
+            }
+            P.eq("pictures.whole_as_juce", alike, static_cast<int>(files.size()));
+            // Cut short, their last 30 bytes missing: each opens at its size, and the ones read row by row (the GIF, the
+            // JPEG JUCE wrote) with their first eight rows as they are whole.
+            int opened = 0, asFar = 0;
+            for (std::size_t k = 0; k < files.size(); ++k)
+            {
+                std::vector<uint8_t> cut = files[k];
+                cut.resize(cut.size() - 30);
+                const Read r = read(cut);
+                opened += r.taken && r.width == whole[k].width && r.height == whole[k].height ? 1 : 0;
+                const std::size_t rows = static_cast<std::size_t>(whole[k].width) * 4u * 8u;
+                if (k + 2 >= files.size())
+                    asFar += r.rgba.size() > rows && std::equal(r.rgba.begin(), r.rgba.begin() + static_cast<std::ptrdiff_t>(rows), whole[k].rgba.begin()) ? 1 : 0;
+            }
+            P.eq("pictures.cut_short_opened", opened, static_cast<int>(files.size()));
+            P.eq("pictures.cut_short_as_far", asFar, 2);
+            // Damaged: one byte changed at a time (a fixed seed), cut at every eleventh byte, a GIF's size of a code by
+            // every value. Each is read or refused, and gives the same pixels again (none of them memory as it was).
+            std::mt19937 rng(20261223);
+            int tried = 0, taken = 0, again = 0;
+            const auto damaged = [&](const std::vector<uint8_t>& bytes) {
+                const Read r = read(bytes);
+                ++tried;
+                taken += r.taken ? 1 : 0;
+                again += read(bytes) == r ? 1 : 0;
+            };
+            for (const std::vector<uint8_t>& bytes : files)
+            {
+                for (int k = 0; k < 70; ++k)
+                {
+                    std::vector<uint8_t> d = bytes;
+                    d[rng() % d.size()] = static_cast<uint8_t>(rng());
+                    damaged(d);
+                }
+                for (std::size_t size = 1; size < bytes.size(); size += 11)
+                    damaged({ bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(size) });
+            }
+            for (int size = 0; size < 256; ++size)
+            {
+                std::vector<uint8_t> d = files[files.size() - 2];
+                d[13 + 3 * (std::size_t{ 2 } << (d[10] & 7)) + 10] = static_cast<uint8_t>(size);
+                damaged(d);
+            }
+            std::printf("damaged pictures: %d tried, %d read\n", tried, taken);
+            P.eq("pictures.damaged_read_or_refused", again, tried);
+            P.in("pictures.damaged_read", taken, 100, tried - 100);
+            // A progressive JPEG whose first scan stands in it 100 times more, and 600: the first is read, the second is
+            // more scans than any picture has, each a pass over all of it, and refused.
+            const auto withScans = [&](int more) {
+                std::vector<uint8_t> d = files[2];
+                const auto marker = [&](std::size_t from) {              // the next one that ends a scan or begins it
+                    while (from + 1 < d.size() && !(d[from] == 0xff && d[from + 1] != 0 && (d[from + 1] < 0xd0 || d[from + 1] > 0xd7)))
+                        ++from;
+                    return from;
+                };
+                std::size_t from = 2;
+                while (from + 4 < d.size() && d[from + 1] != 0xda)
+                    from += 2u + (static_cast<std::size_t>(d[from + 2]) << 8 | d[from + 3]);
+                const std::vector<uint8_t> scan(d.begin() + static_cast<std::ptrdiff_t>(from), d.begin() + static_cast<std::ptrdiff_t>(marker(from + 2)));
+                std::vector<uint8_t> many(d.begin(), d.begin() + static_cast<std::ptrdiff_t>(from));
+                for (int k = 0; k < more; ++k)
+                    many.insert(many.end(), scan.begin(), scan.end());
+                many.insert(many.end(), d.begin() + static_cast<std::ptrdiff_t>(from), d.end());
+                return read(many);
+            };
+            P.eq("pictures.scans_capped", withScans(100) == whole[2] && !withScans(600).taken ? 1 : 0, 1);
+        }
+#endif
         // Sent while the pictures are still being read (the reads held on the job thread): the message shows at once,
         // waits for them, then goes with every one read (a file that is no picture refused on the way), none left in
         // the box; a Stop while it waits ends the turn with nothing sent.

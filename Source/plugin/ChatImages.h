@@ -1,6 +1,7 @@
 // Source/plugin/ChatImages.h: the pictures the user adds to a message for Claude (a synth's panel to take after, a
 // sketch, a screenshot), read on macOS with ImageIO (PNG, JPEG, GIF, WebP, HEIC, TIFF, BMP; a photo's EXIF orientation
-// applied, scaled as it decodes), elsewhere with JUCE (PNG, JPEG, GIF).
+// applied, scaled as it decodes), elsewhere a PNG with JUCE, a JPEG and a GIF with PictureDecode.h's decoders, which take
+// a damaged file.
 // Each is scaled to at most kMaxEdge on its long side (the API's advice: a larger one is scaled down there anyway, at
 // the same cost), and sent as the file's own bytes when it is a PNG or a JPEG that needs no scaling and fits kMaxBytes;
 // else encoded again, PNG when it has transparency (and fits), JPEG otherwise. A thumbnail goes with it for the chat
@@ -29,7 +30,7 @@ namespace playground::chatimages
     inline constexpr uint64_t kMaxPixels = 100'000'000;
     inline constexpr int kMaxPerMessage = 6;
     inline constexpr int kMaxInChat = 20;                    // in the history: a request carries them all
-    // The formats this build reads, as its notes name them: ImageIO's on macOS (BMP too), JUCE's elsewhere.
+    // The formats this build reads, as its notes name them: ImageIO's on macOS (BMP too).
 #if defined(__APPLE__)
     inline constexpr const char* kFormats = "PNG, JPEG, GIF, WebP, HEIC or TIFF";
 #else
