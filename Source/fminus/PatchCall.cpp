@@ -172,13 +172,18 @@ namespace playground
             Block& operator=(const Block&) = delete;
         };
 
-        // One buffer of a pointer argument: its elements as the parameter's type, then the guard's zeros.
+        std::size_t elementBytes(Kind k) { return k == Kind::Double ? sizeof(double) : sizeof(int32_t); }
+
+        // One buffer of a pointer argument: the guard's zeros, its elements as the parameter's type, zeros again.
         struct Buffer
         {
             std::size_t param = 0;                     // its parameter's index (a method's `this` counted)
             Kind element = Kind::Float;
-            std::size_t shown = 0, size = 0;           // the elements given (or extent), and with the guard
+            std::size_t shown = 0;                     // the elements given (or extent)
+            std::size_t front = 0, size = 0;           // the zeros before them, and the whole block's elements
             std::unique_ptr<Block> block;
+            void* data() const { return static_cast<char*>(block->p) + front * elementBytes(element); }   // element 0
+            // The block's element i, element 0 the array's at i = front.
             double at(std::size_t i) const
             {
                 if (element == Kind::Int)
@@ -188,8 +193,6 @@ namespace playground
                 return static_cast<double>(static_cast<const float*>(block->p)[i]);
             }
         };
-
-        std::size_t elementBytes(Kind k) { return k == Kind::Double ? sizeof(double) : sizeof(int32_t); }
     }
 
     // ---- the layout ---------------------------------------------------------------------------------------------------
@@ -488,6 +491,11 @@ namespace playground
             }
             else if (const fminus::Program::Module* m = p.module(module))
             {
+                if (instanceBytes(p, module) > kMaxMemory)
+                {
+                    out.error = "an instance of " + module + " takes more memory than the plugin gives a program's instances";
+                    return out;
+                }
                 own = std::make_unique<Block>(m->alignment, m->size);
                 if (own->p == nullptr)
                 {
@@ -568,27 +576,35 @@ namespace playground
             return out;
         }
         // FMinus checks no access through a pointer parameter (its extent is the caller's to know), so each array's
-        // buffer covers C's idiom (buffer, n): as many elements as the largest int argument too, and as many zeros
-        // again after them. A length past what run_function passes, beside an array, is refused: past its buffer, a
-        // write would reach the plugin's own memory, and a read memory that may be none.
-        std::size_t length = 0;
+        // buffer covers what the call's numbers may reach: as many elements as the largest number given too (C's
+        // (buffer, n), an index, a position, an array of indices), and as many zeros again and kCallGuard more after
+        // them (x[2 * n + 1]); and as much before them, for an index below 0: x[n - 1] at n = 0, x[i - n]. A number
+        // counts by its size, below 0 too, up to kMaxCallElements (it may be plain data). An int argument past that
+        // beside an array is refused: as a length it would go past the buffer, where a write reaches the plugin's own
+        // memory, and a read memory that may be none.
+        double reach = 0.0;                            // the largest number given, an array's elements too, by its size
+        double widest = 0.0;                           // the int argument of the largest size
         bool arrays = false;
         for (std::size_t j = 0; j < args.size(); ++j)
         {
             const fminus::Program::Callable::Param& q = c->parameters[first + j];
             arrays = arrays || (q.kind == Kind::Pointer && q.module == nullptr && q.element != Kind::Void);
             const CallArg& a = args[j];
-            if (q.kind == Kind::Int && a.kind == CallArg::Kind::number && a.number >= 0.0 && a.number <= 2147483647.0
-                && a.number == std::trunc(a.number))
-                length = std::max(length, static_cast<std::size_t>(a.number));   // (one that is no int: refused below)
+            reach = std::max(reach, std::fabs(a.number));
+            for (const double v : a.elements)
+                reach = std::max(reach, std::fabs(v));
+            if (q.kind == Kind::Int && a.kind == CallArg::Kind::number && a.number >= -2147483648.0 && a.number <= 2147483647.0
+                && a.number == std::trunc(a.number) && std::fabs(a.number) > std::fabs(widest))
+                widest = a.number;                     // (one that is no int: refused below)
         }
-        if (arrays && length > kMaxCallElements)
+        if (arrays && std::fabs(widest) > static_cast<double>(kMaxCallElements))
         {
-            out.error = "'" + c->name + "' takes an array, and an int argument of " + std::to_string(length) + " beside it is past "
+            out.error = "'" + c->name + "' takes an array, and an int argument of " + numberText(widest, Kind::Int) + " beside it is past "
                       "the " + std::to_string(kMaxCallElements) + " elements an array of run_function's holds: as a length, the "
                       "function would run past its buffer";
             return out;
         }
+        const auto length = static_cast<std::size_t>(std::min(reach, static_cast<double>(kMaxCallElements)));
 
         std::vector<Value> values;
         std::vector<Buffer> buffers;
@@ -633,13 +649,16 @@ namespace playground
                     return out;
                 }
                 const std::size_t covered = std::max(b.shown, length);
-                b.size = covered + std::max(covered, kCallGuard);
+                const std::size_t guard = covered + kCallGuard;
+                b.front = (covered + guard + 15) / 16 * 16;   // (whole 16s: element 0 is aligned as the block is)
+                b.size = b.front + covered + guard;
                 b.block = std::make_unique<Block>(alignof(double), b.size * elementBytes(q.element));
                 if (b.block->p == nullptr)
                 {
                     out.error = "no memory for " + which;
                     return out;
                 }
+                void* const data = b.data();
                 for (std::size_t i = 0; i < a.elements.size(); ++i)
                 {
                     const double v = a.elements[i];
@@ -651,22 +670,22 @@ namespace playground
                                       + ", not an int" + its;
                             return out;
                         }
-                        static_cast<int32_t*>(b.block->p)[i] = static_cast<int32_t>(v);
+                        static_cast<int32_t*>(data)[i] = static_cast<int32_t>(v);
                     }
                     else if (q.element == Kind::Double)
-                        static_cast<double*>(b.block->p)[i] = v;
+                        static_cast<double*>(data)[i] = v;
                     else
-                        static_cast<float*>(b.block->p)[i] = static_cast<float>(v);
+                        static_cast<float*>(data)[i] = static_cast<float>(v);
                 }
                 if (q.element == Kind::Int)
-                    values.push_back(q.readOnly ? Value::array(static_cast<const int*>(b.block->p))
-                                                : Value::array(static_cast<int*>(b.block->p)));
+                    values.push_back(q.readOnly ? Value::array(static_cast<const int*>(data))
+                                                : Value::array(static_cast<int*>(data)));
                 else if (q.element == Kind::Double)
-                    values.push_back(q.readOnly ? Value::array(static_cast<const double*>(b.block->p))
-                                                : Value::array(static_cast<double*>(b.block->p)));
+                    values.push_back(q.readOnly ? Value::array(static_cast<const double*>(data))
+                                                : Value::array(static_cast<double*>(data)));
                 else
-                    values.push_back(q.readOnly ? Value::array(static_cast<const float*>(b.block->p))
-                                                : Value::array(static_cast<float*>(b.block->p)));
+                    values.push_back(q.readOnly ? Value::array(static_cast<const float*>(data))
+                                                : Value::array(static_cast<float*>(data)));
                 buffers.push_back(std::move(b));
                 continue;
             }
@@ -759,9 +778,11 @@ namespace playground
             a.written = !q.readOnly;
             a.elements.reserve(b.shown);
             for (std::size_t i = 0; i < b.shown; ++i)
-                a.elements.push_back(b.at(i));
-            for (std::size_t i = b.shown; i < b.size && !a.past; ++i)
+                a.elements.push_back(b.at(b.front + i));
+            for (std::size_t i = b.front + b.shown; i < b.size && !a.past; ++i)
                 a.past = b.at(i) != 0.0;
+            for (std::size_t i = b.front; i > 0 && !a.before; --i)
+                a.before = b.at(i - 1) != 0.0;
             out.arrays.push_back(std::move(a));
         }
         for (std::size_t k = 0; k < fields_.size(); ++k)

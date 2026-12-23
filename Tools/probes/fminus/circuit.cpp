@@ -25,6 +25,13 @@
 //                Lang.h) are the generated module's: its methods as FMinus compiled them (Program::Module), their
 //                declarations in its text
 //   RECIPE       the recipe keeps the generated texts: freeze(), ir() and frozenIr() generate nothing
+//   REMEMBERED   a netlist compiled again is neither planned nor generated (circuits::plans, generations), and its
+//                module, notes, jobs and keys are the first compile's, as check()'s messages are; its keysOf() plans
+//                nothing and gives FMinus's keys; an answer stored gives the module generate() makes with it, a pin its
+//                own, the answer erased the provisional one again, each generated once; a netlist changed by a comment is
+//                generated afresh, under another file name too; one whose drawing alone changed (its *@ lines) keeps its key
+//                and is planned no more, with an error (and no key) too; one with an error is never remembered; seventeen
+//                netlists later the first is generated again
 //   PROVISIONAL  a netlist that leaves its configuration to the self-test (Yeh's clipper, no directives) compiles and
 //                plays at once, with one job (its key, its file, its text) and the provisional note, word for word
 //   STORE        the job's self-test (fminus::circuit::selfTest) stored as its answer (circuits::answers()): the next
@@ -54,7 +61,8 @@
 //                plays finitely, calls no set() (its pots dials of their own) and is in the house style; a two-channel
 //                netlist's too; a law input named as one of the template's words (rate, i) gets a param <law>_in; one's
 //                RANGE= and SCALE= read in any case; a netlist whose module is named by a word the program uses refused (one
-//                its params' attributes alone say plays); the same text in a decimal-comma locale
+//                its params' attributes alone say plays), and an instrument's whose input, law input, pot or switch is
+//                named Osc or Adsr (an effect plays it); the same text in a decimal-comma locale
 //   SWITCH       a netlist with a switch (FMinus's switch.cir, open by default): its dial an int 0 to 1; still, no call;
 //                flipped to 1, exactly ceil(0.02 rate / 16) + 1 calls at 48 kHz, and its ramp at 1; an instrument's note
 //                from silence on that instance (its start's clear()) leaves it at 1 with no call; a fresh instance with
@@ -119,6 +127,7 @@
 #include "dsp/Debug.h"
 #include "dsp/Engine.h"
 #include "dsp/Sources.h"
+#include "fminus/CirDoc.h"
 #include "fminus/CirTemplates.h"
 #include "fminus/Circuits.h"
 #include "fminus/Failure.h"
@@ -1005,6 +1014,43 @@ namespace
                 attributes += loaded && messages.empty() && hp.module == t && has(hp.text, "[[fminus::range(0, 1)]]") ? 1 : 0;
             }
             P.eq("template.attribute_words_play", attributes, 2);
+            // The library's modules (osc.fm's Osc, adsr.fm's Adsr) as an input's, a law's, a pot's or a switch's name, an
+            // argument of the module the netlist generates: refused by an instrument, saying which, where the compile
+            // would fail; an effect plays them, and an instrument the names in another case
+            const auto rename = [](std::string t, const std::string& from, const std::string& to) {
+                for (std::size_t at = t.find(from); at != std::string::npos; at = t.find(from, at + to.size()))
+                    t.replace(at, from.size(), to);
+                return t;
+            };
+            int right = 0, asked = 0;
+            for (const char* w : { "Osc", "Adsr", "osc" })
+            {
+                const bool taken = kInstrument && std::string(w) != "osc";
+                const std::string word(w);
+                const std::string signal = ".title Low\n.input " + word + " in\n.output y a\nR1 in a 10k\nC1 a 0 10n\n";
+                const std::string pot = ".title Low\n.input u in\n.output y a\n.pot " + word + " 0.5\nP1 in a 10k {" + word + "}\nC1 a 0 10n\n";
+                const std::string law = rename(libraryText("otalp.cir"), "iabc", word);
+                const std::string throws = rename(rename(kClipSwitch, ".switch clip ", ".switch " + word + " "), " clip 1", " " + word + " 1");
+                for (const auto& [what, netlist] : { std::pair<const char*, std::string>{ "input", signal }, { "pot", pot },
+                                                     { "input", law }, { "switch", throws } })
+                {
+                    const pg::cir::HostProgram hp = pg::cir::hostProgram("low.cir", netlist, kInstrument);
+                    ++asked;
+                    if (taken)
+                    {
+                        const std::string why = "low.cir's " + std::string(what) + " is named " + word + ", a module the program that plays it uses";
+                        right += hp.text.empty() && has(hp.why, why) ? 1 : 0;
+                        continue;
+                    }
+                    const pg::Patch::Result made = pg::Patch::compile(pg::withLibraryIncludes({ { pg::kProgramName, hp.text }, { "low.cir", netlist } }),
+                                                                   static_cast<float>(kFs));
+                    const bool plays = hp.why.empty() && made.patch != nullptr && made.errors.empty();
+                    if (!plays)
+                        std::printf("Play a netlist whose %s is named %s: %s%s\n", what, w, hp.why.c_str(), made.errors.c_str());
+                    right += plays ? 1 : 0;
+                }
+            }
+            P.eq("template.library_modules_named", right, asked);
         }
 
         // ---- SWITCH: a switch dial keeps its position through clear() --------------------------------------------------
@@ -1367,11 +1413,13 @@ namespace
                     armed = true;
                 }
             });
+            pg::circuits::forgetForTests();                     // a compile of the answer's configuration generates it
             const uint64_t before = pg::circuits::generations();
             const bool offered = live.compiler->selfTestNow();
             stop = true;
             watcher.join();
             const uint64_t built = pg::circuits::generations();
+            pg::circuits::forgetForTests();                     // and another compile of it would again
             const pg::Meters m = live.play(8);
             std::printf("refresh: armed while the refine compiled: armed %d, offered %d\n", armed.load() ? 1 : 0, offered ? 1 : 0);
             P.eq("refresh.held_once_compiled", a.ok && armed.load() && !offered && built > before && live.compiler->revision() == a.revision
@@ -1901,6 +1949,7 @@ PROBE(fminus, circuit)
     {
         const fminus::circuit::Result gen = fminus::circuit::generate(libraryText("screamer.cir"), "screamer.cir");
         const std::string program = "#include \"screamer.cir\"\n" + programFor("screamer.cir", gen);
+        pg::circuits::forgetForTests();                         // (the rows before compiled it)
         const uint64_t before = pg::circuits::generations();
         const pg::Patch::Result twice = pg::Patch::compile(pg::withLibraryIncludes(pg::singleFile(program)), 48000.0f);
         const uint64_t generated = pg::circuits::generations() - before;
@@ -1935,6 +1984,7 @@ PROBE(fminus, circuit)
             std::array<float, pg::kMaxControls> plain{};
             for (std::size_t k = 0; k < plain.size(); ++k)
                 plain[k] = r.controls[k].def;
+            pg::circuits::forgetForTests();
             const uint64_t before = pg::circuits::generations();
             std::string why, frozenText;
             pg::Patch::Ir ir;
@@ -1946,6 +1996,131 @@ PROBE(fminus, circuit)
             P.eq("recipe.freeze_ir_frozen_ir", frozen && lowered && frozenIr && !ir.optimised.empty() && !frozenText.empty() ? 1 : 0, 1);
             P.eq("recipe.generates_nothing", static_cast<int64_t>(pg::circuits::generations() - before), 0);
         }
+    }
+
+    // ---- REMEMBERED ---------------------------------------------------------------------------------------------------
+    {
+        pg::circuits::Answers& store = pg::circuits::answers();
+        store.clearForTests();
+        pg::circuits::forgetForTests();
+        const pg::Sources files = clipperFiles();
+        const std::string clipper = files[1].text, key = fminus::circuit::selfTestKey(clipper, "clipper.cir", {});
+        const auto counts = [] { return std::pair<uint64_t, uint64_t>{ pg::circuits::plans(), pg::circuits::generations() }; };
+        // What a compile of `of` gives of its netlists, and what it planned and generated.
+        struct Made
+        {
+            bool ok = false;
+            int planned = 0, generated = 0;
+            std::string errors, notes;
+            pg::Sources circuits;
+            pg::CircuitPins pins;
+            std::vector<pg::circuits::Job> jobs;
+            std::vector<std::string> keys;
+            std::vector<pg::circuits::Probed> probes;
+        };
+        const auto make = [&](const pg::Sources& of, const pg::CircuitPins* pins = nullptr) {
+            const auto from = counts();
+            pg::Patch::Result r = pg::Patch::compile(of, 48000.0f, false, pins);
+            const auto to = counts();
+            Made m;
+            m.ok = r.patch != nullptr;
+            m.planned = static_cast<int>(to.first - from.first);
+            m.generated = static_cast<int>(to.second - from.second);
+            m.errors = r.errors;
+            m.notes = r.notes;
+            m.jobs = r.circuitJobs;
+            m.keys = r.circuitKeys;
+            if (r.patch)
+            {
+                const pg::Patch::Recipe recipe = r.patch->recipe();
+                m.circuits = recipe.circuits;
+                m.pins = recipe.pins;
+                m.probes = recipe.probes;
+            }
+            return m;
+        };
+        const auto same = [](const Made& a, const Made& b) {
+            return a.ok == b.ok && a.errors == b.errors && a.notes == b.notes && a.circuits == b.circuits && a.pins == b.pins && a.jobs == b.jobs
+                && a.keys == b.keys && a.probes == b.probes;
+        };
+        const Made first = make(files), again = make(files);
+        std::printf("remembered: first %d planned, %d generated; again %d, %d\n", first.planned, first.generated, again.planned, again.generated);
+        P.eq("remembered.first_made", first.ok && first.planned == 1 && first.generated == 1 && !first.notes.empty() && first.jobs.size() == 1
+                                          && !first.probes.empty() ? 1 : 0, 1);
+        P.eq("remembered.again_nothing", again.planned + again.generated, 0);
+        P.eq("remembered.again_same", same(first, again) ? 1 : 0, 1);
+        auto from = counts();
+        const std::vector<std::string> keys = pg::circuits::keysOf(files);
+        const pg::Patch::Result checked = pg::Patch::check(files);
+        P.eq("remembered.keys_and_check", counts() == from && keys == std::vector<std::string>{ key } && checked.errors.empty() ? 1 : 0, 1);
+
+        // An answer, a pin and an answer gone: each the module generate() makes with it, once.
+        fminus::circuit::Choice choice;
+        choice.key = key;
+        choice.oversample = 2;
+        const std::string answer = choice.text();
+        const auto wanted = [&](bool chosen) {
+            fminus::circuit::Options o;
+            o.probes = true;
+            if (chosen)
+                o.chosen = choice;
+            return fminus::circuit::generate(clipper, "clipper.cir", o).source;
+        };
+        store.store(key, answer);
+        const Made answered = make(files), answeredAgain = make(files);
+        P.eq("remembered.answer", answered.ok && answered.generated == 1 && answered.notes.empty() && answered.jobs.empty()
+                                      && answered.circuits.size() == 1 && answered.circuits[0].text == wanted(true)
+                                      && answered.pins == pg::CircuitPins{ { key, answer } } && answeredAgain.generated == 0
+                                      && same(answered, answeredAgain) ? 1 : 0, 1);
+        const pg::CircuitPins provisional{ { key, "" } };
+        P.eq("remembered.pin", same(make(files, &provisional), first) && store.find(key) == answer ? 1 : 0, 1);
+        store.erase(key);
+        const Made erased = make(files);
+        P.eq("remembered.answer_gone", erased.generated == 0 && same(erased, first) && first.circuits[0].text == wanted(false) ? 1 : 0, 1);
+
+        // Another text (a comment), another name: generated afresh, the messages its own.
+        pg::Sources edited = files;
+        edited[1].text = "* one line more\n" + clipper;
+        const Made commented = make(edited);
+        pg::Sources renamed = files;
+        renamed[1].name = "other.cir";
+        renamed[0].text = replaced(renamed[0].text, "clipper.cir", "other.cir");
+        const Made other = make(renamed);
+        P.eq("remembered.edited_and_renamed", commented.ok && commented.generated == 1 && commented.keys == first.keys && other.ok && other.generated == 1
+                                                  && has(other.notes, "other.cir: note: ") && !has(other.notes, "clipper.cir") ? 1 : 0, 1);
+
+        // An error is said each time, by a netlist generated each time; its key (none) is worked out once.
+        pg::Sources broken = files;
+        broken[1].text = replaced(clipper, ".end\n", "Q1     a  0  b  2N3904\n.end\n");
+        const Made wrong = make(broken), wrongAgain = make(broken);
+        P.eq("remembered.no_error", !wrong.ok && !wrong.errors.empty() && wrong.errors == wrongAgain.errors && wrongAgain.generated == 1
+                                        && wrongAgain.planned == 0 && pg::circuits::keysOf(broken).empty() ? 1 : 0, 1);
+
+        // The drawing alone changed, as a gesture in the Schematic view changes it, which nothing compiles or checks: the
+        // key is the one known (none for the one with an error), and only the module, whose lines the drawing moves, is
+        // made again.
+        const auto drawn = [](pg::Sources of, int x) {
+            of[1].text = "*@ schematic 1\n*@ part R1 " + std::to_string(x) + " 4\n" + of[1].text;
+            return of;
+        };
+        from = counts();
+        bool keysKept = true;
+        for (int x = 0; x < 3; ++x)
+            keysKept = keysKept && pg::circuits::keysOf(drawn(files, x)) == first.keys && pg::circuits::keysOf(drawn(broken, x)).empty();
+        P.eq("remembered.drawing_plans_nothing", keysKept && counts() == from && pg::cir::sameProgram(drawn(files, 0), files) ? 1 : 0, 1);
+        const Made redrawn = make(drawn(files, 0));
+        P.eq("remembered.drawing_generated", redrawn.ok && redrawn.planned == 0 && redrawn.generated == 1 && redrawn.keys == first.keys
+                                                 && redrawn.notes == first.notes ? 1 : 0, 1);
+
+        // The newest are kept.
+        for (std::size_t k = 0; k <= pg::circuits::kModulesKept; ++k)
+        {
+            const pg::Sources one{ { "clipper.cir", "* " + std::to_string(k) + "\n" + clipper } };
+            pg::circuits::Generator g(one);
+            (void)g.module("clipper.cir");
+        }
+        const Made late = make(files);
+        P.eq("remembered.newest_kept", late.generated == 1 && late.planned == 0 && same(late, first) ? 1 : 0, 1);
     }
 
     // ---- DIALS, OWN, SWITCH -------------------------------------------------------------------------------------------

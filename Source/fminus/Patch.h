@@ -244,9 +244,16 @@
 // assets) and what each line read (Recipe::samples: the file and its hash, "" for none), so a refine compiles with the
 // same ones, and a panel's edit is one only while the samples it read are the same (Compiler.h).
 //
-// Threads: compile(), freeze(), ir() and reset() run off the audio thread (or while it is stopped), the calls marked
-// noexcept on it. init and end run in flush-to-zero (fsdsp::ScopedFtz), the mode the program is compiled for, on
-// whatever thread resets or destroys it.
+// Memory. An instrument's kInstances instances, and Shared's one, are made whole and zeroed when the program compiles, so
+// what a voice's array takes is taken 32 times over. A program whose instances and Shared would take more than kMaxMemory
+// together does not compile: an error where the program declares the largest field, before the second pass and before
+// anything is allocated, and check() says it too. What init allocates (calloc) is the program's own and is not counted.
+//
+// Threads: compile(), check(), freeze(), ir() and reset() run off the audio thread (or while it is stopped), the calls
+// marked noexcept on it. Each compile (all of those but reset()) runs on a thread of its own with a stack deep enough for
+// a program that a program wrote, which the caller waits for (DeepStack.h). init and end run in flush-to-zero
+// (fsdsp::ScopedFtz), the mode the program is compiled for, on whatever thread resets or destroys it (compile()'s own
+// init on the thread it runs on).
 // The audio thread never destroys a Patch; the Engine hands it back (Engine.h).
 #pragma once
 
@@ -285,6 +292,8 @@ namespace playground
         // stolen or swapped voice fades out on one instance while the new note starts on another.
         static constexpr int kVoices = 16;
         static constexpr int kInstances = 32;
+        // The most a program's instances and Shared may take together, bytes (above, "Memory").
+        static constexpr std::size_t kMaxMemory = std::size_t{ 1 } << 30;
 
         // A program's LLVM IR as text (above, "The IR"): empty where it was not kept.
         struct Ir
@@ -658,19 +667,21 @@ namespace playground
         // itself, once, and a second would free again what the first freed. Each argument is checked against its
         // parameter as declared (a float, a double, an int (whole), a bool, or for an int*, float* or double* an array;
         // a module's instance only as a method's own). FMinus checks no access through a pointer parameter, so an
-        // array's buffer covers C's idiom (buffer, n): its elements, `extent` or the call's largest int argument,
-        // whichever is most, then as many zeros again (kCallGuard at least), so that a function told a length, or
-        // reading a little past what it was given, stays in a buffer of its own; a call that takes an array and an int
-        // past kMaxCallElements is refused. `onState`, when given, is called once the call is checked and before it
-        // runs, and only when it runs on the state (a method of instance 0, of Shared or Host, or of a field they
-        // hold), told whether it runs on instance 0 (a main-module method, or one of a field the main module holds;
-        // not Shared's, Host's or a field through Shared*): "" to run it, else why not (`error`, and nothing runs);
-        // run_function's "playing" adopts its copy there, so a call that is wrong anyway asks the audio thread for
-        // nothing, and one on Shared needs no voice sounding. FMinus's call() runs it in the
-        // programs' mode (flush to zero) within kInitBudget, and a bounds check or the budget that stops it is said in
-        // FMinus's words. What a method changed in the fields (fieldMap's paths of its instance, and of Shared and
-        // Host) is listed. A call that stopped leaves the Patch so that its destructor calls no end (its state may be
-        // any), as a stopped audio-thread call does.
+        // array's buffer covers C's idiom (buffer, n): its elements, `extent` or the largest number the call is given
+        // (an array's elements too), whichever is most, then as many zeros again and kCallGuard more, so that a function
+        // told a length or an index, or reading a little past what it was given, stays in a buffer of its own;
+        // and as much again before the elements, for an index that runs below 0 (x[n - 1] at n = 0). A number counts by
+        // its size, a negative one too, up to kMaxCallElements, and a call that takes an array and an int argument past
+        // that either way is refused. `onState`, when given, is called once the call is checked and before it runs, and
+        // only when it runs on the state (a method of instance 0, of Shared or Host, or of a field they hold), told
+        // whether it runs on instance 0 (a main-module method, or one of a field the main module holds; not Shared's,
+        // Host's or a field through Shared*): "" to run it, else why not (`error`, and nothing runs); run_function's
+        // "playing" adopts its copy there, so a call that is wrong anyway asks the audio thread for nothing, and one on
+        // Shared needs no voice sounding. FMinus's call() runs it in the programs' mode (flush to zero) within
+        // kInitBudget, and a bounds check or the budget that stops it is said in FMinus's words. What a method changed
+        // in the fields (fieldMap's paths of its instance, and of Shared and Host) is listed. A call that stopped
+        // leaves the Patch so that its destructor calls no end (its state may be any), as a stopped audio-thread call
+        // does.
         struct CallArg
         {
             enum class Kind : uint8_t { number, boolean, array };
@@ -698,12 +709,13 @@ namespace playground
                 std::vector<double> elements;          // after the call: as many as were given (or extent)
                 bool written = false;                  // the function may write it (not a const pointer)
                 bool past = false;                     // it wrote past them, into the zeros after
+                bool before = false;                   // it wrote before them, into the zeros there
             };
             std::vector<Array> arrays;                 // each array argument, in order
             std::vector<std::string> changed;          // a method's fields it changed, "phase: 0 -> 0.0125"
             std::size_t moreChanged = 0;               // and how many more
         };
-        static constexpr std::size_t kCallGuard = 1024;            // zeros after an array's elements, at least
+        static constexpr std::size_t kCallGuard = 1024;            // zeros past an array's reach, on either side, at least
         static constexpr std::size_t kMaxCallElements = 1u << 20;  // an array's elements (or a length beside one) at most
         static constexpr std::size_t kMaxChanged = 16;             // fields changed listed at most
         CallOutcome call(const std::string& name, const std::vector<CallArg>& args,
@@ -757,6 +769,9 @@ namespace playground
         void endInstances() noexcept;                  // the main module's end in every instance, then Shared's
         void freeInstances() noexcept;
         void setDefaults(void* instance, std::string_view moduleName, int depth) const;
+        // The bytes an instance of `module` takes in `program` (the most a size holds when it is more), 0 for none of that
+        // name.
+        static std::size_t instanceBytes(const fminus::Program& program, std::string_view module);
         void mapFields();                              // fields_ and unmapped_, from the compiled program
         // Each #pragma sample's sound at the Patch's rate (reset()'s), then written into an instance (or Shared): its
         // fields' places, a sample's data, frames, channels and rate (kNone: the module lacks it).

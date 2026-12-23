@@ -38,6 +38,16 @@
 //   LOCALE     in a process whose LC_NUMERIC writes a decimal comma (a host's: CommaLocale.h), a program whose attributes
 //              hold fractions compiles, checks, freezes and gives its IR, with the ranges as written, and the process's
 //              locale is as it was after each
+//   MEMORY     a main module whose instances (an instrument's 32) and Shared would take more than Patch::kMaxMemory is
+//              refused before anything is allocated, by compile() and check(), at its largest field's declaration (an
+//              #include's file, down through a module it holds), saying what one takes and what they take together; as
+//              much in Shared alone, and arrays of arrays past what a size holds (where FMinus's own size wraps), too;
+//              what is just within compiles
+//   DEEP       programs that a program wrote (a sum of 2,000 terms, 1,000 chained ?:, 1,000 chained else ifs) checked,
+//              compiled, frozen and given as IR from a thread of 512 KB, whose stack FMinus and LLVM would run past
+//              (DeepStack.h); deepstack::run() itself: work on another thread, nested work on the same one, an
+//              exception back on the caller's, the caller's floating-point mode and locale there, its CPU time lent to
+//              the caller's (probe::threadMs)
 #include "CommaLocale.h"
 #include "Probe.h"
 
@@ -45,11 +55,30 @@
 
 #include "Product.h"
 
+#include "fminus/DeepStack.h"
+#include "fminus/Numbers.h"
+
+#include "fsdsp/core/ScopedFtz.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <functional>
+#include <stdexcept>
 #include <string>
+#include <thread>
+
+#if defined(_WIN32)
+#include <windows.h>
+
+#include <process.h>
+#undef near                                          // windows.h's 16-bit leftovers
+#undef far
+#else
+#include <pthread.h>
+#include <sys/resource.h>
+#endif
 
 namespace pg = playground;
 
@@ -108,6 +137,54 @@ namespace
         }
         const probe::Stereo out = rig.run(in, 256, { { 0, pg::EventKind::noteOn, 60, 1.0f } });
         return out.l[16];
+    }
+
+    // `work` on a thread of 512 KB, macOS's for one the plugin starts, waited for; false when there was none to be had.
+    bool onSmallStack(const std::function<void()>& work)
+    {
+        constexpr std::size_t kSmall = 512 * 1024;
+        void* const p = const_cast<std::function<void()>*>(&work);
+#if defined(_WIN32)
+        const auto start = [](void* w) -> unsigned {
+            (*static_cast<const std::function<void()>*>(w))();
+            return 0;
+        };
+        const std::uintptr_t made = _beginthreadex(nullptr, static_cast<unsigned>(kSmall), start, p, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+        if (made == 0)
+            return false;
+        WaitForSingleObject(reinterpret_cast<HANDLE>(made), INFINITE);
+        CloseHandle(reinterpret_cast<HANDLE>(made));
+        return true;
+#else
+        pthread_attr_t how;
+        pthread_attr_init(&how);
+        pthread_attr_setstacksize(&how, kSmall);
+        pthread_t thread{};
+        const bool made = pthread_create(&thread, &how, [](void* w) -> void* {
+            (*static_cast<const std::function<void()>*>(w))();
+            return nullptr;
+        }, p) == 0;
+        pthread_attr_destroy(&how);
+        if (made)
+            pthread_join(thread, nullptr);
+        return made;
+#endif
+    }
+
+    // The most memory the process has held, MB (0 where it cannot be asked).
+    double mostResidentMb()
+    {
+#if defined(_WIN32)
+        return 0.0;
+#else
+        rusage u{};
+        getrusage(RUSAGE_SELF, &u);
+#if defined(__APPLE__)
+        return static_cast<double>(u.ru_maxrss) / (1024.0 * 1024.0);
+#else
+        return static_cast<double>(u.ru_maxrss) / 1024.0;
+#endif
+#endif
     }
 }
 
@@ -427,6 +504,127 @@ PROBE(fminus, contract)
             std::snprintf(half, sizeof half, "%.1f", 0.5);
             P.eq("locale.process_stays", probe::CommaLocale::current() == comma.name() && std::string(half) == "0,5" ? 1 : 0, 1);
         }
+    }
+
+    // MEMORY
+    {
+        // A field of `floats` floats in the main module.
+        const auto line = [&](const std::string& floats) { return program("", "    float line[" + floats + "];\n" + process("            left[i] += line[i];\n")); };
+        const std::string at = "program.fm:" + std::string(kInstrument ? "5" : "3") + ":11: error: " + mod + " takes ";
+        const double before = mostResidentMb();
+        const auto large = compile(line(kInstrument ? "15000000" : "300000000"));
+        P.eq("memory.refused", large.patch == nullptr ? 1 : 0, 1);
+        P.eq("memory.says", has(large.errors, at + (kInstrument ? "58 MB (line: 58 MB), and the plugin makes 32 of them: 1.8 GB, past the 1 GB"
+                                                                : "1.2 GB (line: 1.2 GB), past the 1 GB")) ? 1 : 0, 1);
+        const pg::Patch::Result checked = pg::Patch::check(pg::singleFile(line(kInstrument ? "15000000" : "300000000")));
+        P.eq("memory.check_says", checked.errors == large.errors ? 1 : 0, 1);
+        // Past what a size holds: FMinus's own size of the main module wraps to a few bytes.
+        const std::string wraps = "module A\n{\n    float x[1073741824];\n};\nmodule B\n{\n    A a[1073741824];\n};\n";
+        const auto huge = compile(program(wraps, "    B b[4];\n" + process("            left[i] += b[0].a[0].x[i];\n")));
+        P.eq("memory.wrapped_refused", huge.patch == nullptr && has(huge.errors, "program.fm:3:11: error: " + std::string(mod)
+                                                                                     + " takes over 1000 GB (A::x: 4 GB)") ? 1 : 0, 1);
+        const auto shared = compile(program("module Shared\n{\n    float table[300000000];\n};\n",
+                                            "    Shared* shared;\n" + process("            left[i] += shared->table[i];\n")));
+        P.eq("memory.shared_refused", shared.patch == nullptr && has(shared.errors, "program.fm:3:11: error: Shared takes 1.2 GB (table: 1.2 GB), past the 1 GB")
+                                          ? 1 : 0, 1);
+        const auto held = compile(pg::Sources{ { pg::kProgramName, program("#include \"tape.fm\"\n", "    Tape tape;\n" + process("            left[i] += tape.line[i];\n")) },
+                                               { "tape.fm", "module Tape\n{\n    int at;\n    float line[300000000];\n};\n" } });
+        P.eq("memory.at_the_files_line", held.patch == nullptr && has(held.errors, "tape.fm:4:11: error: " + std::string(mod) + " takes 1.2 GB (Tape::line: 1.2 GB)")
+                                             ? 1 : 0, 1);
+        // Neither too much alone: an instrument's 20 MB 32 times and Shared's 500 MB, an effect's 600 MB and Shared's 500.
+        const pg::Patch::Result both = pg::Patch::check(pg::singleFile(
+            program("module Shared\n{\n    float table[131072000];\n};\n", "    Shared* shared;\n    float line[" + std::string(kInstrument ? "5242880" : "157286400") + "];\n"
+                                                                             + process("            left[i] += line[i] + shared->table[i];\n"))));
+        std::printf("----\ncheck: %s", both.errors.c_str());
+        P.eq("memory.together", has(both.errors, kInstrument ? "error: Voice takes 21 MB (line: 20 MB), and the plugin makes 32 of them: 641 MB, with Shared's "
+                                                               "500 MB 1.2 GB, past the 1 GB"
+                                                             : "error: Effect takes 601 MB (line: 600 MB), with Shared's 500 MB 1.1 GB, past the 1 GB") ? 1 : 0, 1);
+        if (before > 0.0)
+            P.le("memory.nothing_allocated_mb", mostResidentMb() - before, 200.0);
+        // Just within: 31 MB in each of the instrument's instances, or as much as the effect's one takes there.
+        P.eq("memory.within_checks", pg::Patch::check(pg::singleFile(line(kInstrument ? "8380000" : "268000000"))).errors.empty() ? 1 : 0, 1);
+        P.eq("memory.within_compiles", compile(line(kInstrument ? "250000" : "8000000")).patch != nullptr ? 1 : 0, 1);
+    }
+
+    // DEEP
+    {
+        const auto many = [](int n, const std::string& s) {
+            std::string out;
+            for (int k = 0; k < n; ++k)
+                out += s;
+            return out;
+        };
+        const std::string sum = "            left[i] = 0.001f" + many(2000, " + right[i]") + ";\n";
+        const std::string choices = "            left[i] = " + many(1000, "right[i] > 1 ? 2 : ") + "3;\n";
+        const std::string elseIfs = "            if (right[i] > 1) left[i] = 1;\n" + many(1000, "            else if (right[i] > 2) left[i] = 3;\n");
+        int ran = 0, checks = 0, compiles = 0;
+        for (const std::string& body : { sum, choices, elseIfs })
+        {
+            const pg::Sources files = pg::singleFile(program("", process(body)));
+            ran += onSmallStack([&] {
+                checks += pg::Patch::check(files).errors.empty() ? 1 : 0;
+                const pg::Patch::Result r = pg::Patch::compile(files, 48000.0f);
+                compiles += r.patch != nullptr ? 1 : 0;
+                std::printf("deep: a body of %zu bytes compiled in %.0f ms%s\n", body.size(), r.compileMs, r.errors.c_str());
+            }) ? 1 : 0;
+        }
+        P.eq("deep.small_stack", ran, 3);
+        P.eq("deep.checks", checks, 3);
+        P.eq("deep.compiles", compiles, 3);
+        bool copied = false;
+        onSmallStack([&] {
+            const pg::Patch::Result r = pg::Patch::compile(pg::singleFile(program("", process(sum))), 48000.0f);
+            if (r.patch == nullptr)
+                return;
+            const pg::Patch::Recipe recipe = r.patch->recipe();
+            std::string why, text;
+            pg::Patch::Ir ir;
+            copied = pg::Patch::freeze(recipe, {}, why) != nullptr && pg::Patch::ir(recipe, ir, why) && pg::Patch::frozenIr(recipe, {}, text, why);
+        });
+        P.eq("deep.copies", copied ? 1 : 0, 1);
+
+        // The helper itself.
+        const std::thread::id me = std::this_thread::get_id();
+        std::thread::id there, nested;
+        bool deep = false;
+        pg::deepstack::run([&] {
+            there = std::this_thread::get_id();
+            deep = pg::deepstack::here();
+            pg::deepstack::run([&] { nested = std::this_thread::get_id(); });
+        });
+        P.eq("deep.one_thread", there != me && deep && nested == there && !pg::deepstack::here() ? 1 : 0, 1);
+        std::string caught;
+        try
+        {
+            (void)pg::deepstack::call([]() -> int { throw std::runtime_error("out of its depth"); });
+        }
+        catch (const std::runtime_error& e)
+        {
+            caught = e.what();
+        }
+        P.eq("deep.exception_back", caught == "out of its depth" ? 1 : 0, 1);
+        // Half of the least normal number: flushed to zero there exactly when it is here.
+        const auto half = [] {
+            volatile float least = 1.17549435e-38f;
+            volatile float out = least * 0.5f;
+            return static_cast<float>(out);
+        };
+        bool flushed = false;
+        {
+            const fsdsp::ScopedFtz ftz;
+            flushed = half() == 0.0f && pg::deepstack::call(half) == 0.0f;
+        }
+        P.eq("deep.fp_mode", flushed && (half() == 0.0f) == (pg::deepstack::call(half) == 0.0f) ? 1 : 0, 1);
+#if !defined(_WIN32)
+        {
+            const pg::numbers::InC c;
+            const locale_t mine = uselocale(static_cast<locale_t>(nullptr));
+            P.eq("deep.locale", pg::deepstack::call([] { return uselocale(static_cast<locale_t>(nullptr)); }) == mine ? 1 : 0, 1);
+        }
+#endif
+        const double ms = probe::threadMs();
+        (void)pg::Patch::compile(program("", process(sum)), 48000.0f);
+        P.ge("deep.time_lent_ms", probe::threadMs() - ms, 5.0);
     }
     return P.finish();
 }

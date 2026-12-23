@@ -1658,7 +1658,7 @@ namespace playground
     {
         juce::ValueTree state = apvts_.copyState();
         juce::ValueTree program{ kProgramTag };
-        std::vector<std::string> keys;
+        Sources netlists;                                        // the program's and the draft's, each text once
         const Assets samplesNow = assetsNow();                   // outside programMutex_ (factoryWaitingHolds)
         {
             const std::lock_guard<std::mutex> lock(programMutex_);
@@ -1687,9 +1687,10 @@ namespace playground
             const Sources& run = unloaded_.on ? unloaded_.run : abKept_.on ? abKept_.run : running_;
             program.appendChild(filesTree(kRunTag, run), nullptr);
             program.appendChild(filesTree(kDraftTag, draft_.files), nullptr);
-            keys = circuits::keysOf(run);
-            for (std::string& k : circuits::keysOf(draft_.files))
-                keys.push_back(std::move(k));
+            for (const Sources* files : { &run, static_cast<const Sources*>(&draft_.files) })
+                for (const SourceFile& f : *files)
+                    if (isCircuitFile(f.name) && std::find(netlists.begin(), netlists.end(), f) == netlists.end())
+                        netlists.push_back(f);
             const std::array<float, kMaxControls> norms = stateNorms();
             if (kept)
                 for (int c = 0; c < kHostControls; ++c)
@@ -1713,8 +1714,10 @@ namespace playground
             }
             state.appendChild(panel, nullptr);
         }
-        // The self-test's answers for the netlists of the program that plays and of the draft (Answers::of: each once).
-        if (const std::vector<std::pair<std::string, std::string>> answers = circuits::answers().of(keys); !answers.empty())
+        // The self-test's answers for the netlists of the program that plays and of the draft (Answers::of: each once). A
+        // netlist no compile or check has seen is planned here, under no lock (circuits::keysOf).
+        if (const std::vector<std::pair<std::string, std::string>> answers = circuits::answers().of(circuits::keysOf(netlists));
+            !answers.empty())
         {
             juce::ValueTree tree{ kCircuitsTag };
             for (const auto& [key, text] : answers)

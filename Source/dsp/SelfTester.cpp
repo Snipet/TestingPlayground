@@ -2,6 +2,7 @@
 #include "dsp/SelfTester.h"
 
 #include "fminus/Circuit.h"
+#include "fminus/DeepStack.h"
 #include "fminus/Failure.h"
 
 #include <algorithm>
@@ -287,7 +288,9 @@ namespace playground
                 return cancel_.load(std::memory_order_relaxed) || stopping_.load(std::memory_order_relaxed);
             };
             o.budget = budget_.load(std::memory_order_relaxed);
-            const fminus::circuit::SelfTestResult r = fminus::circuit::selfTest(job.netlist, job.file, {}, o);
+            // It compiles each candidate (FMinus, LLVM): on a stack deep enough, as every compile (DeepStack.h).
+            const fminus::circuit::SelfTestResult r =
+                deepstack::call([&] { return fminus::circuit::selfTest(job.netlist, job.file, {}, o); });
             // Cancelled once it was over is cancelled too: a key the newest program dropped stores nothing.
             cancelled = r.cancelled || cancel_.load(std::memory_order_relaxed) || stopping_.load(std::memory_order_relaxed);
             answered = r.choice.has_value() && !cancelled && r.key == job.key;

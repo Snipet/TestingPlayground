@@ -415,6 +415,9 @@ namespace playground
             if (a.past)
                 text += "  It wrote past the " + std::to_string(a.elements.size()) + " elements given, into the zeros after them: "
                         "give it more (extent), or check its loop's bounds.\n";
+            if (a.before)
+                text += "  It wrote before the " + std::to_string(a.elements.size()) + " elements given, into the zeros before "
+                        "them: check an index that can be under 0 (x[n - 1] at n = 0).\n";
         }
         if (!o.changed.empty())
         {

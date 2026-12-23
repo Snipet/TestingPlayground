@@ -49,7 +49,10 @@
 //           into a fresh processor with the store emptied (circuits::Answers::clearForTests), it restores the answer
 //           before it compiles, so that compile wants no self-test and says nothing, and it plays the saved
 //           processor's bits (half a second, below the freezer's 3 s); an answer that does not read back as this
-//           FMinus's (another key, a damaged line) is not restored, and the program plays its provisional configuration
+//           FMinus's (another key, a damaged line) is not restored, and the program plays its provisional configuration;
+//           a state asked for again and a version saved plan and generate no netlist (circuits::plans, generations), and
+//           keep the same answers, also once the draft's netlist is drawn otherwise (its *@ lines), which no compile or
+//           check has seen; with the keys forgotten a state plans the netlist once, however many ways it is drawn
 //   PANEL   the panel's own dials (Controls.h's isPanelDial): a program of 40 dials (d1 to d40, each at its number,
 //           of 100), the 33rd and the 40th on the left and the right; the host sees 32 parameters, the panel 64 ports,
 //           a panel dial's with no host parameter behind it (native: none); run_program lists them, "panel only"; both
@@ -997,6 +1000,44 @@ PROBE(plugin, state)
         P.eq("circuits.saved", kept != nullptr && kept->getNumChildElements() == 1 && one != nullptr
                                    && one->getStringAttribute("key").toStdString() == key
                                    && one->getStringAttribute("text").toStdString() == answer ? 1 : 0, 1);
+
+        // The keys are the compiles': a state asked for and a version saved plan no netlist again (a second each for a
+        // large one, on the host's message thread).
+        {
+            const uint64_t plans = pg::circuits::plans(), generations = pg::circuits::generations();
+            juce::MemoryBlock again;
+            a.getStateInformation(again);
+            pg::SavedVersion version;
+            std::string why;
+            a.editorPort().setDraft({ files, 0 });
+            const bool added = a.editorPort().saveVersion("Clipper", version, why);
+            const std::optional<pg::projectstore::Project> project = pg::projectstore::load("Clipper");
+            std::printf("circuits: a state and a version: %d planned, %d generated%s%s\n", static_cast<int>(pg::circuits::plans() - plans),
+                        static_cast<int>(pg::circuits::generations() - generations), why.empty() ? "" : ": ", why.c_str());
+            P.eq("circuits.state_plans_nothing", static_cast<int64_t>(pg::circuits::plans() - plans + pg::circuits::generations() - generations), 0);
+            P.eq("circuits.state_again_same", again == saved ? 1 : 0, 1);
+            P.eq("circuits.version_keeps_answer", added && project && project->versions.size() == 1 && project->versions[0].circuits.size() == 1
+                                                      && project->versions[0].circuits[0].key == key
+                                                      && project->versions[0].circuits[0].text == answer ? 1 : 0, 1);
+            // The draft drawn otherwise since (a gesture in the Schematic view, which asks for no check): the same key.
+            pg::Sources drawn = files;
+            drawn[1].text += "*@ schematic 1\n*@ part R1 8 4\n";
+            a.editorPort().setDraft({ drawn, 0 });
+            const uint64_t still = pg::circuits::plans();
+            juce::MemoryBlock redrawn;
+            a.getStateInformation(redrawn);
+            const bool more = a.editorPort().saveVersion("Clipper", version, why);
+            const std::optional<pg::projectstore::Project> both = pg::projectstore::load("Clipper");
+            P.eq("circuits.drawing_plans_nothing", static_cast<int64_t>(pg::circuits::plans() - still), 0);
+            P.eq("circuits.drawing_keeps_answer", more && both && both->versions.size() == 2 && both->versions[1].files == drawn
+                                                      && both->versions[1].circuits.size() == 1 && both->versions[1].circuits[0].text == answer ? 1 : 0, 1);
+            // Forgotten, it is planned once more, for the program and the draft, one netlist drawn otherwise.
+            pg::circuits::forgetForTests();
+            const uint64_t before = pg::circuits::plans();
+            juce::MemoryBlock third;
+            a.getStateInformation(third);
+            P.eq("circuits.state_planned_once", static_cast<int64_t>(pg::circuits::plans() - before), 1);
+        }
 
         store.clearForTests();
         pg::Processor b;
