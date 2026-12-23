@@ -7,6 +7,12 @@
 //            fades from its last samples to its input (an effect) or to silence (an instrument's voice) with no step
 //            larger than the signal's own, then is the input exactly (silence exactly); it is called no more (blocks
 //            after it take no budget's time) and an instrument starts no note on it
+//   ENDLESS  loops whose condition never changes, in the ways a slip makes them (a ++k forgotten, a nested loop's, one that
+//            counts the wrong way, one that steps past its end, a flag never set, a value that never settles, an empty body,
+//            one after a guarded write to an array): in process, in an instrument's start, in the frozen copy (once it plays), each the budget's
+//            stop of that call, never an array's index; two of them in init, which fails the compile; and none leaves an
+//            `unreachable` in the IR, the program's or the copy's (a loop the optimiser took to end, whose call would run
+//            on past the function's code)
 //   PARALLEL an effect's process whose parallel for's body never ends: every thread's part stops, and the call returns
 //   BUDGET   a call's budget: 2^32 a second of its samples (89,478 iterations a sample at 48 kHz), 16 samples' worth
 //            at least
@@ -423,6 +429,86 @@ PROBE(dsp, budget)
             const probe::Stereo again = play(engine, sineIn(kBlock * 8), static_cast<std::size_t>(-1), true);
             P.le("process.no_note_on_it", probe::peak(again.l), 0.0);
         }
+    }
+
+    // ---- ENDLESS -----------------------------------------------------------------------------------------------------
+    {
+        const std::string fields = "    float x, sum;\n    float table[8];\n    float grid[2][3];\n    int count;\n\n";
+        const std::vector<std::pair<std::string, std::string>> slips = {
+            { "no_step", "        int k = 0;\n        while (k < 8)\n            sum = sum + table[k];\n" },
+            { "no_step_writes", "        int k = 0;\n        while (k < 4)\n            table[k] = 0;\n" },
+            { "nested", "        for (int row = 0; row < 2; row)\n            for (int col = 0; col < 3; ++col)\n"
+                        "                grid[row][col] = 0.25f;\n" },
+            { "step_unused", "        for (int k = 0; k < 8; k + 1)\n            x = x + 0.1f;\n" },
+            { "wrong_way", "        for (int k = 7; k >= 0; ++k)\n            x = x + 0.1f;\n" },
+            { "flag", "        bool done = false;\n        while (!done)\n        {\n            x = x + 0.1f;\n"
+                      "            done = false;\n        }\n" },
+            { "never_settles", "        float e = 1;\n        while (e > 0.001f)\n        {\n"
+                               "            x = 0.5f * (x + 2 / (x + 1));\n            e = 1;\n        }\n" },
+            { "empty", "        while (x < 1)\n            ;\n" },
+            { "steps_past", "        for (int k = 2 * count + 1; k != 0; k -= 2)\n            x = x + 0.1f;\n" },
+            { "after_a_guarded_write", "        if (count > 1000000)\n            table[count] = 1;\n        int k = 0;\n"
+                                       "        while (k < 4)\n            x = x + 0.1f;\n" },
+        };
+        const std::vector<probe::Note> note = kInstrument ? std::vector<probe::Note>{ { 0, pg::EventKind::noteOn, 60, 0.8f } }
+                                                          : std::vector<probe::Note>{};
+        // What stopped the program that `rig` plays: the call, or -1 for none and -2 for an array's index.
+        const auto stoppedBy = [](probe::Rig& rig) {
+            pg::Engine::Stopped st;
+            if (rig.engine().stops() == 0 || !rig.engine().lastStop(st))
+                return -1;
+            return st.bounds.failed ? -2 : static_cast<int>(st.call);
+        };
+        const auto unreachables = [](const std::string& ir) {
+            int n = 0;
+            for (std::size_t at = ir.find("\n  unreachable"); at != std::string::npos; at = ir.find("\n  unreachable", at + 1))
+                ++n;
+            return n;
+        };
+        const auto t0 = Clock::now();
+        for (const auto& [name, slip] : slips)
+        {
+            const std::string row = "endless." + name;
+            const std::string text = program(fields, slip);
+            {
+                probe::Rig rig(kFs, kBlock);
+                P.eq(row + ".compiles", rig.load(text) ? 1 : 0, 1);
+                rig.run(probe::Stereo(2 * kBlock), kBlock, note);
+                P.eq(row + ".process", stoppedBy(rig), static_cast<int>(pg::Patch::Method::process));
+            }
+            if constexpr (kInstrument)
+            {
+                probe::Rig rig(kFs, kBlock);
+                P.eq(row + ".start_compiles", rig.load(voice(fields, "", slip)) ? 1 : 0, 1);
+                rig.run(probe::Stereo(2 * kBlock), kBlock, note);
+                P.eq(row + ".start", stoppedBy(rig), static_cast<int>(pg::Patch::Method::start));
+            }
+            {
+                // From the 2,049th sample on, where the frozen copy plays.
+                probe::Rig rig(kFs, kBlock);
+                P.eq(row + ".later_compiles",
+                     rig.load(program(fields, "        count = count + n;\n        if (count > 2048)\n        {\n" + slip + "        }\n")) ? 1 : 0, 1);
+                rig.run(probe::Stereo(kBlock), kBlock, note);
+                const bool made = rig.freeze();
+                rig.run(probe::Stereo(kBlock), kBlock);
+                P.eq(row + ".frozen_plays", made && rig.engine().frozen() && rig.engine().stops() == 0 ? 1 : 0, 1);
+                rig.run(probe::Stereo(8 * kBlock), kBlock);
+                P.eq(row + ".frozen", stoppedBy(rig), static_cast<int>(pg::Patch::Method::process));
+            }
+            const pg::Patch::Result r = pg::Patch::compile(pg::singleFile(text), static_cast<float>(kFs), true);
+            std::string copy, why;
+            const bool printed = r.patch != nullptr && pg::Patch::frozenIr(r.patch->recipe(), {}, copy, why);
+            P.eq(row + ".ir_whole", printed ? unreachables(r.ir.optimised) + unreachables(copy) : -1, 0);
+        }
+        for (std::size_t k : { std::size_t{ 0 }, std::size_t{ 2 } })
+        {
+            const pg::Patch::Result r = pg::Patch::compile(
+                pg::singleFile(program(fields, "", "    void init(float rate)\n    {\n" + slips[k].second + "    }\n\n")), static_cast<float>(kFs));
+            P.eq("endless." + slips[k].first + ".init", r.patch == nullptr && !r.bounds.failed ? static_cast<int>(r.stopped) : -1,
+                 static_cast<int>(pg::Patch::Method::init));
+        }
+        std::printf("endless: %zu loops that never end, each stopped in process%s, the frozen copy and (two) init, in %.0f ms\n",
+                    slips.size(), kInstrument ? ", start" : "", msSince(t0));
     }
 
     // ---- PARALLEL (an effect's: regions in a voice's calls cost more than they split, ChatPrompt.cpp) ----------------

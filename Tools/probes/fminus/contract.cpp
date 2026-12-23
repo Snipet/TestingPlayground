@@ -9,6 +9,9 @@
 //              of the program's (the plugin's own lines are not the author's)
 //   ALLOCATES  one whose audio-thread method could reach calloc is refused: "it runs on the audio thread", with
 //              FMinus's note naming the program's line that calls it
+//   CHAIN      the look for a call that allocates goes into each function once: 28 functions, each calling the one before
+//              twice, compile in the time of 28 (not of the 2^28 ways through them), and with a calloc in the first they
+//              are refused, the note at its call
 //   SYNTAX     a syntax error is FMinus's message, with the line and column in the program
 //   DIALS      65 parameters: the first 64 are the dials, in order (Controls.h: the 32nd the host's last, the 33rd
 //              the panel's first own dial, isPanelDial); the 65th gets a note (it keeps its default); the 64th, the
@@ -150,6 +153,27 @@ PROBE(fminus, contract)
         P.eq("allocates.refused", r.patch ? 0 : 1, 1);
         P.eq("allocates.says_audio_thread", has(r.errors, "it runs on the audio thread") ? 1 : 0, 1);
         P.eq("allocates.notes_calloc", has(r.errors, "calloc") ? 1 : 0, 1);
+    }
+
+    // CHAIN
+    {
+        const auto chain = [](const std::string& first) {
+            std::string s = "float f0(float x) { " + first + " }\n";
+            for (int k = 1; k <= 28; ++k)
+            {
+                const std::string before = "f" + std::to_string(k - 1);
+                s += "float f" + std::to_string(k) + "(float x) { return " + before + "(x) + " + before + "(x + 1); }\n";
+            }
+            return program(s, process("            left[i] = f28(left[i]);\n"));
+        };
+        const double t0 = probe::threadMs();
+        const auto r = compile(chain("return x * 1.1f;"));
+        const double seconds = (probe::threadMs() - t0) / 1000.0;
+        P.eq("chain.compiles", r.patch ? 1 : 0, 1);
+        P.le("chain.cpu_seconds", seconds, 10.0);
+        const auto bad = compile(chain("float* t = calloc(4, 4); return t[0] + x;"));
+        P.eq("chain.allocating_refused", bad.patch ? 0 : 1, 1);
+        P.eq("chain.notes_the_call", has(bad.errors, "program.fm:1:32: note") && has(bad.errors, "calloc") ? 1 : 0, 1);
     }
 
     // SYNTAX
