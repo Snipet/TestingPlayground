@@ -1152,7 +1152,7 @@ namespace playground::ui
         bool lastPanelOnly_ = false;                     // the last RUN was a panel's edit (Compiler.h): no compile
         std::string lastStop_;                       // a program that stopped (Compiler.h): the status line's words,
         std::string lastStopWhy_;                    // and why (a loop past its budget, an index outside its array)
-        bool lastSilent_ = false;                    // the last RUN failed and nothing plays (CompileStatus::silent)
+        std::string lastPlays_;                      // the last RUN did not compile: what plays now
         uint32_t controlsRevision_ = 0;                  // bumps when the dials' program changes
         std::vector<Problem> problems_;
     };

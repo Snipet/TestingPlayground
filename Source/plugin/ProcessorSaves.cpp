@@ -213,7 +213,10 @@ namespace playground
             else
             {
                 const std::string first = s.errors.substr(0, s.errors.find('\n'));
-                out.text += "\nIt did not compile, so " + std::string(s.silent ? "nothing plays" : "the program before it plays on")
+                out.text += "\nIt did not compile, so "
+                          + std::string(s.silent             ? "nothing plays"
+                                        : s.restored.empty() ? "the program before it plays on"
+                                                             : "an earlier program plays again")
                           + " (" + first + "): run_program gives every message once its files are fixed.";
             }
             if (!juce::MessageManager::existsAndIsCurrentThread())

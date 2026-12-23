@@ -3640,8 +3640,8 @@ namespace playground::lang
                       "n samples of both channels, in place, on the audio thread.",
                       "void process(float* restrict left, float* restrict right, int n)\n{\n    for (int i = 0; i < n; ++i)\n"
                       "    {\n        $0\n    }\n}", 6);
-            offer("init", Kind::snippet, "void init(float rate)", "When the program starts and the rate changes, off "
-                                                                  "the audio thread: allocate here.",
+            offer("init", Kind::snippet, "void init(float rate)", "When the program starts and the host prepares the "
+                                                                  "plugin again, off the audio thread: allocate here.",
                   "void init(float rate)\n{\n    $0\n}", 6);
             offer("end", Kind::snippet, "void end()", "Before the program goes: free what init allocated.",
                   "void end()\n{\n    $0\n}", 6);

@@ -6247,7 +6247,9 @@ namespace playground::ui
             lastMs_ = s.ms;
             lastPanelOnly_ = s.panelOnly;
             // A program that stopped as it played (Compiler.h, "A program that stops"): what plays now, in words.
-            lastSilent_ = s.silent;
+            lastPlays_ = s.silent              ? "NOTHING PLAYS"
+                       : s.playedStopped != 0 ? "WHAT PLAYED STOPPED: THE PROGRAM BEFORE PLAYS AGAIN"
+                                              : "THE LAST PROGRAM THAT COMPILED PLAYS ON";
             lastStop_ = !s.stopped                                  ? std::string()
                       : s.silent || s.program == s.stoppedProgram   ? std::string("NOTHING PLAYS")
                       : !s.restored.empty()                         ? std::string("THE PROGRAM BEFORE PLAYS AGAIN")
@@ -6378,8 +6380,7 @@ namespace playground::ui
             for (const Problem& p : problems_)
                 errors += p.error ? 1 : 0;
             char buf[96];
-            std::snprintf(buf, sizeof buf, "%d ERROR%s   %s", errors, errors == 1 ? "" : "S",
-                          lastSilent_ ? "NOTHING PLAYS" : "THE LAST PROGRAM THAT COMPILED PLAYS ON");
+            std::snprintf(buf, sizeof buf, "%d ERROR%s   %s", errors, errors == 1 ? "" : "S", lastPlays_.c_str());
             status_ = buf;
         }
         else

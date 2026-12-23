@@ -91,9 +91,12 @@
 // of the last program of other files that played (compiled again with their configurations, CircuitPins, under a new
 // id, with the dials' carry) as a refine is offered; their dials in `controls` and `panel`, their files in `restored`,
 // the new id in `program`. With none (the first program, or one a state load brought: no run's, as the processor says),
-// nothing plays until the next RUN (`silent`, which a RUN that fails meanwhile says too). A program that stopped is
-// never gone back to again, nor refined, nor frozen: a refine built while the program it refines stopped is let go
-// before the offer, and the stop said; and one that stopped while the next RUN compiled is not that RUN's program before
+// nothing plays until the next RUN (`silent`, which a RUN that fails meanwhile says too). A RUN that failed (it did not
+// compile, or stopped in its init or its first blocks) keeps its status when the program that played on stops, whether
+// that came before its outcome was out or after: its own `errors` and `sources` stay, as after a refine, with the stop
+// beside them (`playedStopped`, `playedErrors`) and what plays now as after any stop. A program that stopped is never
+// gone back to again, nor refined, nor frozen: a refine built while the program it refines stopped is let go before the
+// offer, and the stop said; and one that stopped while the next RUN compiled is not that RUN's program before
 // (Engine::hasStopped), so should it stop as well, the last that worked plays again.
 //
 // An exception once a program is offered (fminus/Failure.h; land()). What may throw then, all of it allocating:
@@ -194,9 +197,12 @@ namespace playground
                                                // outside its array, `errors` at the access
         uint64_t    stoppedProgram = 0;        // then its id: `request` when it stopped in its first blocks (or in init),
                                                // else the program that played (`program` too when nothing plays now)
+        uint64_t    playedStopped = 0;         // the RUN failed (`errors` its own) and the program that played on stopped
+                                               // too, before that was out or since: its id (0: it did not)
+        std::string playedErrors;              // then its stop's message
         bool        silent = false;            // `ok` false and no program plays: none compiled yet, or `program` had
                                                // stopped (this compile's stop, or one before it) with none to go back to
-        Sources     restored;                  // after such a stop, the files of `program` when this thread played the
+        Sources     restored;                  // after a stop, the files of `program` when this thread played the
                                                // program before again (above): `controls` and `panel` are its then
         CircuitPins circuits;                  // the configuration each netlist of `program` was generated with
                                                // (Patch::Recipe::pins): what a recording's replay compiles it with
@@ -218,6 +224,16 @@ namespace playground
         // compiled; none (no slots) without a carrier, or for a compileNow told not to.
         DialCarry   carry;
     };
+
+    // The program that stopped as it played, as `s` says it (above, "A program that stops"): its id (0: none did) and its
+    // stop's message.
+    inline uint64_t stoppedAsItPlayed(const CompileStatus& s) noexcept
+    {
+        if (s.playedStopped != 0)
+            return s.playedStopped;
+        return s.stopped && (!s.restored.empty() || s.program == s.stoppedProgram) ? s.stoppedProgram : 0;
+    }
+    inline const std::string& stopMessageOf(const CompileStatus& s) noexcept { return s.playedStopped != 0 ? s.playedErrors : s.errors; }
 
     // The last check's outcome (Compiler::check).
     struct CheckStatus

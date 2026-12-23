@@ -215,7 +215,9 @@ namespace playground::ui::irview
             const std::string count = std::to_string(errors) + (errors == 1 ? " error" : " errors");
             comment(out, playing ? "The last RUN did not compile (" + count + ", listed under the text): "
                                        + (st.silent ? "nothing plays, as the program before it had stopped; this is that one's IR."
-                                                    : "the program before it plays on, and this is its IR.")
+                                          : st.playedStopped != 0
+                                              ? "the program that played before it has stopped, and an earlier one plays again; this is its IR."
+                                              : "the program before it plays on, and this is its IR.")
                                  : "The program did not compile (" + count + ", listed under the text), and none compiled "
                                    "before it: there is no IR to show.");
         }

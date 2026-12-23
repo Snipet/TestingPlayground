@@ -672,11 +672,18 @@ namespace playground
         if (!ab_.st.on)
             return;
         // A side that stopped as it played, after its first blocks (Compiler.h, "A program that stops"): told by the
-        // program that stopped, as its status keeps the request before it.
-        if (s.stopped && s.stoppedProgram != 0 && (!s.restored.empty() || s.program == s.stoppedProgram))
+        // program that stopped, as its status keeps the request before it (a run's that failed too, from elsewhere or the
+        // other side's, which then is no more on its way).
+        if (const uint64_t stopped = stoppedAsItPlayed(s); stopped != 0)
             for (int k = 0; k < 2; ++k)
-                if (ab_.program[static_cast<std::size_t>(k)] == s.stoppedProgram)
+                if (ab_.program[static_cast<std::size_t>(k)] == stopped)
                 {
+                    if (s.playedStopped != 0 && ab_.st.pending >= 0 && s.request == ab_.pendingRequest)
+                    {
+                        ab_.program[static_cast<std::size_t>(ab_.st.pending)] = 0;
+                        ab_.st.pending = -1;
+                        ab_.pendingRequest = 0;
+                    }
                     abStopped(s, k);
                     return;
                 }
@@ -759,7 +766,7 @@ namespace playground
         // `given`: abOver); with each side its own, that side's, or, the A/B over, those Close puts back. Side k keeps the
         // dials it began with, so a switch back to it plays it as it was before the move that stopped it.
         const auto i = static_cast<std::size_t>(k);
-        const std::string first = s.errors.substr(0, s.errors.find('\n'));
+        const std::string first = stopMessageOf(s).substr(0, stopMessageOf(s).find('\n'));
         const std::string words = std::string(letter(k)) + " (" + ab_.st.sides[i].label + ") stopped"
                                 + (first.empty() ? std::string() : ": " + first);
         ab_.program[i] = 0;

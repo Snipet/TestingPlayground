@@ -834,13 +834,21 @@ namespace playground
         stoppedProgram_ = st.program;
         const float rate = engine_.rate();
         CompileStatus s = status_;
+        // The newest RUN failed, and this one had played on: that RUN's errors and files stay, the stop beside them.
+        const bool runFailed = !s.ok && !s.errors.empty() && (!s.stopped || s.restored.empty() || s.playedStopped != 0);
+        std::string& said = runFailed ? s.playedErrors : s.errors;
+        said = Patch::stopMessage(recipe_.files, st.call, rate, &st.bounds);
+        if (runFailed)
+            s.playedStopped = st.program;
+        else
+        {
+            s.stopped = true;
+            s.stoppedProgram = st.program;
+            s.bounds = st.bounds.failed;
+            s.sources = recipe_.files;
+        }
         s.ok = false;
-        s.stopped = true;
-        s.stoppedProgram = st.program;
         s.refined = false;
-        s.bounds = st.bounds.failed;
-        s.errors = Patch::stopMessage(recipe_.files, st.call, rate, &st.bounds);
-        s.sources = recipe_.files;
         s.restored.clear();
         s.program = st.program;                    // (silent) until the program before it plays again
         if (previous_.program != 0 && !previous_.files.empty())
@@ -861,7 +869,7 @@ namespace playground
                     build(rate, before.files, id, tools, shaders_, keepIr, &before.pins, before.assets);
                 lock.lock();
                 if (b->internal)
-                    s.errors += b->status.errors;      // the compile failed inside the plugin: said with the stop
+                    said += b->status.errors;          // the compile failed inside the plugin: said with the stop
                 if (b->patch && recipe_.program == st.program)   // (else another program plays now)
                 {
                     carryInto(*b, carrier_);           // the dials as they are now, under mutex_ (as a refine's)
@@ -871,7 +879,8 @@ namespace playground
                     s.controls = b->status.controls;
                     s.panel = b->status.panel;
                     s.carry = b->status.carry;
-                    s.notes = b->status.notes;
+                    if (!runFailed)
+                        s.notes = b->status.notes;
                     s.circuitKeys = b->status.circuitKeys;
                     s.circuits = b->status.circuits;
                     s.circuitDials = b->status.circuitDials;
@@ -897,7 +906,7 @@ namespace playground
                     lock.lock();
                 try
                 {
-                    s.errors += internalError(fileOf(s), "playing the program before it again");
+                    said += internalError(fileOf(s), "playing the program before it again");
                 }
                 catch (...)
                 {

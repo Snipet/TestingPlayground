@@ -1528,11 +1528,23 @@ namespace playground
             }
             if (!s.panel.gui.empty() && !fitFonts_.load(std::memory_order_relaxed))
                 readyFit();                                      // the panel's fit may be asked now (chatPanelFit)
-            if (s.request == userRun_.load() && s.request != journaled_)
+            const bool ran = s.request == userRun_.load() && s.request != journaled_;
+            if (ran && s.stopped)
+                stopJournaled_ = s.stoppedProgram;               // said with the run (runWords)
+            // A program that stopped as it played, after its run was journalled or beside a run that failed (Compiler.h, "A
+            // program that stops").
+            if (const uint64_t stopped = stoppedAsItPlayed(s);
+                stopped != 0 && stopped != stopJournaled_ && stopped != chatStopJournaled_.load())
+            {
+                stopJournaled_ = stopped;
+                const std::string first = stopMessageOf(s).substr(0, stopMessageOf(s).find('\n'));
+                const std::size_t at = first.find(": error: ");
+                journal_.note(Journal::Who::plugin, "the program stopped (" + (at == std::string::npos ? first : first.substr(at + 9))
+                                                        + (s.restored.empty() ? "); nothing plays" : "); the program before plays again"));
+            }
+            if (ran)
             {
                 journaled_ = s.request;                          // a refine's status answers it again (Compiler.h)
-                if (s.stopped)
-                    stopJournaled_ = s.stoppedProgram;           // said with the run (runWords)
                 if (s.ok && !s.panelOnly)
                     journal_.dialsNote(Journal::Who::user, runWords(s));   // a new dial at its default (apply)
                 else if (s.ok && !edit)
@@ -1543,16 +1555,6 @@ namespace playground
                 }
                 else
                     journal_.runNote(Journal::Who::user, runWords(s));     // (a panel's edit sets no dial)
-            }
-            else if (s.stopped && (!s.restored.empty() || s.program == s.stoppedProgram) && s.stoppedProgram != stopJournaled_
-                     && s.stoppedProgram != chatStopJournaled_.load())
-            {
-                // A program that stopped as it played, after its run was journalled (Compiler.h, "A program that stops").
-                stopJournaled_ = s.stoppedProgram;
-                const std::string first = s.errors.substr(0, s.errors.find('\n'));
-                const std::size_t at = first.find(": error: ");
-                journal_.note(Journal::Who::plugin, "the program stopped (" + (at == std::string::npos ? first : first.substr(at + 9))
-                                                        + (s.restored.empty() ? "); nothing plays" : "); the program before plays again"));
             }
             if (dialsRequest_ != 0 && s.request >= dialsRequest_)
             {

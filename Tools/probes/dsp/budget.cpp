@@ -39,7 +39,9 @@
 //            compileNow (a host's state load) compiles on another thread: the program compileNow offers plays, the
 //            compiler is free after it, and the next RUN compiles
 //   TWO      the program that plays stops (its dial turned) while the next RUN compiles, and that RUN's stops at its first
-//            block: the program before both plays again, sounding, and the status is of the RUN (its files, its stop)
+//            block: the program before both plays again, sounding, and the status is of the RUN (its files, its stop); so
+//            when that RUN does not compile, or stops in its init (its own errors, the other's stop beside them:
+//            playedStopped), and when the program that plays stops after a RUN that did not compile
 //   SILENT   a program compileNow brought (no RUN's before it to go back to) stops: the status says nothing plays
 //            (CompileStatus::silent), and so does a RUN after it that does not compile, or that stops in its init; one
 //            that compiles plays
@@ -1088,6 +1090,64 @@ PROBE(dsp, budget)
             settle();
             P.eq("two.engine_plays_it", metersNow(m) && m.program == after.program ? 1 : 0, 1);
             P.ge("two.sounding_db", probe::dbFromLin(level.load()), -30.0);
+
+            // Asked for before the compiler's thread has looked at the stop (every 100 ms: a try it was quicker in is made
+            // again), a RUN that does not compile, and one that stops in its init.
+            const pg::Sources broken = pg::singleFile("module");
+            const pg::Sources spins = pg::singleFile(
+                program(kSpinField, "", "    void init(float rate)\n    {\n" + std::string(kSpin) + "    }\n\n"));
+            for (const bool init : { false, true })
+            {
+                const std::string row = init ? "two.stopped_in_init" : "two.not_compiled";
+                const pg::Sources& failing = init ? spins : broken;
+                uint64_t playing = 0, id = 0;
+                premise = false;
+                for (int attempt = 0; attempt < 5 && !premise; ++attempt)
+                {
+                    compiler.request(fa);
+                    compiler.wait();
+                    compiler.request(fc);
+                    compiler.wait();
+                    playing = compiler.status().program;
+                    settle();
+                    const uint64_t stops = engine.stops();
+                    blow.store(1.0f);
+                    for (const auto until = std::chrono::steady_clock::now() + probe::kWorkWait;
+                         engine.stops() == stops && std::chrono::steady_clock::now() < until;)
+                        std::this_thread::sleep_for(std::chrono::microseconds(100));
+                    premise = engine.stops() != stops && !compiler.busy() && compiler.status().ok;
+                    id = compiler.request(failing);
+                    compiler.wait();
+                    after = compiler.status();
+                    blow.store(0.0f);
+                }
+                std::printf("%s: %s  %s", row.c_str(), after.errors.c_str(), after.playedErrors.c_str());
+                P.eq(row + ".premise", premise ? 1 : 0, 1);
+                P.eq(row + ".its_own_status", !after.ok && after.request == id && after.sources == failing && after.stopped == init
+                                                  && after.stoppedProgram == (init ? id : 0)
+                                                  && (after.errors.find("init() ran past its budget") != std::string::npos) == init
+                                                  && after.errors.find("process() ran past its budget") == std::string::npos ? 1 : 0, 1);
+                P.eq(row + ".the_stop_beside", after.playedStopped == playing
+                                                   && after.playedErrors.find("process() ran past its budget") != std::string::npos ? 1 : 0, 1);
+                P.eq(row + ".last_that_worked_again", after.restored == fa && !after.silent ? 1 : 0, 1);
+                settle();
+                P.eq(row + ".engine_plays_it", metersNow(m) && m.program == after.program ? 1 : 0, 1);
+            }
+            // The program that plays stops after a RUN that did not compile: that one's errors stay the draft's.
+            compiler.request(fc);
+            compiler.wait();
+            const uint64_t playing = compiler.status().program;
+            settle();
+            compiler.request(broken);
+            compiler.wait();
+            const std::string errors = compiler.status().errors;
+            blow.store(1.0f);
+            for (const auto until = std::chrono::steady_clock::now() + probe::kWorkWait;
+                 (after = compiler.status()).restored.empty() && std::chrono::steady_clock::now() < until;)
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            blow.store(0.0f);
+            P.eq("two.stops_later", !after.stopped && after.errors == errors && after.sources == broken && after.playedStopped == playing
+                                        && after.restored == fa && !after.silent ? 1 : 0, 1);
         }
 
         // SILENT

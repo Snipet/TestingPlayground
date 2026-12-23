@@ -384,7 +384,9 @@ namespace playground
         for (std::size_t p = s.errors.find(": error:"); p != std::string::npos; p = s.errors.find(": error:", p + 1))
             ++errors;
         return "ran it: it did not compile (" + std::to_string(std::max(errors, 1)) + (errors > 1 ? " errors" : " error")
-             + (s.silent ? "; nothing plays)" : "; the program before plays on)");
+             + (s.silent             ? "; nothing plays)"
+                : s.restored.empty() ? "; the program before plays on)"
+                                     : "; an earlier program plays again)");
     }
 
     // ---- GesturePort ---------------------------------------------------------------------------------------------------

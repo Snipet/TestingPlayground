@@ -40,12 +40,12 @@
 // instances and its Shared as init makes them (an effect's memory so silent: its delay lines, its circuits), and an
 // instrument's voices, keys and pedal gone, each voice with its stop() and each key's note with its noteOff first. A key
 // or a pedal down then is down no more: its release may never come, and it would start on the next program, take a mono
-// voice back or hold every later note. It is pressed again to sound. The controllers stay where they were, and a program
-// that has not played since its init ran is not made new again. The host's reset (EventKind::reset: Processor::reset(),
-// which a host may call while blocks run) is an instrument's: the pedal and every key up, each voice's stop() when it
-// had none, and every voice fading out as a stolen one does, over 2 ms (a swap's old program's too). It allocates and
-// waits for nothing. An effect's memory cannot be made new so (its init may allocate, and may take long): prepare()
-// does that.
+// voice back or hold every later note. It is pressed again to sound. The other controllers and the Engine's own song
+// position stay where they were, and a program that has not played since its init ran is not made new again. The host's
+// reset (EventKind::reset: Processor::reset(), which a host may call while blocks run) is an instrument's: the pedal and
+// every key up, each voice's stop() when it had none, and every voice fading out as a stolen one does, over 2 ms (a
+// swap's old program's too). It allocates and waits for nothing. An effect's memory cannot be made new so (its init may
+// allocate, and may take long): prepare() does that.
 //
 // Mono (an instrument's; Patch.h). While the program that plays is mono (its #pragma mono, and the dial it names, if one,
 // not 0 at the note's sample: read at each note-on and note-off, so a switch takes effect at the next), the Engine keeps

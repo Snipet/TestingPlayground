@@ -46,8 +46,9 @@
 //   NEWCHAT New chat while a call of Claude Desktop's runs: the chat stays busy until it ends
 //   STOPPED the journal's words for a run whose program stopped as it played (runWords): what plays now, as get_status
 //           says it (nothing; the program before again; the program before on); a run that does not compile says so too
-//   SILENT  a program that stopped with none before it to go back to: get_status says nothing plays, and after a run that
-//           does not compile it and run_program say nothing plays, as the program before it had stopped
+//   SILENT  a program that stopped with none before it to go back to: get_status says nothing plays, never that the
+//           editor's files do, and after a run that does not compile it and run_program say nothing plays, as the program
+//           before it had stopped, never that an earlier version does; listen says so in both forms
 //   JOURNAL a program that stopped as it played is a change, never the output guard's alert (which the guard's is);
 //           an edit after a run is a line after the run's, never merged into the edit before it; a token cut short,
 //           with more after it or before it, or too large is not known
@@ -998,6 +999,8 @@ PROBE(plugin, live)
         P.eq("stopped.failed_silent", pg::runWords(s) == "ran it: it did not compile (1 error; nothing plays)" ? 1 : 0, 1);
         s.silent = false;
         P.eq("stopped.failed_plays_on", pg::runWords(s) == "ran it: it did not compile (1 error; the program before plays on)" ? 1 : 0, 1);
+        s.restored = pg::singleFile("module Effect {}\n");   // ... and stopped too, the one before it played again
+        P.eq("stopped.failed_plays_again", pg::runWords(s) == "ran it: it did not compile (1 error; an earlier program plays again)" ? 1 : 0, 1);
     }
 
     // ---- SILENT ----------------------------------------------------------------------------------------------------
@@ -1024,6 +1027,8 @@ PROBE(plugin, live)
         const juce::var none(new juce::DynamicObject());
         const std::string first = textOf(q.chatAgent().mcpCall("get_status", none));
         P.eq("silent.status_stopped", made.ok && has(first, "Last compile: stopped as it played, and nothing plays now:") ? 1 : 0, 1);
+        const std::string nothing = "What plays: nothing (the program that played stopped)\n";
+        P.eq("silent.status_plays_nothing", has(first, nothing) ? 1 : 0, 1);
         pg::Draft d = q.editorPort().draft();
         d.files[0].text = "module";
         q.editorPort().setDraft(d);
@@ -1032,6 +1037,13 @@ PROBE(plugin, live)
         std::printf("silent: %s\n%s\n", ran.c_str(), second.substr(second.find("Last compile:"), 160).c_str());
         P.eq("silent.run_says_so", has(ran, "It did not compile; nothing plays: the program before it had stopped.\n") ? 1 : 0, 1);
         P.eq("silent.status_says_so", has(second, "Last compile: did not compile (nothing plays: the program before it had stopped):") ? 1 : 0, 1);
+        P.eq("silent.failed_plays_nothing", has(second, nothing) ? 1 : 0, 1);
+        const std::string heard = textOf(q.chatAgent().mcpCall("listen", object({ { "seconds", 0 } })));
+        const std::string inJson = resultOf(q.chatAgent().mcpCall("listen", object({ { "seconds", 0 }, { "format", "json" } })));
+        const juce::var numbers = juce::JSON::parse(juce::String::fromUTF8(inJson.c_str()));
+        P.eq("silent.listen", has(heard, "Nothing plays: the program that played stopped.") && !has(heard, "What plays is") ? 1 : 0, 1);
+        P.eq("silent.listen_json", static_cast<bool>(numbers["live"]) && static_cast<bool>(numbers["nothing_plays"])
+                                       && !static_cast<bool>(numbers["plays_the_editors_files"]) ? 1 : 0, 1);
     }
 
     // ---- JOURNAL ---------------------------------------------------------------------------------------------------
