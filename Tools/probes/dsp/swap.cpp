@@ -22,10 +22,20 @@
 //           note's); a voice dropped for going non-finite; then every key up. Every start has exactly one stop before
 //           its instance's next start, none twice, and the stack ends empty. And four keys held while a dial glides,
 //           then prepare() again (the block size it had, and a larger one): a stop() each, before anything goes, so it
-//           reads the gliding dial as the last block left it
+//           reads the gliding dial as the last block left it (the last of the four fails a bounds check, so that the
+//           program stays as it stopped, to be read, and is not made new)
+//   RESET   the host's reset (EventKind::reset) mid-block: three voices that end only with a fade (one held, one held by
+//           the pedal, one let go) fall silent within 2 ms and a grid's 16 samples, with no step larger than that fade's
+//           own; no key or pedal is down after it (another program starts none, a key let go then ends), and a key pressed
+//           in the same block sounds; one of a program going out falls silent as soon
 //   START   a note 48 samples into a block in which a dial glides: its start() reads the dial at that sample
 //   RELEASE a voice whose process returns false (here: once its key is up) is free again
+//   HELD    a key and the pedal down over prepare(): neither is after it: a program offered then starts nothing, and a
+//           key pressed and let go ends at once
 // Both:
+//   PREPARE prepare() at the rate it had makes a program that played as new: an effect's delay line gives nothing of
+//           what it held (exactly 0), an instrument's Shared counts from 0; one that has not played since is not made
+//           new again (a mark put in its state stays there), and once it plays, it is
 //   MOVING  a program swapped in while a dial of the one before glides: that one goes with the dial where it was,
 //           so nothing steps beyond the glide's own
 //   GLIDE   a real dial moved from 0 to 1 reaches the program as a stream that glides there in 20 ms, linearly,
@@ -42,6 +52,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -163,6 +174,8 @@ module Voice
                 return p->read(f, 0);
         return -1.0;
     }
+
+    double peakOf(const std::vector<float>& x) { return static_cast<double>(probe::peak(x)); }
 
     probe::Stereo sineInput(std::size_t n)
     {
@@ -386,6 +399,11 @@ PROBE(dsp, swap)
                                        4 * 256, 1);
             P.eq("stops.dropped.dropped", static_cast<int64_t>(m.dropped), 1);
         }
+        // The same program, its fourth stop() writing outside an array once it is done: the program stays as it stopped,
+        // where prepare() would make it new.
+        std::string fourth = kKeyStack;
+        const std::string last = "        shared->dial = level[0];\n";
+        fourth.insert(fourth.find(last) + last.size(), "        if (shared->stops == 4)\n            shared->open[1000 * shared->stops] = 0;\n");
         for (const int block : { 512, 2048 })
         {
             // Four keys held while the dial glides from 0 to 1 (from two blocks before the end), then the host prepares
@@ -393,7 +411,7 @@ PROBE(dsp, swap)
             // first, which reads the dial as the last block left it, between 0.27 and 0.53 of the way.
             const std::string key = "stops.prepare" + std::to_string(block);
             probe::Rig r(kFs, 512);
-            P.eq(key + ".compiles", r.load(kKeyStack) ? 1 : 0, 1);
+            P.eq(key + ".compiles", r.load(fourth) ? 1 : 0, 1);
             std::vector<probe::Note> keys;
             for (int k = 0; k < 4; ++k)
                 keys.push_back({ static_cast<std::size_t>(k), pg::EventKind::noteOn, 60 + k, 1.0f });
@@ -417,6 +435,122 @@ PROBE(dsp, swap)
         rel.run(probe::Stereo(4 * 256), 256,
                 { held, { 2 * 256, pg::EventKind::noteOff, 60, 0.0f } });
         P.eq("release.voice_free", rel.engine().activeVoices(), 0);
+    }
+
+    if constexpr (kInstrument)
+    {
+        // RESET: each voice 0.1 until the Engine fades it (its process never says it ended).
+        {
+            const std::string endless = "module Voice\n{\n    bool process(float* restrict left, float* restrict right, int n)\n    {\n"
+                                        "        for (int i = 0; i < n; ++i)\n        {\n            left[i] += 0.1f;\n"
+                                        "            right[i] += 0.1f;\n        }\n        return true;\n    }\n    void start(float n, float v) {}\n};\n";
+            const std::size_t at = 8 * 256 + 100, steal = 96, silent = at + steal + 16;
+            const auto run = [&](probe::Rig& r, std::vector<probe::Note> after, std::size_t length) {
+                std::vector<probe::Note> notes = { { 0, pg::EventKind::noteOn, 60, 1.0f },
+                                                   { 1, pg::EventKind::noteOn, 62, 1.0f },
+                                                   { 2, pg::EventKind::noteOn, 64, 1.0f },
+                                                   { 300, pg::EventKind::noteOff, 64, 0.0f },
+                                                   { 400, pg::EventKind::controller, 64, 1.0f },
+                                                   { 500, pg::EventKind::noteOff, 62, 0.0f },
+                                                   { at, pg::EventKind::reset, 0, 0.0f } };
+                notes.insert(notes.end(), after.begin(), after.end());
+                return r.run(probe::Stereo(length), 256, notes);
+            };
+            {
+                probe::Rig r(kFs, 512);
+                P.eq("reset.compiles", r.load(endless) ? 1 : 0, 1);
+                const probe::Stereo out = run(r, {}, 16 * 256);
+                P.near("reset.sounding_before", static_cast<double>(out.l[at - 1]), 0.3, 1e-6);
+                double most = 0.0;
+                for (std::size_t i = silent; i < out.size(); ++i)
+                    most = std::max({ most, std::fabs(static_cast<double>(out.l[i])), std::fabs(static_cast<double>(out.r[i])) });
+                P.near("reset.silent_in_2ms", most, 0.0, 0.0);
+                P.le("reset.no_step", probe::maxStep(out.l, at - 256, 512), 0.3 / static_cast<double>(steal) * 1.01);
+                P.eq("reset.voices_free", r.engine().activeVoices(), 0);
+                r.engine().offer(compile(endless, r.engine().rate()));
+                r.run(probe::Stereo(2 * 256), 256);
+                P.eq("reset.no_key_held", r.engine().activeVoices(), 0);
+                std::vector<pg::Engine::VoiceInfo> voices;
+                r.run(probe::Stereo(256), 256, { { 0, pg::EventKind::noteOn, 60, 1.0f }, { 100, pg::EventKind::noteOff, 60, 0.0f } });
+                r.engine().voices(voices);
+                P.eq("reset.no_pedal", voices.size() == 1 && voices[0].released ? 1 : 0, 1);
+            }
+            {
+                probe::Rig r(kFs, 512);
+                r.load(endless);
+                const probe::Stereo out = run(r, { { at, pg::EventKind::noteOn, 67, 1.0f } }, 16 * 256);
+                P.near("reset.then_a_key_sounds", static_cast<double>(out.l.back()), 0.1, 1e-6);
+                P.eq("reset.its_voice_alone", r.engine().activeVoices(), 1);
+            }
+            {
+                // A program going out (its swap's fade 20 ms), the reset at the first block's end: silent 2 ms on.
+                probe::Rig r(kFs, 512);
+                r.load(endless);
+                r.run(probe::Stereo(256), 256, { { 0, pg::EventKind::noteOn, 60, 1.0f } });
+                r.engine().offer(compile(program("", "0.0f"), r.engine().rate()));
+                const probe::Stereo out = r.run(probe::Stereo(1024), 256, { { 256, pg::EventKind::reset, 0, 0.0f } });
+                P.ge("reset.going_out_sounds", static_cast<double>(out.l[255]), 0.07);
+                double most = 0.0;
+                for (std::size_t i = 256 + steal + 16; i < out.size(); ++i)
+                    most = std::max(most, std::fabs(static_cast<double>(out.l[i])));
+                P.near("reset.going_out_silent", most, 0.0, 0.0);
+            }
+        }
+
+        // HELD
+        {
+            probe::Rig r(kFs, 512);
+            r.load(program("", "0.5f"));
+            r.run(probe::Stereo(512), 256, { held, { 300, pg::EventKind::controller, 64, 1.0f } });
+            P.eq("held.sounds_before", r.engine().activeVoices(), 1);
+            r.engine().prepare(kFs, 512);
+            P.eq("held.voices_free", r.engine().activeVoices(), 0);
+            r.engine().offer(compile(program("", "0.5f"), r.engine().rate()));
+            const probe::Stereo out = r.run(probe::Stereo(1024), 256);
+            P.near("held.no_key_starts", peakOf(out.l), 0.0, 0.0);
+            r.run(probe::Stereo(512), 256, { { 0, pg::EventKind::noteOn, 62, 1.0f }, { 100, pg::EventKind::noteOff, 62, 0.0f } });
+            P.eq("held.no_pedal", r.engine().activeVoices(), 0);
+        }
+    }
+
+    // PREPARE: the program as new, once it has played.
+    {
+        const std::string line = kInstrument ? std::string(kKeyStack)
+                                             : "module Effect\n{\n    float line[4800];\n    int at;\n    float mark;\n"
+                                               "    void process(float* restrict left, float* restrict right, int n)\n    {\n"
+                                               "        for (int i = 0; i < n; ++i)\n        {\n            const float y = line[at];\n"
+                                               "            line[at] = left[i];\n            at = at + 1 == 4800 ? 0 : at + 1;\n"
+                                               "            left[i] = y;\n            right[i] = y;\n        }\n    }\n};\n";
+        const char* const marked = kInstrument ? "shared->dial" : "mark";
+        probe::Rig rig(kFs, 512);
+        P.eq("prepare.compiles", rig.load(line) ? 1 : 0, 1);
+        const std::vector<probe::Note> notes = kInstrument ? std::vector<probe::Note>{ held, { 512, pg::EventKind::noteOff, 60, 0.0f } }
+                                                           : std::vector<probe::Note>{};
+        const probe::Stereo before = rig.run(sineInput(40 * 256), 256, notes);
+        const pg::Patch* p = rig.engine().playingPatch();
+        if constexpr (kInstrument)
+            P.eq("prepare.played", static_cast<int64_t>(sharedField(p, "shared->starts")), 1);
+        else
+            P.ge("prepare.played", peakOf(before.l), 0.4);
+        // A mark of the probe's in the program's state: it goes when init runs.
+        const auto mark = [&](float x) {
+            for (const pg::Patch::Field& f : p->fieldMap())
+                if (f.path == marked)
+                    std::memcpy(static_cast<char*>(const_cast<void*>(kInstrument ? p->sharedInstance() : p->instance(0))) + f.offset, &x, sizeof x);
+        };
+        mark(0.5f);
+        rig.engine().prepare(kFs, 512);
+        P.near("prepare.as_new", sharedField(p, marked), 0.0, 0.0);
+        if constexpr (kInstrument)
+            P.eq("prepare.shared_as_new", static_cast<int64_t>(sharedField(p, "shared->starts")), 0);
+        mark(0.25f);
+        rig.engine().prepare(kFs, 512);
+        rig.engine().prepare(kFs, 256);
+        P.near("prepare.once", sharedField(p, marked), 0.25, 0.0);
+        const probe::Stereo after = rig.run(probe::Stereo(40 * 256), 256);
+        P.near("prepare.nothing_of_before", std::max(peakOf(after.l), peakOf(after.r)), 0.0, 0.0);
+        rig.engine().prepare(kFs, 256);
+        P.near("prepare.again_once_played", sharedField(p, marked), 0.0, 0.0);
     }
 
     // MOVING: a real dial from 0 to 1 at block 8, another program (a silent one) at block 9.

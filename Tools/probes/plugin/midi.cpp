@@ -10,7 +10,9 @@
 //   ALONE   MidiLearn alone: a 14-bit pair's LSB that comes with no MSB before it (a session just loaded, a dial back
 //           after a program without it, while the MSB moved unheard) moves nothing, and is taken with the MSB once one
 //           has come; a control sent on another thread while programs that hold its dial in another slot are bound in
-//           turn never moves another dial
+//           turn never moves another dial. An offline render's (playOffline): a control's value takes its dial's place
+//           until the dial's own moves, also after the same dials are bound again (a refine), not after others are, nor
+//           once the render ended; tick() has no move of it
 //   LEARN   learnMidi(cutoff), then CC 74 on channel 3: cutoff learns it (the port's view: its words, learning over), the
 //           control that taught it moving nothing; the journal says so
 //   MOVE    CC 74 moves cutoff (127: 1, 0: 0) through the dial's port: one host gesture for the touch, ended kTouchMs
@@ -26,6 +28,11 @@
 //           learns, CC 17 on channel 1 is learned
 //   AUTO    the host's automation and a learned control on one dial: the last writer wins, both ways, and a touch still
 //           open writes nothing over the automation until its control moves again
+//   OFFLINE the host renders offline (setNonRealtime) with no message thread: a control's steps play as they come (within
+//           1e-6 once the dial's 20 ms glide is over), an int dial on its values, the program's first block at the dial;
+//           the host's automation of that dial takes over and the control again after it; nothing is written (no gesture,
+//           no value, not one from before the render either), so that once it ends, and at the next render's start, the
+//           dial plays as it stands; then a control moves it as before
 //   NEST    the editor's hand and a learned control on one dial at once: one host gesture, from the first begin to the
 //           last end (GesturePort)
 //   WRITE   Claude's set_dial written while a MIDI touch holds the dial: nested in the touch's gesture (no begin or end
@@ -298,6 +305,34 @@ PROBE(plugin, midi)
         send(39, 5);
         P.eq("alone.lsb_waits_again", moved() < 0.0 ? 1 : 0, 1);
 
+        // An offline render's: the dial's own value is 0.25.
+        {
+            l.setMappings({ { "cutoff", 1, 74, false } });
+            const auto plays = [&](float own, int slot = 0) {
+                std::array<float, pg::kMaxControls> norms{};
+                norms[static_cast<std::size_t>(slot)] = own;
+                l.playOffline(norms);
+                return static_cast<double>(norms[static_cast<std::size_t>(slot)]);
+            };
+            l.controlChange(0, 74, 127, true);
+            P.near("alone.offline_plays", plays(0.25f), 1.0, 0.0);
+            P.near("alone.offline_goes_on", plays(0.25f), 1.0, 0.0);
+            l.bind(ab);                                      // a refine: the same dials
+            P.near("alone.offline_same_dials", plays(0.25f), 1.0, 0.0);
+            P.near("alone.offline_dial_moved", plays(0.5f), 0.5, 0.0);
+            P.near("alone.offline_dial_back", plays(0.25f), 0.25, 0.0);   // the last to move it was itself
+            l.controlChange(0, 74, 127, true);
+            l.bind(ba);
+            P.near("alone.offline_other_dials", plays(0.25f), 0.25, 0.0);
+            l.controlChange(0, 74, 127, true);
+            P.near("alone.offline_its_new_slot", plays(0.25f, 1), 1.0, 0.0);
+            l.endOffline();
+            P.near("alone.offline_ended", plays(0.25f, 1), 0.25, 0.0);
+            l.tick(ms += 10.0, t);
+            P.eq("alone.offline_no_move", static_cast<int64_t>(t.moves.size()), 0);
+            l.bind(ab);
+        }
+
         l.setMappings({ { "cutoff", 1, 74, false } });
         std::atomic<bool> stop{ false };
         std::thread audio([&] {
@@ -464,6 +499,57 @@ PROBE(plugin, midi)
         block(p, { { 3, 74, 1 } });
         p.pollMidi(now += 10.0);
         P.eq("again.back", wordsOf(p, cutoff) == "CC 74 on channel 3" && wordsOf(p, level).empty() ? 1 : 0, 1);
+        p.pollMidi(now += ml::kTouchMs + 1.0);
+    }
+
+    // ---- OFFLINE -------------------------------------------------------------------------------------------------------
+    {
+        const auto plays = [&](int slot) {                       // the dial as the program has it (the Engine's, plain)
+            pg::DialState d;
+            return p.engine().dials(d) ? static_cast<double>(d.plain[static_cast<std::size_t>(slot)]) : -1.0;
+        };
+        const auto blocks = [&](int n) {
+            for (int k = 0; k < n; ++k)
+                block(p);
+        };
+        p.getParameters()[cutoff]->setValueNotifyingHost(0.3f);
+        p.getParameters()[mode]->setValueNotifyingHost(0.0f);
+        block(p, { { 3, 74, 127 } });                            // heard, and not written yet as the render starts
+        const int begins = host.begins, changes = host.changes;
+        p.setNonRealtime(true);
+        p.prepareToPlay(kFs, kBlock);
+        block(p);
+        P.near("offline.starts_at_the_dial", plays(cutoff), 0.3, 1e-6);
+        double worst = 0.0;
+        for (const int v : { 127, 96, 64, 32, 1 })
+        {
+            block(p, { { 3, 74, v } });
+            blocks(4);                                           // the glide's 20 ms
+            worst = std::max(worst, std::fabs(plays(cutoff) - static_cast<double>(v) / 127.0));
+        }
+        P.le("offline.follows", worst, 1e-6);
+        block(p, { { 1, 70, 100 } });                            // 1.57 of 2: rounds to 2
+        P.near("offline.int_on_a_value", plays(mode), 2.0, 0.0);
+        p.pollMidi(now += 10.0);
+        P.eq("offline.none_written", host.begins == begins && host.changes == changes && valueOf(p, cutoff) == 0.3f ? 1 : 0, 1);
+        p.getParameters()[cutoff]->setValueNotifyingHost(0.8f);  // the host's automation
+        blocks(5);
+        P.near("offline.automation_takes_over", plays(cutoff), 0.8, 1e-6);
+        block(p, { { 3, 74, 64 } });
+        blocks(4);
+        P.near("offline.control_takes_over", plays(cutoff), 64.0 / 127.0, 1e-6);
+        p.prepareToPlay(kFs, kBlock);                            // the next render
+        block(p);
+        P.near("offline.next_starts_at_the_dial", plays(cutoff), 0.8, 1e-6);
+        block(p, { { 3, 74, 1 } });
+        p.setNonRealtime(false);
+        blocks(5);
+        P.near("offline.ended_the_dial_again", plays(cutoff), 0.8, 1e-6);
+        p.pollMidi(now += 10.0);
+        P.near("offline.ended_none_written", static_cast<double>(valueOf(p, cutoff)), 0.8, 1e-6);
+        block(p, { { 3, 74, 127 } });
+        p.pollMidi(now += 10.0);
+        P.near("offline.then_moves_it", static_cast<double>(valueOf(p, cutoff)), 1.0, 1e-7);
         p.pollMidi(now += ml::kTouchMs + 1.0);
     }
 

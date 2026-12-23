@@ -10,7 +10,9 @@
 //           stops), not at their key-up (the ticks Shared had counted at each noteOff); a key pressed again while its
 //           note is on gets its noteOff and noteOn, then its voice's stop and start; All Notes Off ends each note (its
 //           noteOff, in key order) before the voices' stops; prepare() ends the note that sounds (its noteOff, then its
-//           stop). noteOn's velocity is the voice's, a velocity past 1 clamped to 1; each noteOn gets one noteOff
+//           stop, which fails a bounds check, so that the program stays as it stopped, to be read), and makes the program
+//           as new (Shared's log empty, its counts 0). The host's reset ends each note, one the pedal held too, before the
+//           voices' stops, each once. noteOn's velocity is the voice's, a velocity past 1 clamped to 1; each noteOn gets one noteOff
 //   DIALS   a param of Shared named as a dial: Shared's init reads the dial's default (not the param's own), its first
 //           tick the value set before the first block (a float's, an int's, a bool's); a dial moved glides in Shared as
 //           its stream does, tick by tick, from the block it moves in to exactly its value 20 ms later, never back; a
@@ -638,13 +640,32 @@ PROBE(dsp, shared)
         if (log.size() == 8)
             std::sort(log.begin() + 6, log.end());           // the voices' stops: in their table's order
         sameText(P, "order.all_notes_off", text(log), "1065 2065 1067 2067 4065 4067 3065 3067");
-        rig.run(silence(500), 100, { on(0, 69, 1.5f) });   // a velocity past 1
+        rig.engine().prepare(kFs, 512);                      // no note on: as new
+        P.eq("order.prepare_as_new", logOf(p).empty() && field(p, "shared->ons") == 0.0 && field(p, "shared->ticks") == 0.0 ? 1 : 0, 1);
+    }
+    {
+        // The same program, its stop() writing outside an array once it has logged: prepare() leaves it as it stopped.
+        std::string trapped = kOrder;
+        const std::string last = "        shared->put(3000 + key);\n";
+        trapped.insert(trapped.find(last) + last.size(), "        shared->log[100 * key] = 0;\n");
+        probe::Rig rig(kFs, 512);
+        P.eq("order.trapped_compiles", loaded(rig, trapped) ? 1 : 0, 1);
+        const pg::Patch* p = rig.engine().playingPatch();
+        rig.run(silence(500), 100, { on(0, 69, 1.5f) });     // a velocity past 1
         rig.engine().prepare(kFs, 512);
-        const std::vector<int> all = logOf(p);
-        sameText(P, "order.prepare", text(std::vector<int>(all.begin() + std::min<std::ptrdiff_t>(8, std::ssize(all)), all.end())),
-                 "1069 2069 4069 3069");
+        sameText(P, "order.prepare", text(logOf(p)), "1069 2069 4069 3069");
         P.eq("order.balanced", field(p, "shared->ons") == field(p, "shared->offs") ? 1 : 0, 1);
         exactly(P, "order.velocity_clamped", field(p, "shared->velocity"), 1.0);
+    }
+    {
+        // The host's reset: a key held, one let go under the pedal, one let go before it.
+        probe::Rig rig(kFs, 512);
+        loaded(rig, kOrder);
+        const pg::Patch* p = rig.engine().playingPatch();
+        rig.run(silence(1000), 100, { on(100, 60), off(150, 60), pedal(200, true), on(300, 62), off(350, 62), on(400, 64),
+                                      { 500, pg::EventKind::reset, 0, 0.0f }, off(700, 64), pedal(800, false) });
+        sameText(P, "order.reset", text(logOf(p)), "1060 2060 4060 3060 1062 2062 1064 2064 4062 3062 4064 3064");
+        P.eq("order.reset_balanced", field(p, "shared->ons") == 3.0 && field(p, "shared->offs") == 3.0 ? 1 : 0, 1);
     }
 
     // ---- DIALS ---------------------------------------------------------------------------------------------------------

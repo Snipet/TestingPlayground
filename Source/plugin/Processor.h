@@ -43,6 +43,7 @@
 //   - MIDI learn (MidiLearn.h; the instrument's): a dial learns a MIDI controller's control, which then moves it
 //     through its port as the editor's hand does (a host gesture a touch). The audio thread notes the control changes
 //     (learn_), the message thread writes them (pollMidi, on a timer of its own while there is anything to listen for).
+//     In an offline render the audio thread plays them itself, and no dial is written.
 //     The mappings are kept in the session (<MIDI><MAP dial=".." channel=".." cc=".." fine="1"/></MIDI>; a state
 //     without them has none) and with each project version saved (ProjectStore.h).
 //   - the presets in turn (EditorPort::presetCycle, stepPreset): the project open's presets, which the top bar steps
@@ -65,6 +66,10 @@
 //     followed the host;
 //   - processBlock before any prepareToPlay: the Engine is not called; an effect passes its input through, sanitised
 //     (NaN and inf as 0), an instrument is silent;
+//   - prepareToPlay again, at whatever rate and block: the program starts as new (no tail, no voice, no key or pedal
+//     held); reset(), from any thread and while blocks run (JUCE's wrappers call it as the host stops processing): an
+//     instrument's voices, keys and pedal end at the next block's start (Engine.h, "The host's stop"), an effect's
+//     memory stays until it is prepared again;
 //   - a NaN written to a parameter: the Engine keeps the last good value, which a session saved then has, and the host's
 //     text for it is a dash;
 //   - a state loaded or saved at any moment, on any thread, as audio plays: the program loaded plays the state's dials
@@ -140,6 +145,7 @@ namespace playground
         bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
         void prepareToPlay(double sampleRate, int maximumExpectedSamplesPerBlock) override;
         void releaseResources() override;
+        void reset() override;
         void processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override;
         void processBlockBypassed(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override;
         using juce::AudioProcessor::processBlock;               // the double-precision overloads keep JUCE's default
@@ -260,7 +266,8 @@ namespace playground
         juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 
         void hostBlock(juce::AudioBuffer<float>& buffer, const juce::MidiBuffer& midi, bool bypassed) noexcept;
-        void readParameters() noexcept;                          // the dials' values, to the Engine
+        void readParameters(bool offline) noexcept;              // the dials' values, to the Engine (`offline`: with
+                                                                 // MIDI learn's controls in place: MidiLearn.h)
         void play(juce::AudioBuffer<float>& buffer, const juce::MidiBuffer& midi, bool bypassed) noexcept;
         void keepDry(float* const* channels, int numChannels, int numSamples) noexcept;
         void bypassMix(float* const* channels, int numChannels, int numSamples) noexcept;
@@ -1167,7 +1174,8 @@ namespace playground
         // there is anything to listen for or a gesture to end (poll() starts it, pollMidi stops it).
         midilearn::Learn learn_;
         uint64_t midiGestures_ = 0;
-        void midiControls(const juce::MidiBuffer& midi) noexcept;   // the audio thread: control changes to learn_
+        void midiControls(const juce::MidiBuffer& midi, bool offline) noexcept;   // the audio thread: control changes to
+                                                                 // learn_ (`offline`: an offline render's block)
         void endMidiGestures();
         void syncWheel();                                        // learn_.setWheel from the Standalone's devices
         bool wheelKnown_ = false;                                // ... read at their serial wheelSerial_
@@ -1180,6 +1188,7 @@ namespace playground
         };
         MidiTimer midiTimer_{ *this };
         static constexpr int kMidiHz = 60;
+        std::atomic<bool> resetAsked_{ false };                  // reset()'s, taken by the next block (play)
         bool prepared_ = false;
         int maxBlock_ = 1;
         int largestCall_ = 0;

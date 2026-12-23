@@ -1,7 +1,7 @@
-// Tremolo: an LFO on the level. init runs before the first block, and again when the sample rate changes: here it
-// keeps the rate's period, which the LFO steps by. SYNC locks it to the host's tempo (host.fm, a file the plugin
-// provides): a cycle each 1/16, 1/8, 1/4 or 1/2 note, its phase taken from the song's position, so it stays in time
-// with the bar wherever the song starts; OFF, RATE sets it.
+// Tremolo: an LFO on the level. init runs before the first block, and again when the host prepares the plugin again:
+// here it keeps the rate's period, which the LFO steps by. SYNC locks it to the host's tempo (host.fm, a file the
+// plugin provides): a cycle each 1/16, 1/8, 1/4 or 1/2 note, its phase taken from the song's position, so it stays in
+// time with the bar wherever the song starts; OFF, RATE sets it.
 #include "host.fm"
 #pragma panel options sync "OFF" "1/16" "1/8" "1/4" "1/2"
 

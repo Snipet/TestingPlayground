@@ -81,6 +81,8 @@
 //             arm with restart: the restart plays that run's files; the take starts at the Engine's own position and
 //             replays bit for bit, twice in one Session (the second after the first ended with the pedal down); a take
 //             with no MIDI (a chord held from before) replays no notes of its own
+//   HOSTRESET (an instrument) the host's reset in a take, two keys and the pedal down: one of its events, so its replay
+//             ends them there and matches bit for bit; stop's report counts it with All Notes Off
 //   WIDE      a take in which an int dial of 0 to 2147483647 went from its lowest value to its highest: stop's report
 //             gives both numbers
 //   TICKS     (an instrument) a take, as the recorder keeps one, of a program whose Shared's tick (fminus/Patch.h,
@@ -1609,6 +1611,44 @@ PROBE(plugin, capture)
         r.rec.poll();
         P.eq("forget.held_then_freed", held == 1 && r.rec.recorder().rings() == 0 ? 1 : 0, 1);
         P.eq("forget.own_code_off", r.rec.engine().ownCode() ? 0 : 1, 1);
+    }
+
+    // ---- HOSTRESET: the host's reset while a take records ----------------------------------------------------------------
+    if constexpr (kInstrument)
+    {
+        Rig r;
+        r.head.known = false;
+        r.rec.recorder().act(cap::Action::arm, { cap::Mode::next, 2.0, false });
+        const auto on = [](int note) { return juce::MidiMessage::noteOn(1, note, static_cast<juce::uint8>(100)); };
+        for (int k = 0; k < 40; ++k)
+        {
+            std::vector<std::pair<int, juce::MidiMessage>> midi;
+            if (k == 2)
+                midi = { { 10, on(60) }, { 20, on(64) }, { 30, juce::MidiMessage::controllerEvent(1, 64, 127) } };
+            if (k == 20)
+                for (pg::Processor* p : { &r.rec, &r.ref })
+                    p->reset();
+            if (k == 24)
+                midi = { { 0, on(67) } };
+            r.block(256, silence, midi);
+        }
+        const std::string stopText = textOf(tool(r.rec, object({ { "action", "stop" } })));
+        const cap::Reply s = r.rec.recorder().act(cap::Action::take, {});
+        const auto kept = [&](pg::EventKind kind) {
+            return s.take == nullptr ? int64_t{ -1 } : static_cast<int64_t>(std::count_if(s.take->events.begin(), s.take->events.end(),
+                                                                                          [&](const cap::Note& n) { return n.kind == kind; }));
+        };
+        P.eq("hostreset.in_the_take", kept(pg::EventKind::reset), 1);
+        P.eq("hostreset.silent_after", s.take != nullptr && s.take->out[0].size() >= 22 * 256
+                                           && std::all_of(s.take->out[0].begin() + 19 * 256, s.take->out[0].begin() + 22 * 256,
+                                                          [](float x) { return x == 0.0f; }) ? 1 : 0, 1);
+        P.eq("hostreset.report", has(stopText, "all notes off 1 times") ? 1 : 0, 1);
+        cap::Replay replay;
+        std::string why;
+        const cap::Fidelity f = s.take != nullptr && cap::replayOf(*s.take, 0.0, -1.0, replay, why) ? cap::nullTest(*s.take, replay)
+                                                                                                      : cap::Fidelity{};
+        std::printf("hostreset: %s\n", f.line.c_str());
+        P.eq("hostreset.replays", f.identical ? 1 : 0, 1);
     }
 
     // ---- WIDE: an int dial of 2^31 values, moved from one end to the other -----------------------------------------------

@@ -587,7 +587,10 @@ place (its `products/<key>.cmake`, and its names in the docs).
   changes (`Processor::midiControls`, in `hostBlock`, bypassed or not, only while `listening()`: atomics, no lock, no
   allocation): learning's first control and the controls seen (for a 14-bit pair), where each pair's MSB stands (its
   LSB may come alone), and each mapped slot's newest value, with the binding it came under (`rebind`: a slot may mean
-  another dial after a bind, so `tick` drops a value of an older one).
+  another dial after a bind of other dials, so `tick` drops a value of an older one). In an offline render
+  (`isNonRealtime()`: no tick keeps up with it) the audio thread plays the controls itself: `readParameters` puts each
+  one's newest value in its slot's place (`Learn::playOffline`) until the parameter's own value moves, the binding does,
+  or the render ends (another block, `prepareToPlay`); nothing is written, and `pollMidi` writes none meanwhile.
   The message thread writes them (`pollMidi`, on a timer of its own at 60 Hz that poll() starts while there is
   anything to listen for and that stops itself when idle; the probes call it with their own clock) through the dial's
   port, as the editor's hand writes: a touch one gesture (begun by the first value that moves the dial, ended
@@ -724,6 +727,16 @@ place (its `products/<key>.cmake`, and its names in the docs).
   key stack) stays right; `dsp.swap` STOPS checks it. A new call at an event takes the dials there first (`feedEvent`,
   or `feed(callAt_, ...)`): an instance has only its last part's. A mono program's `legato()` comes between a start and
   its stop, never after the stop (`monoVoice` is never a released voice).
+- **The host's stop** (Engine.h's section): `Engine::prepare()` leaves the program that plays as new at whatever rate
+  (`Patch::reset`: an effect's memory, an instrument's Shared), and an instrument's voices, keys (`held_`, `pressed_`)
+  and pedal gone, each voice with its stop() first; only once it has played since its init (`played_`), so a host that
+  prepares again and again runs init once, and never a stopped program. It keeps the controllers' positions (a racing
+  wheel's too, never the pedal's) and the Engine's own song position; nothing else of the notes or the program may
+  outlive it, since what a stop loses (a note-off, the pedal's going up) would never come. `Processor::reset()` (any
+  thread, blocks running or not) only stores a flag, which the next block's `play()` takes as an event,
+  `EventKind::reset` (`Engine::silence`: every key and the pedal up, every voice faded out over 2 ms), so a recording
+  holds it and its replay plays it; an effect's memory it leaves to prepareToPlay, since init may allocate. `dsp.swap`
+  RESET, HELD and PREPARE, `plugin.process` STOP and `plugin.capture` HOSTRESET check.
 - **Shared on its own** (Patch.h's and Engine.h's "Shared on its own"; the synth's only): an instrument's Shared may
   have `tick(int n)`, `noteOn(float note, float velocity)` and `noteOff(float note)`, each appended as a nonblocking
   shim of its own only when `lang::sharedHooks` reads it declared so (a method of the name declared otherwise is the
@@ -882,8 +895,13 @@ place (its `products/<key>.cmake`, and its names in the docs).
   RUN's land() waits for the program's first blocks (a block under way counts as busy, up to the time the largest call's
   budget takes at 256 cycles an iteration: `firstBlocks`), so a stop there fails the RUN as a compile does; a later stop
   is the compiler thread's (`checkStops`: the status, `stopped`, and `previous_`, the last program of other files that
-  played, compiled again with its pins and played). A program that stopped is never gone back to, refined or frozen.
-  `dsp.budget` checks it all.
+  played, compiled again with its pins and played). A program that stopped is never gone back to, refined or
+  frozen, whenever it stopped: ask `Engine::hasStopped`, never the newest stop, which may be another's
+  (`Compiler::played`). A RUN that failed keeps its own errors and files in the status when the program that played on
+  stops, before that is out or after (`playedStopped`, `playedErrors`: the stop beside them). A status with nothing
+  playing says so (`CompileStatus::silent`), also of a RUN that fails after such a stop: every line that says what plays
+  reads both (get_status, plugin_state, run_program, listen, the journal, the status line, the IR view). `dsp.budget`
+  checks it all, `plugin.live` SILENT the words.
 - **Nothing a program does to an int is undefined** (`cmake/FMinusFixes.cmake`; README, "An int's numbers"), nor is a
   loop that never ends: what LLVM may take for impossible it deletes, and the call runs on past the function's code, in
   the host. So no `llvm.loop.mustprogress` and no `nsw` under the loop budget, `/` and `%` and a float made an int

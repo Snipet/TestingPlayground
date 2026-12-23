@@ -138,7 +138,9 @@
 //   STOPPED   a program whose process never ends once it plays (its loop budget: Patch.h), run: once blocks play it
 //             stops, the status says so and that the program before plays again, which the processor plays (its
 //             files), and the problems list has the message at process's line; one that writes outside its array (its
-//             bounds checks) the same, the status naming that, the message at the access's line and column
+//             bounds checks) the same, the status naming that, the message at the access's line and column; one with
+//             none before it, then a RUN that does not compile: the status says nothing plays; one that stops after a
+//             RUN that does not compile: that RUN's error stays listed, the status saying both
 //   ALERTS    a program that writes NaN and 100: the output guard's words in the load's place, drawn clear of the CODE /
 //             PANEL switch with the snowflake's room beside them, the whole words with the load for the footer, which
 //             says them after a press on them only while they show (the snowflake's line alike, in FROZEN)
@@ -2342,6 +2344,55 @@ PROBE(gui, dump)
         P.ge("stopped.bounds_problem_drawn", countTag(bounded, pg::ui::kProblemTag), 1.0);
         P.eq("stopped.bounds_missing_glyphs", static_cast<int64_t>(bounded.missingGlyphs), 0);
         writePng(P, host, "gui.dump.stopped.bounds.png", "stopped_bounds");
+
+        // One a state load brought, which stops with none before it to go back to, then a RUN that does not compile: the
+        // status says nothing plays, never that the last program does.
+        (void)processor.compiler().compileNow(pg::singleFile(stopping), false);
+        const auto silentBy = std::chrono::steady_clock::now() + probe::kWorkWait;
+        for (int k = 0; !(port.status().stopped && port.status().silent) && std::chrono::steady_clock::now() < silentBy; ++k)
+        {
+            juce::MidiBuffer midi;
+            if (kInstrument && k == 0)
+                midi.addEvent(juce::MidiMessage::noteOn(1, 57, static_cast<juce::uint8>(100)), 0);
+            buffer.clear();
+            processor.processBlock(buffer, midi);
+            processor.settle();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        editor.selectAll();
+        editor.insert("module");
+        host.keys("cmd+return");
+        settleRun(processor, host);
+        host.tick(300);
+        host.settle();
+        std::printf("status: %s\n", panel.statusText().c_str());
+        P.eq("stopped.silent_status", panel.statusText().find(" ERROR") != std::string::npos
+                                          && panel.statusText().find("   NOTHING PLAYS") != std::string::npos ? 1 : 0, 1);
+
+        // One that stops after a RUN that does not compile: that RUN's error stays listed, and the status says both.
+        port.run(before);
+        processor.settle();
+        port.run(pg::singleFile(stopping));
+        processor.settle();
+        host.keys("cmd+return");
+        settleRun(processor, host);
+        const auto besideBy = std::chrono::steady_clock::now() + probe::kWorkWait;
+        for (int k = 0; !(port.status().playedStopped != 0 && port.running() == before) && std::chrono::steady_clock::now() < besideBy; ++k)
+        {
+            juce::MidiBuffer midi;
+            if (kInstrument && k == 0)
+                midi.addEvent(juce::MidiMessage::noteOn(1, 57, static_cast<juce::uint8>(100)), 0);
+            buffer.clear();
+            processor.processBlock(buffer, midi);
+            processor.settle();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        host.tick(300);
+        host.settle();
+        std::printf("status: %s\n", panel.statusText().c_str());
+        P.eq("stopped.beside_status", panel.statusText().rfind("1 ERROR   WHAT PLAYED STOPPED: THE PROGRAM BEFORE PLAYS AGAIN", 0) == 0 ? 1 : 0, 1);
+        P.eq("stopped.beside_error_listed", panel.problems().size() == 1 && panel.problems()[0].line == 1
+                                                && panel.problems()[0].text.find("syntax error") != std::string::npos ? 1 : 0, 1);
     }
 
     // ALERTS: a program that writes NaN and 100 (an instrument's low note the NaN, its high one the 100): the alerts'

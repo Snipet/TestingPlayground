@@ -59,7 +59,9 @@
 //            side's) plays again, and the A/B ends, saying why; begun again, A played, then B, the dial turned: A's
 //            program plays again, and the A/B says so (A plays, B stopped, in get_status too), A at its own trim (12.04
 //            dB down, not B's 0 dB); measured again at that dial, B stops in its test: not matched, saying why; B asked
-//            for at that dial stops in its first blocks: A plays on, and B "stopped as it began", not "does not compile"
+//            for at that dial stops in its first blocks: A plays on, and B "stopped as it began", not "does not compile";
+//            B played again and stopped after a run from elsewhere that did not compile: that run's errors stay the
+//            status's, and the A/B says the stop as before, as get_status since does
 //   FIRST    what plays from a program's first block, before poll() has written its dials: a side at its own; Current,
 //            the same dials for both, at a dial the side before it lacks; a program from elsewhere, and Close's, at those
 //            Close puts back; the program played again after a side stopped, at both sides' dials, at its own side's, or,
@@ -658,7 +660,7 @@ PROBE(plugin, ab)
             setDial(processor, 0, level);
             (void)host.play(4);                          // the dial glides past 0.89: the program stops
             pg::CompileStatus s;
-            for (int k = 0; k < 1000 && !(s.stopped && !s.restored.empty()); ++k)
+            for (int k = 0; k < 1000 && s.restored.empty(); ++k)
             {
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
                 s = processor.compiler().status();
@@ -714,6 +716,29 @@ PROBE(plugin, ab)
         st = port.ab();
         P.eq("stop.first_blocks", st.on && st.playing == 0 && st.pending < 0 && port.running() == v1 && port.status().stopped ? 1 : 0, 1);
         P.eq("stop.first_blocks_label", contains(st.why, "B (Current) stopped as it began: ") && !contains(st.why, "does not compile") ? 1 : 0, 1);
+        // B again at a dial it plays at, a run from elsewhere that does not compile, then the dial turned past it: that
+        // run's status stays its own, and the A/B says the stop all the same.
+        setDial(processor, 0, 0.5f);
+        processor.poll();
+        port.playAb(1);
+        processor.settle();
+        (void)host.play(8);
+        const bool plays = port.ab().playing == 1;
+        processor.compiler().request(pg::singleFile("module"));
+        processor.settle();
+        const std::string earlier = statusText(processor);
+        const std::size_t token = earlier.rfind("Token: ") + 7;
+        s = stopsAt(0.95f);
+        processor.poll();
+        st = port.ab();
+        P.eq("stop.beside_a_failed_run", plays && !s.stopped && s.playedStopped != 0 && s.restored == v1 ? 1 : 0, 1);
+        P.eq("stop.beside_a_failed_run_a_plays", st.on && st.playing == 0 && st.pending < 0 && port.running() == v1
+                                                     && contains(st.why, "B (Current) stopped: ") && contains(st.why, "outside an array") ? 1 : 0, 1);
+        juce::var since(new juce::DynamicObject());
+        since.getDynamicObject()->setProperty("since", juce::String(earlier.substr(token, earlier.find(' ', token) - token)));
+        const std::string changes = textOf(processor.chatAgent().mcpCall("get_status", since));
+        P.eq("stop.beside_a_failed_run_journalled", contains(changes, "the program stopped (process() went outside an array: ")
+                                                        && contains(changes, "); the program before plays again") ? 1 : 0, 1);
         setDial(processor, 0, 0.5f);
         processor.poll();
         port.endAb();

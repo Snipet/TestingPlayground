@@ -1025,9 +1025,11 @@ namespace playground::capture
                     setHeld(k, false);
                     break;
                 case EventKind::allNotesOff:
+                case EventKind::reset:                       // (the host's, which puts the pedal up too)
                     held.fill(false);
                     sustained.fill(false);
                     nHeld = nSustained = 0;
+                    pedal = pedal && x.kind != EventKind::reset;
                     ++s.allNotesOff;
                     break;
                 case EventKind::controller:

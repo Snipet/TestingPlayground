@@ -769,7 +769,7 @@ namespace playground::measure
                 }
                 else if (e.kind == EventKind::noteOff)
                     close(key, at);
-                else if (e.kind == EventKind::allNotesOff)
+                else if (e.kind == EventKind::allNotesOff || e.kind == EventKind::reset)
                     for (std::size_t k = 0; k < on.size(); ++k)
                         close(k, at);
             }
@@ -2434,7 +2434,9 @@ namespace playground::measure
                         }
                         break;
                     case EventKind::allNotesOff:
-                        tl.marks.push_back({ at, "all notes off", -1, false });
+                    case EventKind::reset:
+                        tl.marks.push_back({ at, e.kind == EventKind::reset ? "the host's reset (every voice cut)" : "all notes off",
+                                             -1, false });
                         if (heldCount > 0)
                             tl.heldUntil = std::max(tl.heldUntil, at);
                         held.fill(false);

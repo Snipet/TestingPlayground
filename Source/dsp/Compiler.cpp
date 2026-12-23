@@ -840,13 +840,21 @@ namespace playground
         stoppedProgram_ = st.program;
         const float rate = engine_.rate();
         CompileStatus s = status_;
+        // The newest RUN failed, and this one had played on: that RUN's errors and files stay, the stop beside them.
+        const bool runFailed = !s.ok && !s.errors.empty() && (!s.stopped || s.restored.empty() || s.playedStopped != 0);
+        std::string& said = runFailed ? s.playedErrors : s.errors;
+        said = Patch::stopMessage(recipe_.files, st.call, rate, &st.bounds);
+        if (runFailed)
+            s.playedStopped = st.program;
+        else
+        {
+            s.stopped = true;
+            s.stoppedProgram = st.program;
+            s.bounds = st.bounds.failed;
+            s.sources = recipe_.files;
+        }
         s.ok = false;
-        s.stopped = true;
-        s.stoppedProgram = st.program;
         s.refined = false;
-        s.bounds = st.bounds.failed;
-        s.errors = Patch::stopMessage(recipe_.files, st.call, rate, &st.bounds);
-        s.sources = recipe_.files;
         s.restored.clear();
         s.program = st.program;                    // (silent) until the program before it plays again
         if (previous_.program != 0 && !previous_.files.empty())
@@ -867,7 +875,7 @@ namespace playground
                     build(rate, before.files, id, tools, shaders_, keepIr, &before.pins, before.assets);
                 lock.lock();
                 if (b->internal)
-                    s.errors += b->status.errors;      // the compile failed inside the plugin: said with the stop
+                    said += b->status.errors;          // the compile failed inside the plugin: said with the stop
                 if (b->patch && recipe_.program == st.program)   // (else another program plays now)
                 {
                     carryInto(*b, carrier_, 0);        // the dials as they are now, under mutex_ (as a refine's)
@@ -877,7 +885,8 @@ namespace playground
                     s.controls = b->status.controls;
                     s.panel = b->status.panel;
                     s.carry = b->status.carry;
-                    s.notes = b->status.notes;
+                    if (!runFailed)
+                        s.notes = b->status.notes;
                     s.circuitKeys = b->status.circuitKeys;
                     s.circuits = b->status.circuits;
                     s.circuitDials = b->status.circuitDials;
@@ -903,7 +912,7 @@ namespace playground
                     lock.lock();
                 try
                 {
-                    s.errors += internalError(fileOf(s), "playing the program before it again");
+                    said += internalError(fileOf(s), "playing the program before it again");
                 }
                 catch (...)
                 {
@@ -915,6 +924,7 @@ namespace playground
             if (recipe_.program != st.program && recipe_.program != s.program)
                 return;                            // a RUN landed meanwhile: its status stands
         }
+        s.silent = recipe_.program == stoppedProgram_;   // no program before it plays again
         s.revision = status_.revision + 1;
         status_ = std::move(s);
         revision_.store(status_.revision, std::memory_order_release);
@@ -925,7 +935,8 @@ namespace playground
         const std::lock_guard<std::mutex> lock(mutex_);
         if (!s.ok)
         {
-            s.program = recipe_.program;           // the program that played plays on
+            s.program = recipe_.program;           // the program that played plays on, unless it had stopped
+            s.silent = recipe_.program == 0 || recipe_.program == stoppedProgram_ || engine_.hasStopped(recipe_.program);
             s.circuits = recipe_.pins;
             s.circuitDials = recipe_.bindings;
             s.probes = recipe_.probes;
@@ -1174,14 +1185,15 @@ namespace playground
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             // The program before, to play again should this one stop (above, "A program that stops"): one of other files
-            // (a refine's are the same), never one that stopped.
-            Engine::Stopped st;                    // (one that stopped since this thread looked: the newest stop)
-            const bool stopped = recipe_.program == stoppedProgram_
-                              || (engine_.lastStop(st) && st.program == recipe_.program && !st.reverted);
+            // (a refine's are the same), never one that stopped, since this thread looked too (while this one compiled,
+            // or as it went out), whatever stopped after it.
+            const bool stopped = recipe_.program == stoppedProgram_ || engine_.hasStopped(recipe_.program);
             if (!previous)
                 previous_ = {};
             else if (recipe_.program != 0 && !stopped && !cir::sameProgram(recipe_.files, recipe.files))
                 previous_ = recipe_;
+            else if (stopped && cir::sameProgram(previous_.files, recipe.files))
+                previous_ = {};                    // the one kept is this one: none of other files
             recipe_ = std::move(recipe);
             playing_ = jobs;
             landedSeen_ = landed;                  // an answer that lands from now on is looked at (checkLanded)

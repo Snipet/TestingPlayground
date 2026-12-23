@@ -355,6 +355,8 @@
 //            note of the sign-in, a turn through it) loads as any other, and the next turn goes to api.anthropic.com
 //            with the key and no other credential (the models too), the history valid; the key removed, a message
 //            asks for the key (and for nothing else) and sends nothing
+//   SILENT   a program that stopped with none before it to go back to (a loop past its budget): the state a message
+//            carries says nothing plays, never that the editor's files do
 //   MODELS   /v1/models gave no list (a Stop while it was asked, a 529, no connection, a 200 cut short): the turn goes with the
 //            built-in values and the next turn asks again; once listed, the model's own max_tokens, level and
 //            compaction go and it is not asked again; a turn of several requests asks once
@@ -7391,6 +7393,39 @@ PROBE(plugin, chat)
         P.eq("old.no_key_asks_for_key", has(error, "API key") && !has(error, "ign in") ? 1 : 0, 1);
         P.eq("old.no_key_nothing_sent", static_cast<int64_t>(oldScript->paths.size() - n), 0);
         P.eq("old.saved_again", a.saveKey(fake::fakeKey(), why) ? 1 : 0, 1);
+    }
+
+    // ---- SILENT --------------------------------------------------------------------------------------------------------
+    {
+        constexpr bool kInstrument = pg::product::kIsInstrument;
+        pg::Processor q;
+        q.setRateAndBufferSizeDetails(48000.0, 256);
+        // As a state load compiles one: no program before it to go back to.
+        const pg::CompileStatus made = q.compiler().compileNow(pg::singleFile(
+            std::string("module ") + (kInstrument ? "Voice" : "Effect") + "\n{\n    int spins;\n"
+            + (kInstrument ? "    void start(float note, float velocity) {}\n    bool" : "    void")
+            + " process(float* restrict left, float* restrict right, int n)\n    {\n        while (1)\n            spins = spins + 1;\n"
+            + (kInstrument ? "        return true;\n" : "") + "    }\n};\n"), false);
+        q.prepareToPlay(48000.0, 256);
+        juce::AudioBuffer<float> buffer(2, 256);
+        buffer.clear();
+        juce::MidiBuffer midi;
+        if (kInstrument)
+            midi.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(100)), 0);
+        q.processBlock(buffer, midi);
+        for (const auto by = std::chrono::steady_clock::now() + probe::kWorkWait;
+             !q.compiler().status().stopped && std::chrono::steady_clock::now() < by;)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        q.poll();
+        auto quiet = std::make_shared<fake::Script>();
+        quiet->models = script->models;
+        q.chatAgent().setTransport(std::make_unique<fake::Transport>(quiet));
+        quiet->add(fake::Response::ok(fake::Sse().start().text("It stopped.").end()));
+        q.chatAgent().send("why is it silent?");
+        q.chatAgent().waitIdle();
+        const juce::Array<juce::var> m = messagesOf(quiet->body(0));
+        P.eq("silent.state_says_so", made.ok && !m.isEmpty() && says(m[0], "What plays: nothing (the program that played stopped)\nLast compile: "
+                                                                          "stopped as it played, and nothing plays now:\n") ? 1 : 0, 1);
     }
 
     // ---- MODELS: a models list that did not come is asked for again, once a turn ------------------------------------

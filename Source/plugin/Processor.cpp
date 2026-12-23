@@ -572,7 +572,9 @@ namespace playground
         journalPrepare(sampleRate, std::max(1, maximumExpectedSamplesPerBlock));
         maxBlock_ = std::max(1, maximumExpectedSamplesPerBlock);
         largestCall_ = 0;
-        engine_.prepare(sampleRate, maxBlock_);
+        engine_.prepare(sampleRate, maxBlock_);                  // the program as new, no key held (Engine.h, "The host's stop")
+        resetAsked_.store(false, std::memory_order_relaxed);     // so nothing sounds for a reset asked before
+        learn_.endOffline();                                     // a render's MIDI controls: the next starts on the dials
         capture_.prepare(engine_.rate(), maxBlock_);             // a recording under way ends here
         wet_.prepare(engine_.rate());                            // fsdsp::kFadeMs, 20 ms
         wetSet_ = false;
@@ -591,8 +593,11 @@ namespace playground
 
     void Processor::releaseResources() {}
 
+    // Any thread, blocks running or not: the next block's to do (play()), so nothing is waited for here or there.
+    void Processor::reset() { resetAsked_.store(true, std::memory_order_release); }
+
     // ---- the audio thread --------------------------------------------------------------------------------------------
-    void Processor::readParameters() noexcept
+    void Processor::readParameters(bool offline) noexcept
     {
         // While a state's program is on its way, its values may be in already: the one that plays until then goes on with
         // those before them (Hold), but where one has moved since the load (the host's automation, a hand on the dial).
@@ -618,6 +623,10 @@ namespace playground
         for (std::size_t c = 0; c < raw_.size(); ++c)
             if (const float v = raw_[c]->load(std::memory_order_relaxed); std::isfinite(v))
                 values_[c] = std::clamp(v, 0.0f, 1.0f);
+        if (offline)                                             // MIDI learn's, as pollMidi plays them otherwise
+            learn_.playOffline(values_);
+        else
+            learn_.endOffline();
         engine_.setControls(values_, meaning);
     }
 
@@ -654,9 +663,17 @@ namespace playground
             done = end;
         };
 
+        const bool reset = resetAsked_.load(std::memory_order_relaxed) && resetAsked_.exchange(false, std::memory_order_acquire);
         if constexpr (product::kIsInstrument)
         {
-            // The panel's keyboard first, at the block's start (at most kUiNotes: events_ holds far more).
+            if (reset)                                           // the host's: what sounds ends, before anything new
+            {
+                Event e;
+                e.kind = EventKind::reset;
+                capture_.event(0, e);
+                events_[numEvents++] = e;
+            }
+            // The panel's keyboard, at the block's start (at most kUiNotes: events_ holds far more).
             const uint32_t head = uiNoteHead_.load(std::memory_order_acquire);
             uint32_t tail = uiNoteTail_.load(std::memory_order_relaxed);
             for (; tail != head; ++tail)
@@ -691,7 +708,7 @@ namespace playground
         }
         else
         {
-            juce::ignoreUnused(midi, bypassed);
+            juce::ignoreUnused(midi, bypassed, reset);           // (an effect's memory is prepareToPlay's to clear)
         }
         while (n - done > maxBlock_)
             playTo(done + maxBlock_);
@@ -1066,7 +1083,8 @@ namespace playground
         hostBlocks_.store(hostBlocks_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
         if (buffer.getNumSamples() > largestHostBlock_.load(std::memory_order_relaxed))
             largestHostBlock_.store(buffer.getNumSamples(), std::memory_order_relaxed);
-        midiControls(midi);                                      // MIDI learn's (bypassed or not, as automation)
+        const bool offline = isNonRealtime();                    // the host renders: no message thread keeps up with it
+        midiControls(midi, offline);                             // MIDI learn's (bypassed or not, as automation)
         if (!prepared_)
         {
             runUnprepared(buffer);
@@ -1079,7 +1097,7 @@ namespace playground
             wet_.lin.cur = target;
             wetSet_ = true;
         }
-        readParameters();
+        readParameters(offline);
         // The host's transport, for the program's Host block (host.fm): its tempo, position, signature, playing.
         Transport t;
         if (juce::AudioPlayHead* head = getPlayHead())
@@ -1103,13 +1121,13 @@ namespace playground
     }
 
     // The block's control changes to MIDI learn (MidiLearn.h), while it listens: a dial learning, or a mapping bound.
-    void Processor::midiControls(const juce::MidiBuffer& midi) noexcept
+    void Processor::midiControls(const juce::MidiBuffer& midi, bool offline) noexcept
     {
         if (!learn_.listening())
             return;
         for (const juce::MidiMessageMetadata m : midi)
             if (m.numBytes >= 3 && (m.data[0] & 0xf0) == 0xb0)
-                learn_.controlChange(m.data[0] & 0x0f, m.data[1] & 0x7f, m.data[2] & 0x7f);
+                learn_.controlChange(m.data[0] & 0x0f, m.data[1] & 0x7f, m.data[2] & 0x7f, offline);
     }
 
     void Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
@@ -1773,11 +1791,23 @@ namespace playground
             }
             if (!s.panel.gui.empty() && !fitFonts_.load(std::memory_order_relaxed))
                 readyFit();                                      // the panel's fit may be asked now (chatPanelFit)
-            if (s.request == userRun_.load() && s.request != journaled_)
+            const bool ran = s.request == userRun_.load() && s.request != journaled_;
+            if (ran && s.stopped)
+                stopJournaled_ = s.stoppedProgram;               // said with the run (runWords)
+            // A program that stopped as it played, after its run was journalled or beside a run that failed (Compiler.h, "A
+            // program that stops").
+            if (const uint64_t stopped = stoppedAsItPlayed(s);
+                stopped != 0 && stopped != stopJournaled_ && stopped != chatStopJournaled_.load())
+            {
+                stopJournaled_ = stopped;
+                const std::string first = stopMessageOf(s).substr(0, stopMessageOf(s).find('\n'));
+                const std::size_t at = first.find(": error: ");
+                journal_.note(Journal::Who::plugin, "the program stopped (" + (at == std::string::npos ? first : first.substr(at + 9))
+                                                        + (s.restored.empty() ? "); nothing plays" : "); the program before plays again"));
+            }
+            if (ran)
             {
                 journaled_ = s.request;                          // a refine's status answers it again (Compiler.h)
-                if (s.stopped)
-                    stopJournaled_ = s.stoppedProgram;           // said with the run (runWords)
                 if (s.ok && !s.panelOnly)
                     journal_.dialsNote(Journal::Who::user, runWords(s));   // a new dial at its default (apply)
                 else if (s.ok && !edit)
@@ -1788,16 +1818,6 @@ namespace playground
                 }
                 else
                     journal_.runNote(Journal::Who::user, runWords(s));     // (a panel's edit sets no dial)
-            }
-            else if (s.stopped && (!s.restored.empty() || s.program == s.stoppedProgram) && s.stoppedProgram != stopJournaled_
-                     && s.stoppedProgram != chatStopJournaled_.load())
-            {
-                // A program that stopped as it played, after its run was journalled (Compiler.h, "A program that stops").
-                stopJournaled_ = s.stoppedProgram;
-                const std::string first = s.errors.substr(0, s.errors.find('\n'));
-                const std::size_t at = first.find(": error: ");
-                journal_.note(Journal::Who::plugin, "the program stopped (" + (at == std::string::npos ? first : first.substr(at + 9))
-                                                        + (s.restored.empty() ? "); nothing plays" : "); the program before plays again"));
             }
             // (Not taken yet while the program after it has them on its way: that one is given them.)
             if (took && dialsRequest_ != 0 && s.request >= dialsRequest_)
@@ -3206,6 +3226,8 @@ namespace playground
             syncWheel();                                         // switched on or off while a dial learns
         midilearn::Learn::Tick t;
         learn_.tick(nowMs, t);
+        if (isNonRealtime())                                     // an offline render plays its controls itself (MidiLearn.h),
+            t.moves.clear();                                     // and a move from before it would end one of them
         if (t.learned)
             journal_.note(Journal::Who::user, "learned MIDI " + midilearn::describe(t.mapping) + " for " + t.mapping.dial);
         // The touches that ended close their gestures first, so a slot's next touch is a gesture of its own; then the

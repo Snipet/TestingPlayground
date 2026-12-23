@@ -28,6 +28,8 @@
 //   SWAP     the held keys start again on a new mono program: its Shared's noteOns in the order they were pressed, one
 //            voice the newest's; that key let go gives the voice the one pressed before it
 //   RESTART  a render after Engine::restart() is a fresh one's: a key the render before left held is held no more
+//   PREPARE  so is a key held as the host prepares again: the next key let go stops the voice, with legato and without,
+//            and never goes back to a note whose noteOn Shared has not heard
 //   FROZEN   the frozen copy calls legato
 //   BLOCKS   a mono program with a glide of its own (legato, return, retrigger, the pedal, the bend) and one without
 //            legato give the same bits in blocks of 64, 333, 1 and a mix; every start had its stop
@@ -737,6 +739,20 @@ PROBE(dsp, mono)
         const pg::Patch* p = e.playingPatch();
         rig.run(silence(1000), 100, { on(100, 64), off(500, 64) });
         sameText(P, "restart.no_key_held", text(logOf(p)), "1064 2064 4064 3064");
+    }
+
+    // ---- PREPARE -----------------------------------------------------------------------------------------------------------
+    for (const bool legato : { true, false })
+    {
+        probe::Rig rig(kFs, 512);
+        loaded(rig, legato ? std::string(kLog) : noLegato(kLog));
+        pg::Engine& e = rig.engine();
+        rig.run(silence(1000), 100, { on(100, 60) });
+        e.prepare(kFs, 512);
+        const pg::Patch* p = e.playingPatch();
+        rig.run(silence(1000), 100, { on(100, 67), off(500, 67) });
+        sameText(P, legato ? "prepare.no_key_held" : "prepare.no_key_held_no_legato", text(logOf(p)), "1067 2067 4067 3067");
+        P.eq(legato ? "prepare.no_voice_left" : "prepare.no_voice_left_no_legato", static_cast<int64_t>(heldVoices(e).size()), 0);
     }
 
     // ---- FROZEN ------------------------------------------------------------------------------------------------------------

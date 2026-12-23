@@ -29,6 +29,9 @@
 //           have a reader, as a panel is): with none the levels read 0 and the scope stands still while the fields
 //           and the frame go on; a reader back, the next block's levels are its own (its peak and RMS, not smoothed up
 //           from 0), and the scope holds that block, silence before it
+//   LOUD    (an effect) one block of a huge input, finite (1e30 on the left, 1e18 on the right) or not, is measured as
+//           the program gets it: a peak of 1e6 at most, or 0, and a scope within 1e6; two seconds of silence later the RMS
+//           is under -60 dBFS and the peak 40 dB down
 //   LANES   a block's peak and energy as the Engine measures them, in lanes (dsp/Levels.h), against a serial pass, for
 //           lengths 0 to 4096 (none, fewer than a lane's worth, a lane's and one more, odd ones): the peak the same to
 //           the bit, the energy within 1e-12 of it; NaN and infinities count as 0, a block of them alone reads 0
@@ -876,6 +879,32 @@ PROBE(dsp, meters)
             theBlock = theBlock && after[512 - static_cast<std::size_t>(kBlock) + i] == 0.5f * (block.l[i] + block.r[i]);
         P.eq("readers.back_scope_silence_then_the_block", silentBefore && theBlock ? 1 : 0, 1);
     }
+
+    // LOUD
+    if constexpr (!kInstrument)
+        for (const float huge : { std::numeric_limits<float>::infinity(), 1.0e30f })
+        {
+            const bool finite = std::isfinite(huge);
+            const std::string key = finite ? "loud.finite" : "loud.not_finite";
+            rig.engine().addReader();
+            probe::Stereo one(static_cast<std::size_t>(kBlock));
+            one.l[10] = one.r[20] = huge;
+            one.r[20] *= 1.0e-12f;
+            rig.run(one, kBlock);
+            pg::Meters at;
+            rig.engine().meters(at);
+            std::vector<float> scope(512);
+            rig.engine().scope(true, scope.data(), 512);
+            // (An infinity counts as 0: the peak the signal before it left, under 1.)
+            P.in(key + "_peak", static_cast<double>(at.inPeak[0]), finite ? 1.0e6 : 0.0, finite ? 1.0e6 : 1.0);
+            P.eq(key + "_scope", std::all_of(scope.begin(), scope.end(), [](float v) { return std::fabs(v) <= 1.0e6f; }) ? 1 : 0, 1);
+            rig.run(probe::Stereo(2 * second), kBlock);
+            pg::Meters after;
+            rig.engine().meters(after);
+            P.le(key + "_rms_falls", static_cast<double>(std::max(after.inRms[0], after.inRms[1])), 0.001);
+            P.le(key + "_peak_falls", static_cast<double>(std::max(after.inPeak[0], after.inPeak[1])), 1.01e4);
+            rig.engine().removeReader();
+        }
 
     // LANES: blockLevels against a serial pass.
     {

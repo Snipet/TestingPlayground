@@ -797,12 +797,42 @@ namespace playground
                    + (options.empty() ? "" : "; options " + options) + (colors.empty() ? "" : "; colours " + colors) + "\n";
         }
 
-        // A program that stopped (Compiler.h, "A program that stops"): what plays now, in words.
+        // A program that stopped (Compiler.h, "A program that stops"): what plays now, in words. After a RUN that failed
+        // and the program that played on stopping too, the one before that.
+        constexpr const char* kBeforeAgain = "the program that played before it has stopped, and an earlier one plays again, "
+                                             "with its dials";
         std::string stopWords(const CompileStatus& s)
         {
             return s.program == s.stoppedProgram ? "stopped as it played, and nothing plays now"
+                 : s.silent                     ? "stopped as it began, and nothing plays now"
+                 : s.playedStopped != 0         ? "stopped as it began; " + std::string(kBeforeAgain)
                  : !s.restored.empty()          ? "stopped as it played; the program before it plays again, with its dials"
                                                 : "stopped as it began; the program before it plays on";
+        }
+
+        // What plays after a RUN that does not compile, `on` when the program before it does.
+        std::string failedWords(const CompileStatus& s, const char* on)
+        {
+            return s.silent ? (s.program == 0 ? "nothing plays: no program has compiled yet"
+                                              : "nothing plays: the program before it had stopped")
+                 : s.playedStopped != 0 ? kBeforeAgain
+                                        : on;
+        }
+
+        // After a RUN that failed, why the program that had played on stopped (CompileStatus::playedErrors), a line; else "".
+        std::string playedLine(const CompileStatus& s)
+        {
+            if (s.playedStopped == 0)
+                return {};
+            const std::string first = s.playedErrors.substr(0, s.playedErrors.find('\n'));
+            const std::size_t at = first.find(": error: ");
+            return "The program that played before it stopped: " + (at == std::string::npos ? first : first.substr(at + 9)) + "\n";
+        }
+
+        // The line "What plays: " when nothing does (CompileStatus::silent).
+        std::string nothingPlays(const CompileStatus& s)
+        {
+            return s.program == 0 ? "nothing (no program has compiled yet)" : "nothing (the program that played stopped)";
         }
 
         std::string compileLine(const CompileStatus& s)
@@ -812,8 +842,8 @@ namespace playground
             if (s.ok)
                 return "compiled in " + number(std::round(s.ms)) + " ms and plays\n" + s.notes;
             if (s.stopped)                             // Compiler.h, "A program that stops"
-                return stopWords(s) + ":\n" + s.errors;
-            return "did not compile (the program before it plays on):\n" + s.errors + s.notes;
+                return stopWords(s) + ":\n" + s.errors + playedLine(s);
+            return "did not compile (" + failedWords(s, "the program before it plays on") + "):\n" + s.errors + s.notes + playedLine(s);
         }
 
         juce::var tool(const char* name, const char* description, juce::var properties,
@@ -2913,10 +2943,11 @@ namespace playground
         const Controls controls = host_.chatDials();
         const std::string dials = dialLines(controls, host_);
         std::string tail = "What plays: "
-                         + std::string(cir::sameProgram(running, d.files) ? "these files"
-                                       : !ab.empty()                       ? "a side of the user's A/B listening (below)"
-                                                                           : "an earlier version of the files (they "
-                                                                             "were edited since the last run)")
+                         + (status.silent                        ? nothingPlays(status)
+                            : cir::sameProgram(running, d.files) ? "these files"
+                            : !ab.empty()                        ? "a side of the user's A/B listening (below)"
+                                                                 : "an earlier version of the files (they were edited "
+                                                                   "since the last run)")
                          + (ab.empty() ? std::string() : "\n" + ab)
                          + "\nLast compile: " + compileLine(status) + "Dials of the program that plays:\n"
                          + dials + midiLines(controls, host_) + samplesLine(host_)
@@ -5744,13 +5775,14 @@ namespace playground
                                                        // (Compiler.h, "A program that stops")
             {
                 note("ran it: it stopped");
-                return "It compiled but " + stopWords(s) + ":\n" + capped(s.errors);
+                return "It compiled but " + stopWords(s) + ":\n" + capped(s.errors) + playedLine(s);
             }
             int errors = 0;
             for (std::size_t p = s.errors.find(": error:"); p != std::string::npos; p = s.errors.find(": error:", p + 1))
                 ++errors;
             note("ran it: " + std::to_string(std::max(errors, 1)) + " error" + (errors == 1 ? "" : "s"));
-            return "It did not compile; the program that played before plays on.\n" + capped(s.errors + s.notes);
+            return "It did not compile; " + failedWords(s, "the program that played before plays on") + ".\n"
+                 + capped(s.errors + s.notes) + playedLine(s);
         }
         if (name == "set_dial")
         {
@@ -6199,18 +6231,20 @@ namespace playground
         {
             const Draft d = host_.chatDraft();
             const Sources running = host_.chatRunning();
+            const CompileStatus status = host_.chatLastStatus();
             std::string out = "Files: ";
             for (std::size_t i = 0; i < d.files.size(); ++i)
                 out += (i == 0 ? "" : ", ") + d.files[i].name + " (" + std::to_string(lineCount(d.files[i].text))
                      + (lineCount(d.files[i].text) == 1 ? " line" : " lines") + (static_cast<int>(i) == d.active ? ", shown" : "") + ")";
             out += "\nWhat plays: ";
             const std::string ab = host_.chatAb();
-            out += cir::sameProgram(running, d.files) ? "these files\n"
+            out += status.silent                      ? nothingPlays(status) + "\n"
+                 : cir::sameProgram(running, d.files) ? "these files\n"
                  : !ab.empty()                         ? "a side of the user's A/B listening (below)\n"
                                                        : "an earlier version (the files were edited since the run)\n";
             if (!ab.empty())
                 out += ab + "\n";
-            out += "Last compile: " + compileLine(host_.chatLastStatus());
+            out += "Last compile: " + compileLine(status);
             const Controls controls = host_.chatDials();
             out += "Dials:\n" + dialLines(controls, host_) + midiLines(controls, host_) + samplesLine(host_);
             out += "CPU: " + number(std::round(host_.chatLoad() * 1000.0f) / 10.0) + "% of the audio thread's time "

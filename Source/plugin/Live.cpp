@@ -857,7 +857,8 @@ namespace playground
         const uint32_t noteOns = m1.noteOns - m0.noteOns, steals = m1.steals - m0.steals, dropped = m1.dropped - m0.dropped;
         // The voices the program plays at once: one while it was mono at every read (#pragma mono, its dial on).
         const int ofVoices = monoReads > 0 && polyReads == 0 ? 1 : Patch::kVoices;
-        const bool playsDraft = cir::sameProgram(host_.chatRunning(), host_.chatDraft().files);   // *@ lines aside
+        const bool silent = host_.chatLastStatus().silent;      // the program that played stopped: nothing plays
+        const bool playsDraft = !silent && cir::sameProgram(host_.chatRunning(), host_.chatDraft().files);   // *@ lines aside
         const auto racingMoved = [&] {                          // a racing wheel off rest at some time in the window
             for (const Seen& x : racing)
                 if (x.count > 0 && (x.lo != 0.0 || x.hi != 0.0))
@@ -977,6 +978,8 @@ namespace playground
                 al.add("clipped beyond +-4");
             o->setProperty("alerts", al);
             o->setProperty("plays_the_editors_files", playsDraft);
+            if (silent)
+                o->setProperty("nothing_plays", true);
             return juce::JSON::toString(root, true, 3).toStdString() + "\n";
         }
 
@@ -1136,7 +1139,8 @@ namespace playground
             out += a.empty() ? std::string("a voice dropped (above)") : a + " (the output guard)";
         }
         out += ".\n";
-        out += playsDraft ? "What plays is the editor's files.\n"
+        out += silent     ? "Nothing plays: the program that played stopped.\n"
+             : playsDraft ? "What plays is the editor's files.\n"
                           : "What plays is an earlier version of the files: they were edited since the last run.\n";
         return out;
     }

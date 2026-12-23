@@ -36,6 +36,17 @@
 // Shared had at the swap: those let go since get their noteOff (or at the pedal's going up), and the held ones a noteOff
 // and a noteOn as they start again.
 //
+// The host's stop. prepare(), with the audio stopped, leaves the program that plays as new, at whatever rate: its
+// instances and its Shared as init makes them (an effect's memory so silent: its delay lines, its circuits), and an
+// instrument's voices, keys and pedal gone, each voice with its stop() and each key's note with its noteOff first. A key
+// or a pedal down then is down no more: its release may never come, and it would start on the next program, take a mono
+// voice back or hold every later note. It is pressed again to sound. The other controllers and the Engine's own song
+// position stay where they were, and a program that has not played since its init ran is not made new again. The host's
+// reset (EventKind::reset: Processor::reset(), which a host may call while blocks run) is an instrument's: the pedal and
+// every key up, each voice's stop() when it had none, and every voice fading out as a stolen one does, over 2 ms (a
+// swap's old program's too). It allocates and waits for nothing. An effect's memory cannot be made new so (its init may
+// allocate, and may take long): prepare() does that.
+//
 // Mono (an instrument's; Patch.h). While the program that plays is mono (its #pragma mono, and the dial it names, if one,
 // not 0 at the note's sample: read at each note-on and note-off, so a switch takes effect at the next), the Engine keeps
 // the keys held in the order they were pressed and one voice sounds the newest. A note-on while that voice sounds, not
@@ -54,8 +65,8 @@
 // Host block before each call into it (start, stop, process, every part of a block), so a call reads the position of
 // its own first sample. An instrument's controllers (the mod wheel, pitch bend, aftertouch, a racing wheel's: wheelcc)
 // change at their events' offsets and stay until the next (restart() puts them at rest), and so does the sustain
-// pedal, which the Engine applies itself: a key let go while it is down keeps its voice until the pedal comes up,
-// which then stops it.
+// pedal (until prepare(), which puts it up), which the Engine applies itself: a key let go while it is down keeps its
+// voice until the pedal comes up, which then stops it.
 //
 // Dials. setControls() takes the dials' normalised values once a block (Controls.h: the host's P1 to P32, then the
 // panel's own dials). A real control glides to its new value over 20 ms, sample by sample, and while it moves the
@@ -103,7 +114,8 @@
 // gave the program others, setTaps' table, through Patch::tapOf), and so its shiftLights field (Patch::lightsTap: a
 // racing wheel's shift lights, which the Standalone reads), and publishes them (Meters) through a seqlock, which the
 // editor reads at its frame rate. While someone reads them (readers(): an editor shown, which lets go while its window is minimised or hidden,
-// Panel.h; a tool that listens; addReader), it also measures what came in (an effect's input) and what goes out (each
+// Panel.h; a tool that listens; addReader), it also measures what came in (an effect's input, as the program gets it:
+// what is not finite as 0, and within +-1e6) and what goes out (each
 // side's peak and energy in lanes, Levels.h), and keeps the last kScopeLength samples of each for the scopes; with no
 // reader the levels read 0 and the scopes stand still, which saves an effect about as much as a light program
 // costs. A reader that comes finds the levels from the next block on (its first block's own) and the scopes silent
@@ -144,8 +156,9 @@
 // else from what its instances held since the swap, gliding (no snap, and no glide advanced twice in a block): an
 // instrument's from the part's end, an effect's from the next block. stops() counts the stops of the program that
 // plays, and lastStop() says the newest: the program, the call, the bounds check that failed (if one did), the sample
-// (from prepare()) and whether the Engine went back. A stopped program plays no more, even across prepare() (restart()
-// makes it as new: a render's).
+// (from prepare()) and whether the Engine went back. hasStopped() says whether a program is one of the last to have
+// stopped, one going out included. A stopped program plays no more, even across prepare() (restart() makes it as new: a
+// render's).
 //
 // Flush-to-zero. process() runs in it (fsdsp::ScopedFtz), the mode the programs are compiled for, whoever calls it:
 // the audio thread has it already; an offline render (Measure, the chat's tools) would otherwise make FMinus set and
@@ -227,7 +240,7 @@ namespace playground
         Engine& operator=(const Engine&) = delete;
 
         // While the audio thread is stopped. A program waiting is taken at once, without a fade, and the one playing
-        // starts again at the new rate (its instances as new).
+        // starts again as new, no key held (above, "The host's stop").
         void prepare(double sampleRate, int maxBlockSize);
         // Offline only (the audio thread stopped, as for prepare()): everything as new (no key held), the program that
         // plays too (Patch::reset: its instances and its module Shared's, end and init run), at the same rate and
@@ -332,6 +345,9 @@ namespace playground
         };
         uint64_t stops() const noexcept { return stops_.load(std::memory_order_acquire); }
         bool lastStop(Stopped& out) const noexcept { return stopped_.read(out); }   // false while published: again
+        // Whether `program` is one of the last few whose Patch stopped, as it played or as it went out: the newest stop
+        // alone may be another's.
+        bool hasStopped(uint64_t program) const noexcept;
         // The program that plays with no swap under way as of the last block (0: none, or a swap), when the last block
         // began and ended (the steady clock's nanoseconds: a start after the end is a block under way, which a call that
         // runs past its budget makes long) and how long it was (seconds): what the compiler waits on.
@@ -499,6 +515,7 @@ namespace playground
         void resumeHeld() noexcept;
         void resumeGlides(int from) noexcept;
         void noteStop(int at, bool reverted) noexcept;
+        void noteStopped(const Patch& p) noexcept;    // p, stopped, among hasStopped()'s
         // A voice let go at the absolute sample `at`: one of current_, its instance missed calls if a window was open; one
         // of old_ that has had no stop(), its stop() is owed (unstopped_).
         void freeVoice(Voice& v, uint64_t at) noexcept;
@@ -514,6 +531,7 @@ namespace playground
         void noteOn(int key, float velocity) noexcept;   // the player's: the key held, then playNote
         void noteOff(int key) noexcept;
         void allNotesOff() noexcept;
+        void silence() noexcept;                      // the host's reset (above, "The host's stop")
         // A note begun on current_ (the player's, or a held key's started again): its Shared's noteOn, then its voice,
         // by the voices' rules or mono's (below); startVoice() the voices' rules alone (the key's own voice stopped, a
         // steal, the quietest cut), the note started on an instance of its own.
@@ -581,6 +599,8 @@ namespace playground
         Patch* old_ = nullptr;                        // fading out, or waiting for retired_ to empty
         Patch* hold_ = nullptr;                       // done, waiting for retired_ to empty
 
+        bool played_ = false;                         // process() ran since the program's init did, or prepare()
+
         float fs_ = 48000.0f;
         std::atomic<float> rate_{ 48000.0f };
         int maxBlock_ = 0;
@@ -615,7 +635,7 @@ namespace playground
         // first calls: their generation (0 while every bound switch is at its default, where init leaves an instance;
         // else a new one at each change), the end of the window their ramp takes (absolute samples below switchUntil_),
         // and each instance's: the generation its last calls gave it (0 for a fresh program's; kSwitchesUnknown for an
-        // instance kept across prepare(), or let go while a ramp's window was open).
+        // instance of a program gone back to, or let go while a ramp's window was open).
         static constexpr uint64_t kSwitchesUnknown = ~uint64_t{ 0 };
         uint64_t switchGen_ = 0;
         uint64_t switchCount_ = 0;
@@ -668,6 +688,7 @@ namespace playground
         std::atomic<int> largestBlock_{ 0 };
         fsdsp::Seqlock<Stopped> stopped_;
         std::atomic<uint64_t> stops_{ 0 };
+        std::array<std::atomic<uint64_t>, 8> stoppedIds_{};   // the last programs that stopped, the newest first
         std::atomic<uint64_t> revertible_{ 0 };
         std::atomic<uint64_t> settled_{ 0 };
         std::atomic<int64_t> blockStartNs_{ 0 }, blockNs_{ 0 };

@@ -73,7 +73,8 @@
 //                back to from a program that stopped with the switch at 1 (Engine.h), the switch then put back to its
 //                default while no note sounds: the next note's is there; gone back to with the switch on its way (its
 //                ramp begun before the swap, or in it), the instance still sounding goes on a step a tick; a NaN planted
-//                in a carried field is cleared by the circuit's guard and the switch stays at 1
+//                in a carried field is cleared by the circuit's guard and the switch stays at 1; the host preparing again
+//                with the switch and the pot off their defaults: the same bits as the first time
 // and the plugin's self-test (dsp/SelfTester.h, Compiler.h's "The self-test"), a Compiler offering to an Engine played
 // in blocks of 256, on AutoClipper.h's netlists (no assertion is on time; every wait has a deadline, and a wait for a
 // self-test's work a limit in its work, untilWorked: the CPU the other threads spend, and the probe's deadline):
@@ -1103,6 +1104,18 @@ namespace
                             static_cast<unsigned long long>(fresh.engine().circuitCalls()));
                 P.eq("switch.fresh_at_position", fieldOf(fresh.engine(), "clip.sw_S1", 0) == 1.0
                                                      && static_cast<int>(fresh.engine().circuitCalls()) == want ? 1 : 0, 1);
+            }
+            {
+                // the host preparing again: the circuit's state and its switch as new, its first calls again
+                probe::Rig again(kFs, 256);
+                again.load(sw);
+                again.norm()[0] = 0.8f;
+                again.norm()[1] = 1.0f;
+                const probe::Stereo firstTime = again.run(input(second / 4), 256, note);
+                again.engine().prepare(kFs, 256);
+                const probe::Stereo secondTime = again.run(input(second / 4), 256, note);
+                P.eq("switch.prepared_again_same_bits", probe::sameBits(firstTime.l, secondTime.l) && probe::sameBits(firstTime.r, secondTime.r)
+                                                            && probe::rmsDb(firstTime.l, 0, firstTime.size()) > -60.0 ? 1 : 0, 1);
             }
             {
                 // A ramp's worth of first calls only for an instance whose switch is not where the dial is: a program's

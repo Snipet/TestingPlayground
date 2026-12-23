@@ -78,6 +78,13 @@ namespace playground
         }
         sharedKeys_.fill(kKeyOff);
         oldSharedKeys_.fill(kKeyOff);
+        // No key or pedal down either: their release may come while the plugin is stopped, and so never (Engine.h, "The
+        // host's stop").
+        held_.fill(false);
+        heldVelocity_.fill(0.0f);
+        pressed_.fill(0);
+        presses_ = 0;
+        host_.sustain = false;
         fs_ = sampleRate > 0.0 ? static_cast<float>(sampleRate) : 48000.0f;
         rate_.store(fs_, std::memory_order_relaxed);
         maxBlock_ = std::max(1, maxBlockSize);
@@ -96,7 +103,6 @@ namespace playground
         forgetProbes();
         // The audio thread is stopped: a waiting program plays from the first block, without a fade, and the ones it
         // replaces (and what it handed back) go now.
-        bool fresh = false;                          // current_'s instances as init left them
         if (Patch* next = pending_.exchange(nullptr, std::memory_order_acq_rel); next != nullptr)
         {
             pendingProgram_.store(0, std::memory_order_release);   // (offer() waits for prepare's lock)
@@ -105,7 +111,7 @@ namespace playground
             delete current_;
             current_ = next;
             old_ = nullptr;
-            fresh = true;
+            played_ = false;                         // its instances as init left them
             stopNoted_ = false;
             exitCur_ = {};
         }
@@ -141,40 +147,34 @@ namespace playground
         voices_ = {};                                // (their stop() came first, above)
         clock_ = 0;
         voiceEndedAt_ = kNever;
-        // A stopped program stays stopped (Engine.h, "A program that stops"): never made new here.
-        if (current_ != nullptr && current_->rate() != fs_ && current_->stopped() == Patch::Method::none)
-        {
+        // The program starts as new (Engine.h, "The host's stop"): at another rate, or once it has played since its init
+        // ran (so a host that prepares again and again between two blocks runs init once). A stopped program stays
+        // stopped (Engine.h, "A program that stops"): never made new here.
+        if (current_ != nullptr && (played_ || current_->rate() != fs_) && current_->stopped() == Patch::Method::none)
             current_->reset(fs_);
-            fresh = true;
-        }
+        played_ = false;
         // The circuit dials: a window's ticks at this rate (a switch's ramp, ceil(0.02 rate / kGrid), and one more); no
-        // window open, every instance to be called before its first process (its switches where init left them, or
-        // unknown when the instances played before).
+        // window open, every instance to be called before its first process (its switches where init left them).
         circuitTicks_ = static_cast<int>(std::ceil(0.02 * static_cast<double>(fs_) / kGrid)) + 1;
         circuitUntil_ = switchUntil_ = 0;
         effectCalledAt_ = kNever;
         instanceGen_.fill(0);
-        instanceSwitch_.fill(fresh ? 0 : kSwitchesUnknown);
+        instanceSwitch_.fill(0);
         fedPatch_ = nullptr;                         // the next block snaps the dials
         load_.store(0.0f, std::memory_order_relaxed);
     }
 
     void Engine::restart()
     {
-        prepare(fs_, maxBlock_);
-        host_ = HostBlock{};                         // the wheels, the pedal and the song's position at rest, as new
+        prepare(fs_, maxBlock_);                     // the program as new, no key held
+        host_ = HostBlock{};                         // the wheels and the song's position at rest, as new
         wheel14_ = { wheelcc::kCentre, 0, 0, 0 };
-        held_.fill(false);                           // no key held (a mono program's note-off reads them: Engine.h, "Mono")
-        heldVelocity_.fill(0.0f);
-        pressed_.fill(0);
-        presses_ = 0;
         beat_ = 0.0;
         bpm_ = 120.0;
         running_ = true;
         const std::lock_guard<std::mutex> lock(mutex_);
-        if (current_ != nullptr)
+        if (current_ != nullptr && current_->stopped() != Patch::Method::none)
             current_->reset(fs_);                    // a stopped one too: a render's program as new
-        instanceSwitch_.fill(0);                     // init's switches
         stopNoted_ = false;
         exitCur_ = {};
     }
@@ -723,6 +723,7 @@ namespace playground
                 exitOld_.r = heldSample(right[n - 1]);
                 return;
             }
+            noteStopped(*old_);
         }
         exitEffect(exitOld_, left, right, n);
     }
@@ -758,6 +759,7 @@ namespace playground
         if (!v.exiting)
         {
             v.exiting = true;
+            noteStopped(*v.patch);                   // (a program going out has no noteStop)
             const float fall = v.gain / static_cast<float>(std::max(swapFade_, 1));
             v.fall = v.fading ? std::max(v.fall, fall) : fall;   // a steal's quicker fade keeps its pace
             v.fading = true;
@@ -774,8 +776,27 @@ namespace playground
             freeVoice(v, clock_ + static_cast<uint64_t>(from + len));   // no stop(): its program plays no more
     }
 
+    void Engine::noteStopped(const Patch& p) noexcept
+    {
+        // The audio thread's alone writes: the newest first, the older ones after it.
+        if (p.program() == 0 || hasStopped(p.program()))
+            return;
+        for (std::size_t k = stoppedIds_.size() - 1; k > 0; --k)
+            stoppedIds_[k].store(stoppedIds_[k - 1].load(std::memory_order_relaxed), std::memory_order_release);
+        stoppedIds_[0].store(p.program(), std::memory_order_release);
+    }
+
+    bool Engine::hasStopped(uint64_t program) const noexcept
+    {
+        // From the newest on, the way they move: one that moves on meanwhile is met at its next place.
+        return program != 0 && std::any_of(stoppedIds_.begin(), stoppedIds_.end(), [program](const std::atomic<uint64_t>& id) {
+                   return id.load(std::memory_order_acquire) == program;
+               });
+    }
+
     void Engine::noteStop(int at, bool reverted) noexcept
     {
+        noteStopped(*current_);
         Stopped s;
         s.program = current_->program();
         s.call = current_->stopped();
@@ -902,6 +923,7 @@ namespace playground
         const fsdsp::ScopedFtz ftz;                  // the programs' mode, offline too (Engine.h)
         if (numChannels <= 0 || channels == nullptr)
             return;
+        played_ = true;                              // prepare() makes the program as new
         const int n = std::min(numSamples, maxBlock_);
         if (maxBlock_ == 0 || n <= 0)
         {
@@ -925,6 +947,8 @@ namespace playground
                         noteOff(e.note);
                     else if (e.kind == EventKind::allNotesOff)
                         allNotesOff();
+                    else if (e.kind == EventKind::reset)
+                        silence();
                     else
                         controller(e);
                 }
@@ -939,6 +963,11 @@ namespace playground
         glideControls(n);
         updateFrozen();
         applyProbes();
+        // An effect's input as its program gets it, the meters' too: what is not finite as 0, and within +-1e6, so that no
+        // level or scope of a block overflows (an RMS or a spectrum's point at infinity would never fall again).
+        if constexpr (!kInstrument)
+            for (int c = 0; c < std::min(numChannels, 2); ++c)
+                fsdsp::sanitize(channels[c], channels[c], n);
         const bool metering = readers_.load(std::memory_order_relaxed) > 0;
         if (metering && !metering_)                  // a reader came: the levels start again, the scopes from silence
         {
@@ -1467,10 +1496,7 @@ namespace playground
     {
         float* left = channels[0];
         float* right = numChannels > 1 ? channels[1] : mono_.data();
-        fsdsp::sanitize(left, left, n);
-        if (numChannels > 1)
-            fsdsp::sanitize(right, right, n);
-        else
+        if (numChannels <= 1)                        // (sanitised: process())
             std::copy(left, left + n, mono_.data());
 
         if (current_ == nullptr)
@@ -1560,6 +1586,8 @@ namespace playground
                 noteOff(e.note);
             else if (e.kind == EventKind::allNotesOff)
                 allNotesOff();
+            else if (e.kind == EventKind::reset)
+                silence();
             else
                 controller(e);
             stopCheck(at, at);                       // a start() or stop() that ran past its budget
@@ -1980,6 +2008,21 @@ namespace playground
                 current_->stop(v.instance);
                 v.released = true;
                 v.pedal = false;
+            }
+    }
+
+    void Engine::silence() noexcept
+    {
+        // The pedal up first (the keys it held end), then every key; then what sounds goes as a stolen voice does, a
+        // swap's old program's voices too (sooner than their swap's fade, when that has longer to go).
+        controller({ 0, EventKind::controller, 64, 0.0f });
+        allNotesOff();
+        for (Voice& v : voices_)
+            if (v.patch != nullptr)
+            {
+                const float fall = v.gain / static_cast<float>(stealFade_);
+                v.fall = v.fading ? std::max(v.fall, fall) : fall;
+                v.fading = true;
             }
     }
 

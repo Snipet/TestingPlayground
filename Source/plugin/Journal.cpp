@@ -376,15 +376,17 @@ namespace playground
             const std::string first = s.errors.substr(0, s.errors.find('\n'));
             const std::size_t at = first.find(": error: ");
             return "ran it: it stopped (" + (at == std::string::npos ? first : first.substr(at + 9)) + "); "
-                 + (s.program == s.stoppedProgram ? "nothing plays"
-                    : !s.restored.empty()          ? "the program before plays again"
-                                                   : "the program before plays on");
+                 + (s.silent || s.program == s.stoppedProgram ? "nothing plays"
+                    : !s.restored.empty()                      ? "the program before plays again"
+                                                               : "the program before plays on");
         }
         int errors = 0;
         for (std::size_t p = s.errors.find(": error:"); p != std::string::npos; p = s.errors.find(": error:", p + 1))
             ++errors;
         return "ran it: it did not compile (" + std::to_string(std::max(errors, 1)) + (errors > 1 ? " errors" : " error")
-             + "; the program before plays on)";
+             + (s.silent             ? "; nothing plays)"
+                : s.restored.empty() ? "; the program before plays on)"
+                                     : "; an earlier program plays again)");
     }
 
     // ---- GesturePort ---------------------------------------------------------------------------------------------------
