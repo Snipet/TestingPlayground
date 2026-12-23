@@ -22,7 +22,7 @@
 #                       x / 0 is 0 and x % 0 is x, the least int / -1 itself and % -1 0 (x86-64's trap)
 #   ir/Types.cpp        a float or a double made an int is the nearest int when it is out of an int's range, and 0 for a
 #                       NaN, as arm64's instruction has it, on every machine and in the frozen copy, whose dials the
-#                       optimiser folds
+#                       optimiser folds (elsewhere than on arm64 by selects, which a loop's vectors take)
 #   ir/Effects.cpp      the check of a nonblocking call looks into each function once, not once a path to it
 include_guard(GLOBAL)
 
@@ -232,8 +232,11 @@ fp_fminus_fix(ir/Types.cpp "a float made an int defined for every value: its hea
 #include <llvm/ADT/APSInt.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/Intrinsics.h>
+#include <llvm/TargetParser/Host.h>
+#include <llvm/TargetParser/Triple.h>
 
 #include <cstdint>
+#include <limits>
 ]==])
 fp_fminus_fix(ir/Types.cpp "a float made an int defined for every value: what it gives" [==[
     // C's implicit conversions, and OpenCL C's for vectors. Between scalars: a bool is 0 or 1 as an int, a float or a
@@ -248,7 +251,11 @@ fp_fminus_fix(ir/Types.cpp "a float made an int defined for every value: what it
         // poison there: where one folds (a frozen parameter at 0 in `(int)(1000.0f / hz[0])`), a branch on it is
         // undefined too, and the optimiser deletes it with all that follows, so a call would run on past the
         // function's end.
-        llvm::Value* truncated(llvm::IRBuilderBase& builder, llvm::Value* value)
+        // On arm64 it is llvm.fptosi.sat, that one instruction. On another target selects take the fptosi where it is
+        // defined and the answer above where it is not: the optimiser drops the ones a value cannot need (after
+        // `fmaxf(x, 1)` it is no NaN, nor under the least int) and vectorises the rest. x86-64 has no instruction for
+        // llvm.fptosi.sat, and LLVM takes a vector of them there a lane at a time: a loop, five to six times as long.
+        llvm::Value* truncated(llvm::IRBuilderBase& builder, llvm::Value* value, bool arm64)
         {
             if (const auto* constant = llvm::dyn_cast<llvm::ConstantFP>(value))
             {
@@ -258,7 +265,17 @@ fp_fminus_fix(ir/Types.cpp "a float made an int defined for every value: what it
                 return builder.getInt(integer);
             }
             llvm::Type* types[] = {builder.getInt32Ty(), value->getType()};
-            return builder.CreateIntrinsic(llvm::Intrinsic::fptosi_sat, types, {value}, {}, "conv");
+            if (arm64)
+                return builder.CreateIntrinsic(llvm::Intrinsic::fptosi_sat, types, {value}, {}, "conv");
+            using Int = std::numeric_limits<std::int32_t>;
+            llvm::Constant* past = llvm::ConstantFP::get(value->getType(), 2147483648.0);   // 2^31, exact as either
+            llvm::Constant* least = llvm::ConstantFP::get(value->getType(), -2147483648.0);
+            llvm::Value* result =
+                builder.CreateSelect(builder.CreateFCmpULT(value, past), builder.CreateFPToSI(value, types[0]),
+                                     builder.getInt32(Int::max()));
+            result = builder.CreateSelect(builder.CreateFCmpOGE(value, least), result,
+                                          llvm::ConstantInt::getSigned(types[0], Int::min()));
+            return builder.CreateSelect(builder.CreateFCmpORD(value, value), result, builder.getInt32(0), "conv");
         }
     } // namespace
 
@@ -274,8 +291,12 @@ fp_fminus_fix(ir/Types.cpp "a float made an int defined for every value" [==[
                                     : builder_.CreateZExt(value.ir, typeOf(type), "conv");
 ]==] [==[
             if (type == ast::Type::Int && fromFloating)
-                return atTopLevel() ? builder_.CreateFPToSI(value.ir, typeOf(type), "conv")
-                                    : truncated(builder_, value.ir);
+            {
+                if (atTopLevel())
+                    return builder_.CreateFPToSI(value.ir, typeOf(type), "conv");
+                const llvm::Triple triple(targetTriple_.empty() ? llvm::sys::getProcessTriple() : targetTriple_);
+                return truncated(builder_, value.ir, triple.isAArch64());
+            }
             if (type == ast::Type::Int)
                 return builder_.CreateZExt(value.ir, typeOf(type), "conv");
 ]==])

@@ -16,7 +16,8 @@
 //            constants the optimiser folds) the same samples as the program, no stop, and no `unreachable` left in either
 //            one's IR (code the optimiser took for impossible, which a call would run off the end of)
 //   REFUSED  a constant of the top level that divides by 0, or is out of an int's range, stays the error it was
-//   COST     a divisor written in the program (not 0 or -1) is one plain division in the IR: no test of it
+//   COST     a divisor written in the program (not 0 or -1) is one plain division in the IR: no test of it; a loop that
+//            makes floats ints runs on vectors, in the program and in its frozen copy
 #include "Probe.h"
 
 #include "Rig.h"
@@ -227,6 +228,20 @@ PROBE(dsp, defined)
         const std::string body = at == std::string::npos ? std::string() : r.ir.lowered.substr(at, r.ir.lowered.find("\n}", at) - at);
         P.eq("cost.divided", body.find("sdiv i32") != std::string::npos && body.find("srem i32") != std::string::npos ? 1 : 0, 1);
         P.eq("cost.no_test", !body.empty() && body.find("icmp") == std::string::npos && body.find("select") == std::string::npos ? 1 : 0, 1);
+    }
+    {
+        // `(int)` of a vector of floats, in the form each machine has instructions for (Types.cpp's truncated()).
+#if defined(__aarch64__) || defined(_M_ARM64)
+        const std::string onVectors = "@llvm.fptosi.sat.v";
+#else
+        const std::string onVectors = "= fptosi <";
+#endif
+        const std::string source = program({}, {}, "y = 0; } for (int i = 0; i < n; ++i) { left[i] = (float)(int)(left[i] * 128);");
+        const pg::Patch::Result r = pg::Patch::compile(pg::singleFile(source), static_cast<float>(kFs), true);
+        std::string frozenIr, why;
+        const bool printed = r.patch != nullptr && pg::Patch::frozenIr(r.patch->recipe(), {}, frozenIr, why);
+        P.eq("cost.to_int_vectors", r.ir.optimised.find(onVectors) != std::string::npos ? 1 : 0, 1);
+        P.eq("cost.to_int_vectors_frozen", printed && frozenIr.find(onVectors) != std::string::npos ? 1 : 0, 1);
     }
     return P.finish();
 }
