@@ -200,7 +200,8 @@ namespace playground
                 "written). While no voice sounds, playing runs a method of Shared or Host on their copy and refuses the "
                 "voice's; it refuses a state that holds a pointer that is not null (a block init allocated: the copy would "
                 "share it). The loop budget and the bounds checks apply: a loop that "
-                "never ends stops after about a second, saying so, and an index past an array names the access. The result "
+                "never ends stops after about a second, saying so, and an index past an array names the access; a recursion "
+                "deeper than the thread's stack is not stopped and ends the host, so give one a small depth. The result "
                 "says what it ran on, what it returned, each array after the call and the fields a method changed. To call "
                 "several methods in a row on one instance (start, then process), write a method that calls them, and call "
                 "that." },

@@ -195,7 +195,11 @@
 // most the budget, FMinus's atomic min), so a call with a region may run its threads' count times as long. init and
 // end (each instance's, and Shared's) run off the audio thread with kInitBudget each (2^32: about a second of a
 // core's work). dsp.budget measures what the checks cost (README, "A loop that never ends"); the frozen copy keeps
-// them.
+// them. With the budget FMinus does not assume that a loop ends, nor that an int never overflows (it wraps:
+// cmake/FMinusFixes.cmake), so a loop the optimiser can prove endless, or one that steps past its end, stays one, and is
+// counted. What the budget cannot stop is a recursion deeper than the thread's stack: each call counts one, but takes
+// stack too, which runs out first (a few thousand calls on 512 KB), as it does for a local array larger than it, and
+// either ends the host.
 //
 // A call that runs past its budget stops the Patch (stopped(): the call it was). The instances are left as the stopped
 // call's optimised code left them, which need be no point of the source (a ring's index past its end), so the Patch

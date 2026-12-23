@@ -362,6 +362,7 @@ foreach(_t FMinus::FMinus FMinus::Runtime)
     message(FATAL_ERROR "${PROJECT_NAME}: FMinus at ${_fp_fminus_dir} defines no ${_t}")
   endif()
 endforeach()
+include("${CMAKE_CURRENT_LIST_DIR}/FMinusFixes.cmake")     # this repository's changes to it at the pin, in copies
 string(APPEND _fp_deps_txt "FMinus\t-\t${_fp_fminus_commit}\t${_fp_fminus_dir}\n")
 string(APPEND _fp_deps_txt "FMinus/LLVM\t${FP_FMINUS_LLVM}\t-\t${_fp_llvm}\n")
 

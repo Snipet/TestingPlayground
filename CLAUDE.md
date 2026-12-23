@@ -52,6 +52,7 @@ FunkPluginTemplate are carried over by hand (`Source/plugin`, `Source/editor`, t
 | --- | --- | --- |
 | `products/<key>.cmake` | a product's identity: name, kind (`effect.cmake` an effect, `synth.cmake` an instrument), version, company, codes, bundle id, environment and Objective-C prefixes | `scripts/plugin.py` reads and rewrites them; the plugin code stays unique among the user's plugins; nothing else names a product |
 | `cmake/Deps.cmake` | the pins: JUCE, bgfx, FunkGui (v0.27.0: the TextEditor and its code-editor hooks, resizable Panels, custom shaders, images, several editors in one host, GPU pictures, Windows on Direct3D 11, unchanged frames left undrawn and each editor its own cadence, the TextEditor's kept spans, shader checks off the message thread, custom-shader textures, menus in the canvas's style, each frame shown as soon as it is drawn, primitives drawn as instances, custom shaders under Direct3D 11, a press's button and a trackpad's pinch for a Panel, the scrolling constants (`funkgui::scroll`), `version()` and `gpuInfo()`), FMinus (a commit) | move a pin's tag, commit and version together |
+| `cmake/FMinusFixes.cmake` | the changes to FMinus this repository needs before a pin has them: at configure each source file concerned is copied into the build with them made, and FMinus's library compiles the copy; its checkout is never edited, and a `FETCHCONTENT_SOURCE_DIR_FMINUS` tree is built as it is, without them | a fix names the exact text it replaces, once in the file, or the configure stops: a pin moved past one drops it, or makes it again; each is checked by a probe (`dsp.budget` ENDLESS, `dsp.defined`, `fminus.contract` CHAIN) |
 | `cmake/Probes.cmake` | each product's probe executable and tests (`fp_add_probes`), the lints once (`fp_add_lints`) | test names `<key>:<layer>.<name>`, labels `probe`, `<layer>`, `<key>` |
 | `cmake/Installer.cmake` | the installer (`fp_add_installer`, after every product): its name (the products' names' common start, else the first's; `FP_PROJECT_NAME`, `FP_INSTALLER_NAME`, in the cache for `scripts/package.sh`), the generated `Installer.h`, the payload's `payload.json`, the app (target `Installer`), its payload (`installer_payload`: `cmake/InstallerPayload.cmake` clones every product's bundles and extension into the app, `ditto --clone`, then signs the app again, ad hoc) and its probes (`Installer_probes`: `Tools/probes/installer/`, tests `installer.<name>`, once); on Windows "<Project> Installer.exe" with `payload\` beside it (`InstallerPayload.cmake` copies each product's VST3 bundle, its Standalone's folder and its .mcpb, the build's .pdb, .ilk, .exp and .lib left out), nothing signed, the app and its probes on UTF-8 as their code page (`Source/installer/Utf8.manifest`) | built by every build (the clones cost nothing on APFS); the installer takes the first product's company, version, bundle id (`.installer` after it) and kind's icon |
 | `Source/fsdsp/core/**` | FSynth's DSP core, vendored (`SEED.tsv`) | do not edit casually: `scripts/sync-dsp-core.sh` refuses to overwrite edits |
@@ -92,7 +93,7 @@ place (its `products/<key>.cmake`, and its names in the docs).
   `linux-release-build`), in `build-linux-<preset>`, with clang and lld, on an X display that runs a window manager
   (with `$DISPLAY` unset the menus' pictures are skipped, saying so; a bare X server ends the process: "Linux" below).
 - `cmake --workflow --preset dev-verify`: configure, build (both products' Standalone, AU, VST3, MCP server, headless
-  renderer and probes, and the installer) and run every test in `build-dev`: each of the 84 probes once for each product
+  renderer and probes, and the installer) and run every test in `build-dev`: each of the 85 probes once for each product
   (`effect:fminus.examples`, `synth:fminus.examples`, ...), and the lints (`lint.layers`, `lint.changelog`, ...) and
   the installer's probes once
   (`installer.engine`, `installer.gui`: `build-dev/probe-out/installer/gui.installer*.png`, look at them after any
@@ -858,6 +859,13 @@ place (its `products/<key>.cmake`, and its names in the docs).
   is the compiler thread's (`checkStops`: the status, `stopped`, and `previous_`, the last program of other files that
   played, compiled again with its pins and played). A program that stopped is never gone back to, refined or frozen.
   `dsp.budget` checks it all.
+- **Nothing a program does to an int is undefined** (`cmake/FMinusFixes.cmake`; README, "An int's numbers"), nor is a
+  loop that never ends: what LLVM may take for impossible it deletes, and the call runs on past the function's code, in
+  the host. So no `llvm.loop.mustprogress` and no `nsw` under the loop budget, `/` and `%` and a float made an int
+  defined for every operand, in every compile alike (the frozen copy's dials are constants, which the optimiser folds: a
+  `1000 / dial` at 0 is infinite there at compile time). A new construct of FMinus's, or a pin moved, is looked at for the
+  same: `dsp.defined` and `dsp.budget` count the `unreachable`s left in the IR. What stays the program's own to get
+  right: a pointer, a recursion deeper than the thread's stack, a local array larger than it.
 - **The bounds checks** (Patch.h's "Bounds checks"): every compile that plays as the program is written (compile()'s
   second pass: RUN's, a refine's, every tool's render; and ir()) has FMinus's `Options::boundsCheck`; the frozen copy
   (freeze(), frozenIr()) never has (`frozenOptions`: the build that plays at full speed, a compile the freezer makes
@@ -2192,7 +2200,7 @@ place (its `products/<key>.cmake`, and its names in the docs).
   notes and before `kChatOnly`: the contract of this kind, the language, the DSP numbers and pitfalls, the library a
   line a file; MCP's alone, never in the chat's prompt; a guide.md from before it has none), all. A heading
   renamed in ChatPrompt.cpp is a part lost: `plugin.mcp` GUIDE fails. Its start is at most 9,200 tokens for the synth
-  and 8,100 for the effect (bytes / 4: 8,937 and 7,753 now; `plugin.mcp` prints them).
+  and 8,100 for the effect (bytes / 4: 8,982 and 7,798 now; `plugin.mcp` prints them).
 - **The GUI sandbox** (`gui_sandbox`, the server's own tool, `mcp/Main.cpp`; its helper `<Name>GuiSandbox`,
   `Source/sandbox/`): Claude Desktop designs a panel.gui and sees it drawn as the plugin's PANEL view draws it, with no
   plugin open and nothing of an open one touched until the user asks to apply it. Its rules:
