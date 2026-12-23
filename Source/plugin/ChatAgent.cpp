@@ -6108,7 +6108,7 @@ namespace playground
             if (dropped)
                 out += "Claude Desktop stopped this call, so the dials are left exactly as they were (set_dial sets the "
                        "values above).";
-            else if (apply && t.bestScore < t.startScore)
+            else if (apply && t.improved)
             {
                 // It tuned the editor's files; the dials are the program's that plays: a dial it lacks (the files not run
                 // since one was added or renamed) is named, with its value, never counted as set.

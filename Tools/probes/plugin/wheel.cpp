@@ -39,7 +39,8 @@
 //             change, as the wheel sends them, read as host->buttons at their times, the same bits in blocks of 333,
 //             a mark a move naming the buttons down; a fraction and a 25th bit refused, "buttons" written back; bit 17
 //             the start key, as the wheel plays it: note 36 at velocity 100 after its press's control changes, its
-//             note-off after its release's, a second voice meanwhile, measure_output's report then a phrase's
+//             note-off after its release's, a second voice meanwhile, measure_output's report then a phrase's; let go at
+//             the moment it was pressed, its note-off a sample after its note-on, and pressed again there, held
 //   DRIVER    plugin/WheelDriver.h's decisions over a fake transport whose devices record what they are sent:
 //     READ      on, a G29 in its own mode: 900 degrees, then the spring, then read; the first flush takes only values
 //               a report carried (the seed rule: IOKit's zeros before any report, a pedal pressed, the steering left and
@@ -597,19 +598,30 @@ PROBE(plugin, wheel)
             pg::measure::Request others;
             others.wheels.push_back({ pg::measure::Wheel::buttons, 0.1, static_cast<float>(pg::measure::kMaxButtons - bit17) });
             P.eq("scenario.start_key_read", readStart && start.startKey() && !others.startKey() ? 1 : 0, 1);
-            std::string played;
-            const pg::measure::Timeline startPlan = buttons.timeline(start);
-            for (const auto& [sample, e] : startPlan.events)
-            {
-                const std::string when = std::to_string(sample) + ":";
-                if (e.kind == pg::EventKind::controller && e.note >= pg::wheelcc::kButtons && e.note < pg::wheelcc::kButtons + pg::wheelcc::kButtonCcs)
-                    played += (played.empty() ? "" : " ") + when + std::to_string(e.note) + "=" + std::to_string(static_cast<int>(e.velocity * 127.0f + 0.5f));
-                else if (e.kind == pg::EventKind::noteOn && e.note != 60)
-                    played += (played.empty() ? "" : " ") + when + "on" + std::to_string(e.note) + "@" + std::to_string(static_cast<int>(e.velocity * 127.0f + 0.5f));
-                else if (e.kind == pg::EventKind::noteOff && e.note != 60)
-                    played += (played.empty() ? "" : " ") + when + "off" + std::to_string(e.note);
-            }
-            same(P, "scenario.start_key_sent", played, "4800:21=16 4800:23=8 4800:on36@100 9600:23=0 9600:off36 14400:21=0");
+            const auto playedOf = [&](const pg::measure::Request& r) {
+                std::string played;
+                const pg::measure::Timeline plan = buttons.timeline(r);
+                for (const auto& [sample, e] : plan.events)
+                {
+                    const std::string when = std::to_string(sample) + ":";
+                    if (e.kind == pg::EventKind::controller && e.note >= pg::wheelcc::kButtons && e.note < pg::wheelcc::kButtons + pg::wheelcc::kButtonCcs)
+                        played += (played.empty() ? "" : " ") + when + std::to_string(e.note) + "=" + std::to_string(static_cast<int>(e.velocity * 127.0f + 0.5f));
+                    else if (e.kind == pg::EventKind::noteOn && e.note != 60)
+                        played += (played.empty() ? "" : " ") + when + "on" + std::to_string(e.note) + "@" + std::to_string(static_cast<int>(e.velocity * 127.0f + 0.5f));
+                    else if (e.kind == pg::EventKind::noteOff && e.note != 60)
+                        played += (played.empty() ? "" : " ") + when + "off" + std::to_string(e.note);
+                }
+                return played;
+            };
+            same(P, "scenario.start_key_sent", playedOf(start), "4800:21=16 4800:23=8 4800:on36@100 9600:23=0 9600:off36 14400:21=0");
+            // Pressed and let go at one moment: a note of a sample. Pressed again there too: that press is held.
+            pg::measure::Request tap;
+            tap.notes = { 60 };
+            tap.holdSeconds = 0.2f;
+            tap.wheels = { { pg::measure::Wheel::buttons, 0.1, static_cast<float>(bit17) }, { pg::measure::Wheel::buttons, 0.1, 0.0f } };
+            same(P, "scenario.start_key_tapped", playedOf(tap), "4800:23=8 4800:23=0 4800:on36@100 4801:off36");
+            tap.wheels.push_back({ pg::measure::Wheel::buttons, 0.1, static_cast<float>(bit17) });
+            same(P, "scenario.start_key_tapped_then_held", playedOf(tap), "4800:23=8 4800:23=0 4800:23=8 4800:on36@100 4801:off36 4801:on36@100");
             const pg::measure::Session::Render started = buttons.render(start, nullptr, nullptr, buttons.lengthOf(start));
             const auto startAt = [&](double t) {
                 const auto i = static_cast<std::size_t>(t * 48000.0);

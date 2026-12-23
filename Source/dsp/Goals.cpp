@@ -23,6 +23,31 @@ namespace playground::measure
             return std::min(a <= 20.0 ? a * a : 400.0 + 40.0 * (a - 20.0), kUnmeasured * 0.5);
         }
 
+        constexpr int kMostMore = 9;                 // moreDecimals' most: a single-precision sample's level has no more
+
+        // Whether a value is within a tolerance of a target, the rounding of the doubles aside: 0.4 is within 0.1 of 0.3,
+        // though their difference as doubles is a last bit over 0.1.
+        bool within(double v, double target, double tolerance)
+        {
+            return std::fabs(v - target) <= tolerance + 1e-12 * (std::fabs(target) + tolerance);
+        }
+
+        // Whether the value meets the goal as their texts give them, `more` decimals past the usual ones (one that is no
+        // number there, "silent" or "never", meets none).
+        bool readsMet(const Goal& g, double v, int more)
+        {
+            const auto shown = [&](double x) {
+                const std::string text = valueText(g.metric, x, more);
+                char* end = nullptr;
+                const double n = numbers::parse(text.c_str(), &end);
+                return end != text.c_str() ? n : std::numeric_limits<double>::quiet_NaN();
+            };
+            const double at = shown(v);
+            if (g.hasTarget)
+                return within(at, shown(g.target), shown(toleranceOf(g)));
+            return (!g.hasMin || at >= shown(g.min)) && (!g.hasMax || at <= shown(g.max));
+        }
+
         // A dial's value as a render takes it (Measure.cpp's dialsFor: in its range, an int's or a bool's whole).
         float taken(const Control& k, float v)
         {
@@ -101,7 +126,7 @@ namespace playground::measure
         if (std::isnan(v))
             return false;
         if (g.hasTarget)
-            return std::isfinite(v) && std::fabs(v - g.target) <= toleranceOf(g);
+            return std::isfinite(v) && within(v, g.target, toleranceOf(g));
         if (g.hasMin && !(v >= g.min))
             return false;
         if (g.hasMax && !(v <= g.max))
@@ -127,15 +152,32 @@ namespace playground::measure
         return 0.0;
     }
 
-    std::string goalText(const Goal& g)
+    std::string goalText(const Goal& g, int more)
     {
         if (g.hasTarget)
-            return valueText(g.metric, g.target) + ", within " + valueText(g.metric, toleranceOf(g));
+            return valueText(g.metric, g.target, more) + ", within " + valueText(g.metric, toleranceOf(g), more);
         if (g.hasMin && g.hasMax)
-            return "between " + valueText(g.metric, g.min) + " and " + valueText(g.metric, g.max);
+            return "between " + valueText(g.metric, g.min, more) + " and " + valueText(g.metric, g.max, more);
         if (g.hasMin)
-            return "at least " + valueText(g.metric, g.min);
-        return "at most " + valueText(g.metric, g.max);
+            return "at least " + valueText(g.metric, g.min, more);
+        return "at most " + valueText(g.metric, g.max, more);
+    }
+
+    int moreDecimals(const Goal& g, std::span<const double> values)
+    {
+        // The fewest that leave the fewest values reading so: one that no number of them tells apart asks for none.
+        const auto misread = [&](int more) {
+            return std::count_if(values.begin(), values.end(), [&](double v) { return !met(g, v) && readsMet(g, v, more); });
+        };
+        int best = 0;
+        auto fewest = misread(0);
+        for (int more = 1; more <= kMostMore && fewest > 0; ++more)
+            if (const auto n = misread(more); n < fewest)
+            {
+                fewest = n;
+                best = more;
+            }
+        return best;
     }
 
     std::vector<CheckResult> evaluate(const Sources& files, const std::vector<Check>& checks,
@@ -247,7 +289,8 @@ namespace playground::measure
                 c.measured = true;
                 c.value = it->second;
                 c.pass = met(g, c.value);
-                c.text = valueText(g.metric, c.value) + "; " + goalText(g);
+                const int more = moreDecimals(g, { &c.value, 1 });
+                c.text = valueText(g.metric, c.value, more) + "; " + goalText(g, more);
                 if (!c.pass)
                     c.away = awayOf(checks[j], session.controls(), current);
             }

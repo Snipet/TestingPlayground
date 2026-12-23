@@ -221,7 +221,8 @@
 //   BASE     an instrument's base_hz (off_order_db's base) through MCP: the report's orders line names it, one under 1
 //            Hz, over 20 kHz or not a number refused; a check with one names it on its line, is saved with it and loads
 //   TUNE     tune_dials: a level for an RMS (an instrument) or a gain for a gain (an effect): the goal met, the dial
-//            set (measured afterwards, it gives the goal); the editor's files with a dial the program that plays has
+//            set (measured afterwards, it gives the goal); two targets met together only where the start scores less: the
+//            dial set where both are met; the editor's files with a dial the program that plays has
 //            not: the one it has set, the other named as not set; a goal left out of the search counted in neither the result
 //            nor the chat's row; an unknown dial an error result; a sweep of two values, its table, the dial left as it
 //            was; a sweep that is no list refused
@@ -4667,6 +4668,36 @@ PROBE(plugin, chat)
             const double got = session.measure(r).values[metric];
             std::printf("tune_dials: %s %.2f, %s %.2f\n", levelDial, static_cast<double>(plain), metric, got);
             P.near("tune.dial_measures", got, goal, 0.25);
+            // Two targets on that metric, met together about the middle of the dial's range (the search's second point),
+            // from 3 dB under it, where one is hit and the other, counted for little, just missed: the start scores less,
+            // and the dial is still set where both are met.
+            {
+                const pg::Control k = sp.control(dialSlot);
+                const float middle = pg::plainOf(k, 0.5f);
+                const auto measuredAt = [&](float dial) {
+                    pg::measure::Request m = r;
+                    m.dials[levelDial] = dial;
+                    return session.measure(m).values[metric];
+                };
+                const double there = measuredAt(middle), here = measuredAt(middle - 3.0f), d = there - here;
+                sp.getParameters()[dialSlot]->setValueNotifyingHost(pg::normOf(k, middle - 3.0f));
+                sp.poll();
+                juce::var both = input({ { "tune", juce::Array<juce::var>{ juce::var(levelDial) } },
+                                         { "goals", juce::Array<juce::var>{
+                                                        input({ { "metric", metric }, { "target", here }, { "tolerance", 1.1 * d } }),
+                                                        input({ { "metric", metric }, { "target", there + 0.5 * d }, { "tolerance", 0.9 * d }, { "weight", 0.1 } }) } } });
+                if constexpr (pg::product::kIsInstrument)
+                    both.getDynamicObject()->setProperty("notes", juce::Array<juce::var>{ 57 });
+                const std::string said = allText(sa.mcpCall("tune_dials", both));
+                sp.poll();
+                const float now = pg::plainOf(k, sp.getParameters()[dialSlot]->getValue());
+                std::printf("tune_dials, two targets met together (the dial now %.2f, the middle %.2f):\n%s\n", static_cast<double>(now),
+                            static_cast<double>(middle), said.c_str());
+                P.eq("tune.every_goal_met_set", has(said, "2 of 2 goals met (1 as the dials were)") && has(said, "The dials are set to the best values")
+                                                    && std::fabs(now - middle) < 0.01f ? 1 : 0, 1);
+                sp.getParameters()[dialSlot]->setValueNotifyingHost(pg::normOf(k, plain));
+                sp.poll();
+            }
             // The editor's files tuned with a dial the program that plays has not (added, not run yet): the dial it has is
             // set, the other is named as not set (with its value and how to set it), never "the dials are set".
             {

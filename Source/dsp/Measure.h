@@ -451,8 +451,8 @@ namespace playground::measure
     // This plugin's kind's metrics, in the order the instructions list them.
     std::span<const MetricInfo> metrics();
     const MetricInfo* metricInfo(std::string_view name);    // null: no metric of this kind has that name
-    // A value as text in its unit ("2.31 s", "-12.4 dBFS", "never", "1180 Hz").
-    std::string valueText(std::string_view metric, double value);
+    // A value as text in its unit ("2.31 s", "-12.4 dBFS", "never", "1180 Hz"), `more` decimals past its usual ones.
+    std::string valueText(std::string_view metric, double value, int more = 0);
     // The tolerance a target on it takes when a goal gives none (Goals.h's toleranceOf), as the instructions write it
     // after its unit: "+-1" (in the unit; a level's in dB), "+-5 %, at least 1" (a share of the target, never under 1).
     std::string toleranceText(const MetricInfo& metric);

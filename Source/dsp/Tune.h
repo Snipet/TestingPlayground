@@ -8,12 +8,12 @@
 // from the best again (so a score that is flat but for a corner of the ranges is still searched), until every goal is
 // met, the budget of renders is spent, `progress` says stop, or the time limit passes (`seconds`, wall-clock), each also
 // asked within a render (`cancelled`, Measure.h's Session::setCancel: the render cut is left out). The score is
-// the goals' penalties, weighted (Goals.h). A goal whose metric the render leaves unmeasured for what no dial changes
-// (Result::unmeasured: a window that holds none of it, several notes where it takes one) is left out of the score and
-// of the count of goals met, and named in the outcome; with every goal so, it does not search (an error that says why).
-// One left unmeasured because the dials make it silent (Result::silent) is searched for: a render that lacks it scores as
-// badly as one can. Deterministic: the same files and request give the same dials (unless the time limit stops the
-// search).
+// the goals' penalties, weighted (Goals.h); the best is the render that met every goal, else the one with the least
+// score. A goal whose metric the render leaves unmeasured for what no dial changes (Result::unmeasured: a window that
+// holds none of it, several notes where it takes one) is left out of the score and of the count of goals met, and named
+// in the outcome; with every goal so, it does not search (an error that says why). One left unmeasured because the dials
+// make it silent (Result::silent) is searched for: a render that lacks it scores as badly as one can. Deterministic: the
+// same files and request give the same dials (unless the time limit stops the search).
 //
 // A sweep (TuneRequest::sweep) searches nothing: one dial, of any type, rendered at each value given in turn, the goals'
 // metrics measured at each, in a table (a row a value; two values are an A/B). A sweep's goal may name a metric alone,
@@ -70,7 +70,8 @@ namespace playground::measure
         std::string cut;                          // a render cut short as it went (Session::cancelWords), left out
         std::map<std::string, float> start, best; // the tuned dials' plain values, by name as the program spells it
         Metrics startValues, bestValues;          // the goals' metrics there
-        double startScore = 0.0, bestScore = 0.0;
+        double startScore = 0.0, bestScore = 0.0; // (a best that met every goal may score more than the start)
+        bool improved = false;                    // the best is another render than the start's, and better
         std::vector<bool> startMet, bestMet;      // each goal's
         int searched = 0;                         // the goals it searched for: all but those left out (above), never met
         struct SweepRow

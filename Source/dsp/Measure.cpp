@@ -671,7 +671,7 @@ namespace playground::measure
         return nullptr;
     }
 
-    std::string valueText(std::string_view metric, double v)
+    std::string valueText(std::string_view metric, double v, int more)
     {
         if (std::isinf(v))
             return v > 0.0 ? "never" : "-infinity";
@@ -679,23 +679,26 @@ namespace playground::measure
             return "not a number";
         const MetricInfo* m = metricInfo(metric);
         const std::string unit = m != nullptr ? m->unit : "";
+        const auto fixed = [&](int decimals, const char* after, const char* sign = "") {
+            return fmt((std::string("%") + sign + "." + std::to_string(decimals + more) + "f" + after).c_str(), v);
+        };
         if (unit == "dBFS")
-            return v <= -150.0 ? std::string("silent") : fmt("%.1f dBFS", v);
+            return v <= -150.0 ? std::string("silent") : fixed(1, " dBFS");
         if (unit == "LUFS")
-            return v <= -150.0 ? std::string("under -70 LUFS") : fmt("%.1f LUFS", v);
+            return v <= -150.0 ? std::string("under -70 LUFS") : fixed(1, " LUFS");
         if (unit == "dB")
-            return v <= -199.0 ? std::string("none") : fmt("%.1f dB", v);
+            return v <= -199.0 ? std::string("none") : fixed(1, " dB");
         if (unit == "Hz")
-            return fmt(std::fabs(v) >= 1000.0 ? "%.0f Hz" : "%.1f Hz", v);
+            return fixed(std::fabs(v) >= 1000.0 ? 0 : 1, " Hz");
         if (unit == "s")
-            return fmt(std::fabs(v) < 0.1 ? "%.3f s" : "%.2f s", v);
+            return fixed(std::fabs(v) < 0.1 ? 3 : 2, " s");
         if (unit == "ms")
-            return fmt("%.1f ms", v);
+            return fixed(1, " ms");
         if (unit == "cents")
-            return fmt("%+.1f cents", v);
+            return fixed(1, " cents", "+");
         if (unit == "%")
-            return fmt(std::fabs(v) < 0.1 ? "%.3f%%" : "%.2f%%", v);
-        return fmt("%.3g", v);
+            return fixed(std::fabs(v) < 0.1 ? 3 : 2, "%%");
+        return fmt(("%." + std::to_string(3 + more) + "g").c_str(), v);
     }
 
     std::string toleranceText(const MetricInfo& m)
@@ -1472,8 +1475,11 @@ namespace playground::measure
             o.halfDb = db(half);
         if (thirds)
             o.thirdDb = db(third);
-        // The strongest lines off them: local maxima within 60 dB of the strongest component in the band.
+        // The strongest lines off them: local maxima within 60 dB of the strongest component in the band (none in a
+        // silence).
         const double strongest = strongestInBand(s);
+        if (!(strongest > 1e-30))
+            return o;
         std::vector<std::pair<double, std::size_t>> found;
         for (std::size_t k = 2; k + 2 < p.size(); ++k)
             if (isOff[k] && p[k] >= strongest * 1e-6 && localMax(p, k))
@@ -2306,6 +2312,9 @@ namespace playground::measure
                         pressed.push_back(&w);
                 std::stable_sort(pressed.begin(), pressed.end(), [](const WheelMove* x, const WheelMove* y) { return x->at < y->at; });
                 uint32_t mask = 0;
+                // The start key's next press and its next let-go at the earliest: one let go at the sample it was pressed
+                // ends a sample later, as a phrase's note does.
+                std::size_t pressAt = 0, letGoAt = 0;
                 for (const WheelMove* w : pressed)
                 {
                     using namespace wheelcc;
@@ -2316,8 +2325,15 @@ namespace playground::measure
                             evs.push_back({ at, 0, Event{ 0, EventKind::controller, static_cast<uint8_t>(kButtons + b),
                                                           static_cast<float>(part) / 127.0f } });
                     if (const bool down = ((to >> kStartBit) & 1u) != 0; down != (((mask >> kStartBit) & 1u) != 0))
-                        evs.push_back(down ? Ev{ at, 2, Event{ 0, EventKind::noteOn, kStartNote, static_cast<float>(kStartVelocity) / 127.0f } }
-                                           : Ev{ at, 1, Event{ 0, EventKind::noteOff, kStartNote, 0.0f } });
+                    {
+                        const std::size_t note = std::max(at, down ? pressAt : letGoAt);
+                        evs.push_back(down ? Ev{ note, 2, Event{ 0, EventKind::noteOn, kStartNote, static_cast<float>(kStartVelocity) / 127.0f } }
+                                           : Ev{ note, 1, Event{ 0, EventKind::noteOff, kStartNote, 0.0f } });
+                        if (down)
+                            letGoAt = note + 1;
+                        else
+                            pressAt = note;
+                    }
                     mask = to;
                 }
                 for (const WheelMove& w : req.wheels)
@@ -4015,10 +4031,21 @@ namespace playground::measure
                                    + ", hold_seconds): it plays over silence there. A longer hold_seconds plays it over them.");
             if (request.input != nullptr)                    // its own input (a recording's), as it is
             {
+                // Its samples that are no numbers are 0 here, as they are to the effect (Engine::processEffect), and said.
                 Stereo own;
                 own.l = request.input->l;
-                own.r = request.input->r.empty() ? own.l : request.input->r;
+                own.r = request.input->r;
                 const std::size_t n = std::min(own.l.size(), static_cast<std::size_t>(request.endSeconds() * rate));
+                std::size_t noNumbers = 0;
+                for (std::vector<float>* side : { &own.l, &own.r })
+                    for (std::size_t i = 0; i < std::min(n, side->size()); ++i)
+                        if (float& x = (*side)[i]; !std::isfinite(x))
+                        {
+                            x = 0.0f;
+                            ++noNumbers;
+                        }
+                if (own.r.empty())
+                    own.r = own.l;
                 own.l.resize(n + tailN, 0.0f);
                 own.r.resize(n + tailN, 0.0f);
                 const Stereo o = through(own, "its own input", n);
@@ -4031,6 +4058,9 @@ namespace playground::measure
                 const double cin = stereoSpectrum(own.l, own.r, rate, { part }, Taper::hann, kSpectrumSeconds).centroid();
                 const double cout = stereoSpectrum(o.l, o.r, rate, { part }, Taper::hann, kSpectrumSeconds).centroid();
                 out += "Its own input, " + seconds(static_cast<double>(n) / rate);
+                if (noNumbers > 0)
+                    out += " (" + std::to_string(noNumbers) + (noNumbers == 1 ? " of its samples was not a number" : " of its samples were not numbers")
+                         + ": the effect got 0 there)";
                 if (a >= b)
                     out += ": the window starts after it ends.\n";
                 else if (windowed && tooShort(part, rate))
