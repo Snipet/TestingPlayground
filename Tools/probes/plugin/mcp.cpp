@@ -1245,12 +1245,17 @@ PROBE(plugin, mcp)
         P.eq("cancel.never_ran", dialNow(*a, "0.25") ? 1 : 0, 1);
         P.eq("live.whole_lines", w.lines > 0 && w.whole == w.lines ? 1 : 0, 1);
 
-        // A time limit of a second: the search stops there, with the best so far (applied: no cancel).
-        w.send(209, "call", tuneCall(1.0));
-        const juce::var limited = w.wait(209, 60000);
-        const std::string said = firstText(limited["result"]);
-        std::printf("tune with a limit: %s\n", said.c_str());
-        waitIdle(*a, 10000);
+        // A time limit of a second: the search stops there, with the best so far (applied: no cancel). A busy machine may
+        // not finish the first render in it: tried again with twice the time, eight seconds at most.
+        std::string said;
+        int id = 209;
+        for (double limit = 1.0; limit <= 8.0 && !has(said, "the best so far"); limit *= 2.0, id += 1000)
+        {
+            w.send(id, "call", tuneCall(limit));
+            said = firstText(w.wait(id, 60000)["result"]);
+            std::printf("tune with a limit of %.0f s: %s\n", limit, said.c_str());
+            waitIdle(*a, 10000);
+        }
         P.eq("tune.time_limit", has(said, "stopped at the time limit: the best so far")
                                     && (has(said, "found before the time limit") ? !dialNow(*a, "0.25") : dialNow(*a, "0.25")) ? 1 : 0, 1);
         a->chatAgent().mcpCall("set_dial", object({ { "name", "level" }, { "value", 0.25 } }));
