@@ -630,6 +630,8 @@ PROBE(fminus, contract)
                                                              : "error: Effect takes 601 MB (line: 600 MB), with Shared's 500 MB 1.1 GB, past the 1 GB") ? 1 : 0, 1);
         if (before > 0.0)
             P.le("memory.nothing_allocated_mb", mostResidentMb() - before, 200.0);
+        else
+            probe::skip(P, "memory.nothing_allocated_mb", "the process's most memory is not asked for on this system (getrusage, POSIX)");
         // Just within: 31 MB in each of the instrument's instances, or as much as the effect's one takes there.
         P.eq("memory.within_checks", pg::Patch::check(pg::singleFile(line(kInstrument ? "8380000" : "268000000"))).errors.empty() ? 1 : 0, 1);
         P.eq("memory.within_compiles", compile(line(kInstrument ? "250000" : "8000000")).patch != nullptr ? 1 : 0, 1);
@@ -767,6 +769,8 @@ PROBE(fminus, contract)
             const locale_t mine = uselocale(static_cast<locale_t>(nullptr));
             P.eq("deep.locale", pg::deepstack::call([] { return uselocale(static_cast<locale_t>(nullptr)); }) == mine ? 1 : 0, 1);
         }
+#else
+        probe::skip(P, "deep.locale", "no locale is handed on here (DeepStack.h): what a compile reads is read under Numbers.h's InC");
 #endif
         const double ms = probe::threadMs();
         (void)pg::Patch::compile(program("", process(sum)), 48000.0f);

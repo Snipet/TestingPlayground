@@ -760,7 +760,8 @@ namespace playground::scenario
                 const juce::var content = e.getProperty("content", juce::var());
                 if (!validFileName(name) || !content.isString())
                 {
-                    why = label + ": a whole file needs a name (letters, digits, _, - and .) and its content";
+                    why = label + ": a whole file needs a name (letters, digits, _, - and ., none that Windows keeps for a device: "
+                        + kDeviceNames + ") and its content";
                     return false;
                 }
                 auto f = std::find_if(files.begin(), files.end(), [&](const SourceFile& x) { return x.name == name; });

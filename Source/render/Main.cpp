@@ -282,7 +282,7 @@ namespace
                 if (!pg::validFileName(p.filename().string()))
                 {
                     why = "a program's file is named with letters, digits, _, - and . (" + std::to_string(pg::kMaxNameLength)
-                        + " at most): " + p.filename().string();
+                        + " at most, and no name Windows keeps for a device: " + pg::kDeviceNames + "): " + p.filename().string();
                     return false;
                 }
                 paths.push_back(p);

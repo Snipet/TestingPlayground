@@ -98,7 +98,8 @@ namespace playground
 
         std::string nameRule()
         {
-            return "letters, digits, _, - and ., not starting with '.', at most " + std::to_string(kMaxNameLength) + " characters";
+            return "letters, digits, _, - and ., not starting or ending with '.', at most " + std::to_string(kMaxNameLength)
+                 + " characters, and no name Windows keeps for a device (" + kDeviceNames + ")";
         }
 
         // Text: no NUL byte, and UTF-8 throughout (a binary file is neither).
@@ -370,14 +371,14 @@ namespace playground
         {
             const juce::var toVar = input.getProperty("to", juce::var());
             const std::string to = juce::String(toVar.toString()).trim().toStdString();
-            bool good = toVar.isString() && !to.empty() && to.size() <= kMaxFolderName && to[0] != '.';
+            bool good = toVar.isString() && !to.empty() && to.size() <= kMaxFolderName && to[0] != '.' && to.back() != '.' && !isDeviceName(to);
             for (const char c : to)
                 good = good && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ' || c == '_'
                                 || c == '-' || c == '.');
             if (!good)
-                return fail("to is the export's folder name: letters, digits, spaces, _, - and ., not starting with '.', at most "
-                            + std::to_string(kMaxFolderName) + " characters (a name, not a path: it goes in the plugin's "
-                              "Programs folder on " + kThisMachine + ")");
+                return fail("to is the export's folder name: letters, digits, spaces, _, - and ., not starting or ending with '.', at most "
+                            + std::to_string(kMaxFolderName) + " characters, and no name Windows keeps for a device (" + kDeviceNames
+                            + ") (a name, not a path: it goes in the plugin's Programs folder on " + kThisMachine + ")");
             const Draft d = host_.chatDraft();
             if (d.files.empty())
                 return fail("The editor has no file to export.");

@@ -744,7 +744,7 @@ namespace playground::ui
 
     std::string ProjectBrowser::copyName(const std::string& factory) const
     {
-        const std::string base = port_.tidyName(ownName(factory));
+        const std::string base = port_.projectName(ownName(factory));
         std::string name = base;
         for (int k = 2; std::any_of(projects_.begin(), projects_.end(), [&](const ProjectEntry& p) { return !p.factory && same(p.name, name); }); ++k)
         {
@@ -1408,7 +1408,7 @@ namespace playground::ui
             return ask_ == Ask::replace ? "Replace" : "Save preset";
         if (ask_ == Ask::addTo)
             return "Add version";
-        const std::string name = port_.tidyName(name_.buffer);
+        const std::string name = port_.projectName(name_.buffer);
         const bool exists = std::any_of(projects_.begin(), projects_.end(), [&](const ProjectEntry& p) { return !p.factory && same(p.name, name); });
         return exists ? "Save version" : isFactoryName(state_.name) ? "Save as mine" : "Save project";
     }
@@ -1451,7 +1451,7 @@ namespace playground::ui
             setCategory(names, category);
             return;
         }
-        const std::string name = port_.tidyName(name_.buffer);
+        const std::string name = focus_ == L::presets ? port_.tidyName(name_.buffer) : port_.projectName(name_.buffer);
         std::string why;
         if (focus_ == L::presets)
         {

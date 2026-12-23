@@ -47,7 +47,9 @@
 //            the user's project and its chat stand when the call ends
 //   CAP      save_version into a project of 100 versions: version 1 let go, and the result says so (not that every
 //            version is kept)
-//   COPY     save_version of a factory project's name with no project open: the result names the factory project
+//   COPY     save_version of a factory project's name with no project open: the result names the factory project; of a
+//            name Windows keeps for a device ("Aux", saved as "Aux_") while another project is open: a version of that one,
+//            the result saying that it was not the project open
 //   LOADED   the host loads a state (Glass Song's version 2) while an open of Other Song still waits to compile (behind
 //            the editor's check): the state's project is open and its program plays, the open an error that says so (never
 //            that its version plays), and no dials wait for the version that never compiled: a preset applies at once
@@ -699,6 +701,15 @@ PROBE(plugin, saves)
             const pg::ChatAgent::McpResult s = projects(a, { { "action", "save_version" }, { "name", juce::String(factoryName) } });
             std::printf("save_version (factory name, none open): %s\n", textOf(s).c_str());
             P.eq("copy.names_factory", !s.isError && has(textOf(s), "the user's own copy of the factory's \"" + pg::ownName(factoryName) + "\"") ? 1 : 0, 1);
+            // A name Windows keeps for a device, by which a project was saved beside it: another than the one open is said so.
+            pa.startAfresh(program("another"), "a fresh start");
+            a.settle();
+            const bool first = !projects(a, { { "action", "save_version" }, { "name", "Aux" } }).isError && pa.project().name == "Aux_";
+            const bool reopened = pa.openProject("Glass Song", 2, why);
+            a.settle();
+            const std::string into = textOf(projects(a, { { "action", "save_version" }, { "name", "Aux" } }));
+            std::printf("save_version (Aux): %s\n", into.c_str());
+            P.eq("copy.device_said", first && reopened && has(into, "Saved version 2 of \"Aux_\" (which was not the project open: it is now)") ? 1 : 0, 1);
         }
 
         // ---- LOADED: a state the host loads while an open's version still waits to compile ---------------------------

@@ -205,7 +205,8 @@ namespace playground::projectstore
                 if (other == juce::File() && sameName(f.getFileNameWithoutExtension().toStdString(), tidy))
                     other = f;
             }
-            return other == juce::File() && spelt.existsAsFile() ? spelt : other;
+            // (A device's name is never asked for by its path: Windows says that the device is there.)
+            return other == juce::File() && !isDeviceName(tidy) && spelt.existsAsFile() ? spelt : other;
         }
 
         juce::var dialsVar(const std::vector<Dial>& dials)
@@ -391,19 +392,27 @@ namespace playground::projectstore
             return out;
         }
 
-        std::vector<SampleRef> samplesOf(const juce::var& v)
+        // A version's samples. One whose name Windows keeps for a device goes by another, in the version's `files` too
+        // (assets::heldNames).
+        std::vector<SampleRef> samplesOf(const juce::var& v, Sources& files)
         {
             std::vector<SampleRef> out;
             if (const juce::Array<juce::var>* a = v.getArray())
+            {
+                std::vector<std::string> names;
                 for (const juce::var& e : *a)
+                    names.push_back(e["name"].toString().toStdString());
+                names = assets::heldNames(names, { &files });
+                for (int k = 0; k < a->size(); ++k)
                 {
-                    SampleRef r{ e["name"].toString().toStdString(), e["hash"].toString().toStdString() };
+                    SampleRef r{ names[static_cast<std::size_t>(k)], a->getReference(k)["hash"].toString().toStdString() };
                     const bool hex = r.hash.size() == 16
                                   && std::all_of(r.hash.begin(), r.hash.end(), [](char c) { return std::isxdigit(static_cast<unsigned char>(c)) != 0; });
                     if (assets::validName(r.name) && hex && out.size() < assets::kMaxAssets
                         && std::none_of(out.begin(), out.end(), [&](const SampleRef& o) { return o.name == r.name; }))
                         out.push_back(std::move(r));
                 }
+            }
             return out;
         }
 
@@ -542,7 +551,7 @@ namespace playground::projectstore
                     ver.dials = dialsOf(v["dials"]);
                     ver.circuits = answersOf(v["circuits"]);
                     ver.midi = midiOf(v["midi"]);
-                    ver.samples = samplesOf(v["samples"]);
+                    ver.samples = samplesOf(v["samples"], ver.files);
                     if (!ver.files.empty() && ver.number > 0)
                         p.versions.push_back(std::move(ver));
                 }
@@ -939,10 +948,10 @@ namespace playground::projectstore
                 if (!root.isObject() || root["format"].toString() != kLegacyFormat
                     || root["kind"].toString().toStdString() != kindName(product::kIsInstrument))
                     continue;                            // not this plugin's, or damaged: left as it is
-                if (fileOf(name) == juce::File())
+                if (const std::string as = projectName(name); fileOf(as) == juce::File())
                 {
                     Project p;
-                    p.name = name;
+                    p.name = as;
                     Version v;
                     v.number = 1;
                     v.savedMs = f.getLastModificationTime().toMilliseconds();
@@ -1116,6 +1125,18 @@ namespace playground::projectstore
         while (!out.empty() && out.back() == ' ')
             out.pop_back();
         return out;
+    }
+
+    std::string projectName(std::string_view name)
+    {
+        const std::string tidy = tidyName(name);
+        if (!isDeviceName(tidy))
+            return tidy;
+        // Looked for in the folder's listing: asked for by its path, Windows says that a device is there.
+        for (const juce::File& f : filesIn(directory(), kExtension))
+            if (sameName(f.getFileNameWithoutExtension().toStdString(), tidy))
+                return tidy;
+        return tidyName(offDevice(tidy));
     }
 
     bool sameName(std::string_view a, std::string_view b)
@@ -1525,7 +1546,7 @@ namespace playground::projectstore
         const Writing writing;
         const std::vector<midilearn::Mapping> maps = midilearn::tidy(midi.mappings);
         const std::vector<SampleRef> refs = refsOf(samples);
-        const std::string tidy = tidyName(name);
+        const std::string tidy = projectName(name);
         if (tidy.empty())
         {
             fail(why, "a project needs a name");
@@ -2033,7 +2054,7 @@ namespace playground::projectstore
     std::optional<std::string> add(Project p, std::string* why)
     {
         const Writing writing;
-        std::string base = tidyName(ownName(p.name));    // a factory project's copy: its own name
+        std::string base = tidyName(offDevice(tidyName(ownName(p.name))));    // a factory project's copy: its own name
         if (base.empty())
             base = "Imported";
         if (p.versions.empty())

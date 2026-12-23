@@ -305,7 +305,9 @@ namespace playground::projectexport
 
     bool sourceBytes(const projectstore::Project& p, bool allVersions, std::vector<uint8_t>& bytes, Result& out, std::string* why)
     {
-        const std::string root = p.name;
+        std::string root = offDevice(p.name);            // the zip's folder, one every system can make: no '.' at its end
+        while (root.size() > 1 && root.back() == '.')
+            root.pop_back();
         juce::ZipFile::Builder zip;
         int64_t raw = 0;
         const auto add = [&](const std::string& path, const std::string& text, int64_t ms, int level = 9) {
@@ -725,7 +727,7 @@ namespace playground::projectexport
         const std::string ext = package ? kPackageExtension : kSourceExtension;
         for (const std::string& n : names)
         {
-            std::string base = projectstore::tidyName(ownName(n));
+            std::string base = offDevice(projectstore::tidyName(ownName(n)));
             if (base.empty())
                 base = "Project";
             std::string file = base + ext;

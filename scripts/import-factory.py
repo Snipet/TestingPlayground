@@ -66,6 +66,7 @@ MANIFEST = "imported.txt"
 META = "project.json"
 MAX_NAME = 40          # ProjectStore.h's kMaxName
 MAX_FILE_NAME = 24     # Sources.h's kMaxNameLength
+DEVICE = re.compile(r"CON|PRN|AUX|NUL|(COM|LPT)[1-9]", re.IGNORECASE)     # Sources.h's kDeviceNames
 NOTE = "factory version"
 MAX_CATEGORY = 24     # ProjectStore.h's kMaxTag: a category's length
 LITERAL_LIMIT = 65536  # a text this long is said (no limit: the website serves each text as it is)
@@ -122,8 +123,9 @@ def tidy_name(name: str) -> str:
 
 
 def valid_file_name(name: str) -> bool:
-    """Sources.h's validFileName, and never the folder's own project.json."""
-    return (0 < len(name) <= MAX_FILE_NAME and not name.startswith(".") and name != META
+    """Sources.h's validFileName (none that Windows keeps for a device), and never the folder's own project.json."""
+    return (0 < len(name) <= MAX_FILE_NAME and not name.startswith(".") and not name.endswith(".") and name != META
+            and DEVICE.fullmatch(name.split(".")[0]) is None
             and re.fullmatch(r"[A-Za-z0-9_.-]+", name) is not None)
 
 

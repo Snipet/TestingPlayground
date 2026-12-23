@@ -21,7 +21,9 @@
 //   AUDIO     the audio thread never decodes or resamples: a processor plays a 44.1 kHz sample at 48 and 96 kHz
 //             (prepareToPlay resamples, off the audio thread) and processBlock adds no decode and no resample
 //   SESSION   a state keeps the samples, as added; a processor that loads it plays them (one of two of a name, in a
-//             damaged state); a sample removed plays on in the program that has it until its next run
+//             damaged state; a sample and a file saved under names Windows keeps for devices, "aux.wav" and "con.fm", by
+//             the names beside them, the program with them, by another where a sample has that one); a sample removed plays on in the program that has it until its
+//             next run
 //   PROJECT   a version keeps its samples (two versions, one file), its note says what changed (new, changed, gone),
 //             saving it as it is adds none, opening it makes them the plugin's, the edited mark follows them; compare's
 //             sides each with their own (a version's, what plays, previous_run after a run that changed only a
@@ -431,6 +433,7 @@ PROBE(plugin, samples)
         P.eq("decode.refused_words", text && has(why, "notes.wav is not a WAV, AIFF or FLAC file this plugin can read") ? 1 : 0, 1);
         P.eq("decode.names", pg::assets::tidyName("/some/where/Kick 808 (hard).WAV") == "Kick-808-hard.wav"
                                    && pg::assets::tidyName("snare.wav", { "snare.wav" }) == "snare-2.wav"
+                                   && pg::assets::tidyName("AUX.wav") == "AUX_.wav" && pg::assets::tidyName("con.wav", { "con_.wav" }) == "con_-2.wav"
                                    && pg::assets::tidyName("a.mp3").empty() && pg::assets::isAudioName("x.AIF")
                                    && !pg::assets::isAudioName("x.fm") ? 1 : 0, 1);
     }
@@ -660,6 +663,45 @@ PROBE(plugin, samples)
             d.prepareToPlay(48000.0, kBlock);
             d.setStateInformation(twice.getData(), static_cast<int>(twice.getSize()));
             P.eq("session.one_of_a_name", held != nullptr && held->getNumChildElements() == 2 && d.editorPort().assets().size() == 1 ? 1 : 0, 1);
+        }
+        // A state saved with a sample and a file of names that Windows keeps for devices: each under the name beside it, the
+        // program naming them so and playing the same.
+        {
+            const std::unique_ptr<juce::XmlElement> xml = juce::AudioProcessor::getXmlFromBinary(state.getData(), static_cast<int>(state.getSize()));
+            const juce::String text = xml != nullptr ? xml->toString() : juce::String();
+            const std::unique_ptr<juce::XmlElement> renamed = juce::parseXML(text.replace("kick.wav", "aux.wav").replace("sample.fm", "con.fm"));
+            // Beside a sample that has the first one's new name already: another, neither lost.
+            const std::unique_ptr<juce::XmlElement> taken = renamed != nullptr ? std::make_unique<juce::XmlElement>(*renamed) : nullptr;
+            juce::MemoryBlock devices, beside;
+            if (juce::XmlElement* set = taken != nullptr ? taken->getChildByName("ASSETS") : nullptr; set != nullptr && set->getFirstChildElement() != nullptr)
+            {
+                auto* other = new juce::XmlElement(*set->getFirstChildElement());
+                other->setAttribute("name", "aux_.wav");
+                set->addChildElement(other);
+                juce::AudioProcessor::copyXmlToBinary(*taken, beside);
+            }
+            {
+                pg::Processor d;
+                d.setRateAndBufferSizeDetails(48000.0, kBlock);
+                d.prepareToPlay(48000.0, kBlock);
+                d.setStateInformation(beside.getData(), static_cast<int>(beside.getSize()));
+                d.settle();
+                const std::vector<pg::AssetEntry> two = d.editorPort().assets();
+                P.eq("session.device_name_taken", two.size() == 2 && two[0].name == "aux_-2.wav" && two[0].used && two[1].name == "aux_.wav" && !two[1].used ? 1 : 0, 1);
+            }
+            if (renamed != nullptr)
+                juce::AudioProcessor::copyXmlToBinary(*renamed, devices);
+            pg::Processor d;
+            d.setRateAndBufferSizeDetails(48000.0, kBlock);
+            d.prepareToPlay(48000.0, kBlock);
+            d.setStateInformation(devices.getData(), static_cast<int>(devices.getSize()));
+            d.settle();
+            d.prepareToPlay(48000.0, kBlock);
+            const std::vector<pg::AssetEntry> held = d.editorPort().assets();
+            const bool files = pg::findFile(d.editorPort().draft().files, "con_.fm") != nullptr && pg::findFile(d.editorPort().draft().files, "con.fm") == nullptr;
+            const std::vector<float> sound = play(d, 12, 48000.0);
+            P.eq("session.device_names", text.contains("sample.fm") && held.size() == 1 && held[0].name == "aux_.wav" && held[0].used && files
+                                             && differing(kick, sound.data(), kick.size()) == 0 ? 1 : 0, 1);
         }
         // Removed, the sample plays on in the program that has it, until its next run (silent then).
         P.eq("session.removed", b.editorPort().removeAsset("kick.wav", why) && b.editorPort().assets().empty() ? 1 : 0, 1);

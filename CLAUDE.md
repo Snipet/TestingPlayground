@@ -499,7 +499,7 @@ place (its `products/<key>.cmake`, and its names in the docs).
   Shared's hooks) do not: they run on the thread that calls the Engine, with that thread's stack (the audio thread, the
   host's that prepares, the one a tool renders on). A new way into FMinus that compiles, or a new call of a program's
   outside the Engine's, goes through it, and what runs there takes no lock its caller holds. Its CPU time is none of the
-  caller's: `deepstack::lentMs`, which `probe::threadMs` adds. `fminus.contract` DEEP checks.
+  caller's: `deepstack::lentCpu`, which `probe::threadMs` adds. `fminus.contract` DEEP checks.
 - **The instances' memory is bounded** (`Patch::kMaxMemory`, 1 GB): the synth makes 32 instances whole and zeroes them,
   so a program whose instances and Shared would take more together is refused before anything is allocated, in compile()
   and check(), at its largest field's declaration (`tooLarge`: the sizes counted without FMinus's, which wrap past what
@@ -1037,6 +1037,14 @@ place (its `products/<key>.cmake`, and its names in the docs).
   folder, or throw. The probes set such a variable with `Tools/probes/common/EnvPath.h`. Two programs' text is in the
   code page and stays with `path(std::string)` and `path::string()`: the headless renderer's command line (`main()` gets
   it so) and the paths made of it, and the installer's, whose code page is UTF-8 (`Utf8.manifest`).
+- **No name a Windows disk cannot hold, on any system** (`dsp/Sources.h`'s `isDeviceName`: CON, PRN, AUX, NUL, COM1 to
+  COM9, LPT1 to LPT9, any case, alone or before a `.`; a `.` at the end), since projects travel: `validFileName` refuses
+  one (a sample's too), and a new project's name, which is its file's, goes through `projectstore::projectName` ("Aux" is
+  "Aux_"; one there under that very name keeps it). A session's or a version's file or sample made with one before goes by
+  a name beside it that none has (`nameBeside`, `assets::heldNames`: "aux.fm" is "aux_.fm", or "aux_-2.fm"), what names it
+  in quotes with it (`renameQuoted`) and a netlist's module by the name it had from its file (`withTitle`), so the program
+  compiles and plays as it did. A new path that makes a file or a folder of a user's name takes `offDevice`; one that asks
+  whether such a file is there looks in the folder's listing, since Windows says of a device's path that it is there.
 - **Platform code is named for its platform**: `Source/plugin/standalone/*Win.cpp` (Windows' title bar, a JUCE menu bar
   in the window: `NativeWindow.h`'s `menuBarModel()`) and `*None.cpp` (no racing wheel) beside the macOS `.mm` and IOKit
   sources, chosen by CMakeLists.txt's filter; elsewhere `#if defined(_WIN32)` beside the POSIX code (SelfTester's thread
@@ -2601,11 +2609,13 @@ place (its `products/<key>.cmake`, and its names in the docs).
   say; never a system's file (`git::systemFiles`), which `ignoreSystemFiles` names in the folder's `.git/info/exclude`.
 - **The folder is the user's too:** every operation is refused while the folder is on another branch than the link's,
   and `commitNew` while a file it would write or remove differs from HEAD, or is there ignored, and is no write of the
-  plugin's (`folderIsOurs`; `Link::uncommitted` notes what a failed commit left). Every press first takes in the commits
-  made there since `Link::commit` (`takeCommits`), before anything is committed over them: saved as a version unless a
-  version to commit has them already (a program file by its text as the editor holds it, `leftAs`, as
-  `projecttree::write` leaves such a file), the newest version saved since again on top and the press ended there; a
-  commit the plugin adds to HEAD keeps `Link::commit` with it, or the next press takes it for the user's.
+  plugin's (`folderIsOurs`; `Link::uncommitted` notes what a failed commit left); a pull, a merge, Keep mine and Take
+  theirs while one there is in the way of what they bring (`folderMoves`, asked before any version is saved, since git
+  writes over an ignored file with no word; never a system's file, or a `.DS_Store` would stop a pull). Every press
+  first takes in the commits made there since `Link::commit` (`takeCommits`), before anything is committed over them:
+  saved as a version unless a version to commit has them already (a program file by its text as the editor holds it,
+  `leftAs`, as `projecttree::write` leaves such a file), the newest version saved since again on top and the press ended
+  there; a commit the plugin adds to HEAD keeps `Link::commit` with it, or the next press takes it for the user's.
 - **Whose link:** a press finds its project's link by `projectstore::idOf`, never by the id as the file has it (a copy
   made in the file manager has the original's until it gets its own), and at its end writes it with `updateLink`, only
   over the link it began with, so a Disconnect meanwhile stands; `setLink` is Connect's and Add's.

@@ -2428,7 +2428,7 @@ namespace playground
         // The samples (a state from before them, or saved with none, has none), decoded here, before its program
         // compiles with them.
         std::vector<std::string> samplesRefused;
-        const Assets samples = assetsOfState(state, samplesRefused);
+        const Assets samples = assetsOfState(state, run, draft.files, samplesRefused);
         state.removeChild(state.getChildWithName("ASSETS"), nullptr);
         // One of them given twice (a damaged state) leaves none behind among the parameters, where the next session would
         // be saved with it, ahead of its own.
@@ -3602,11 +3602,11 @@ namespace playground
         {
             const std::lock_guard<std::mutex> lock(programMutex_);
             job.midi.inherited = midiOpened_ && *midiOpened_ == job.midi.mappings
-                              && projectstore::sameName(projectstore::tidyName(name), projectName_);
+                              && projectstore::sameName(projectstore::projectName(name), projectName_);
         }
         job.samples = assetsNow();
         // A factory project is never written: its name, or a new project's while one is open, saves the user's own copy.
-        if (isFactoryName(name) || (isFactoryName(job.open) && !projectstore::exists(name)))
+        if (isFactoryName(name) || (isFactoryName(job.open) && !projectstore::exists(projectstore::projectName(name))))
         {
             job.copy = true;
             job.copyFrom = isFactoryName(name) ? name : job.open;
@@ -3645,7 +3645,7 @@ namespace playground
             return;
         try
         {
-            const std::string tidy = projectstore::tidyName(job.name);
+            const std::string tidy = projectstore::projectName(job.name);
             if (job.result->id.empty() || job.result->id != job.knownId || !projectstore::sameName(tidy, job.knownIdName))
                 job.ownerId = projectstore::idOf(tidy);
         }
@@ -3665,7 +3665,7 @@ namespace playground
             return false;
         }
         const projectstore::Saved& r = *job.result;
-        const std::string tidy = projectstore::tidyName(job.name);
+        const std::string tidy = projectstore::projectName(job.name);
         saved = { r.number, r.unchanged, r.created, tidy, false, r.dropped, r.droppedFrom, r.droppedTo };
         if (!r.unchanged && job.who)
             journal_.note(*job.who, "saved version " + std::to_string(r.number) + " of \"" + tidy + "\"");
@@ -3714,7 +3714,7 @@ namespace playground
             return true;
         }
         SaveJob job = takeSave(name, {}, Journal::Who::user);
-        saveState_.name = projectstore::tidyName(name);
+        saveState_.name = projectstore::projectName(name);
         if (job.copy)
         {
             // A factory project's copy: its one version, at once (the store's copy of what is compiled in).

@@ -310,13 +310,13 @@ namespace playground
                 const std::string name = call.name.empty() ? st.name : call.name;
                 if (name.empty())
                     return fail("No project is open: name the new project (name). Nothing was saved.");
-                const bool another = !st.name.empty() && !isFactoryName(name) && !projectstore::sameName(projectstore::tidyName(name), st.name)
-                                  && projectstore::exists(name);
+                const bool another = !st.name.empty() && !isFactoryName(name) && !projectstore::sameName(projectstore::projectName(name), st.name)
+                                  && projectstore::exists(projectstore::projectName(name));
                 const std::string note = projectstore::noteLead(call.note);
                 SavedVersion saved;
                 if (!saveVersionAs(name, note.empty() ? std::string("Claude") : "Claude: " + note, who, saved, why))
                     return fail("Nothing was saved: " + why + ".");
-                const std::string into = saved.name.empty() ? projectstore::tidyName(name) : saved.name;
+                const std::string into = saved.name.empty() ? projectstore::projectName(name) : saved.name;
                 std::string text;
                 if (saved.unchanged)
                     text = "Nothing new to save: version " + std::to_string(saved.number) + " of " + inQuotes(into)

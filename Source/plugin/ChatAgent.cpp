@@ -5616,7 +5616,7 @@ namespace playground
             if (i < 0)
                 return fail("There is no file " + file + ". The files: " + names(d));
             if (!validFileName(to))
-                return fail("'" + to + "' cannot name a file");
+                return fail("'" + to + "' cannot name a file" + (isDeviceName(to) ? std::string(" (Windows keeps that name for a device)") : std::string()));
             if (findFile(d, to) >= 0)
                 return fail("There is a file " + to + " already");
             d.files[static_cast<std::size_t>(i)].name = to;

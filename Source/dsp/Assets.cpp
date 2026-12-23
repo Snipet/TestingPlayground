@@ -98,6 +98,7 @@ namespace playground::assets
             stem.erase(stem.begin());
         if (stem.empty() || ext.size() >= kMaxNameLength)
             return {};
+        stem = offDevice(std::move(stem));
         const auto fit = [&](const std::string& tail) {
             std::string s = stem.substr(0, kMaxNameLength - ext.size() - tail.size());
             while (!s.empty() && (s.back() == '-' || s.back() == '.'))
@@ -108,6 +109,25 @@ namespace playground::assets
         for (int n = 2; std::find(taken.begin(), taken.end(), name) != taken.end() && n < 1000; ++n)
             name = fit("-" + std::to_string(n));
         return validName(name) ? name : std::string();
+    }
+
+    std::vector<std::string> heldNames(const std::vector<std::string>& names, std::initializer_list<Sources*> programs)
+    {
+        std::vector<std::string> out = names;
+        for (std::size_t i = 0; i < names.size(); ++i)
+        {
+            if (!isDeviceName(names[i]))
+                continue;
+            if (const auto first = std::find(names.begin(), names.end(), names[i]) - names.begin(); static_cast<std::size_t>(first) < i)
+                out[i] = out[static_cast<std::size_t>(first)];
+            else if (const std::string to = tidyName(names[i], out); !to.empty())
+            {
+                for (Sources* files : programs)
+                    renameQuoted(*files, names[i], to);
+                out[i] = to;
+            }
+        }
+        return out;
     }
 
     Audio resample(const Audio& from, double rate)
@@ -269,7 +289,7 @@ namespace playground::assets
             return n + " is not a WAV, AIFF or FLAC file (.wav, .aif, .aiff or .flac): a sample is one of those";
         if (!validFileName(name))
             return n + ": a sample's name has 1 to " + std::to_string(kMaxNameLength)
-                 + " letters, digits, _, - and ., not starting with '.'";
+                 + " letters, digits, _, - and ., not starting with '.', and is none that Windows keeps for a device (" + kDeviceNames + ")";
         if (bytes > kMaxFileBytes)
             return n + " is " + sizeText(bytes) + ": a sample may be " + sizeText(kMaxFileBytes) + " at most";
         std::size_t total = bytes;

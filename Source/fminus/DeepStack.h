@@ -18,8 +18,10 @@
 //                from inside one's work (here()), it calls `work` where it is. With no thread to be had it calls `work`
 //                on the caller's, as deep as that one goes.
 //   call(f)      run(), giving back what f() returned
-//   lentMs()     the CPU time of the calling thread's run()s so far, ms: what a probe that times the calling thread adds
-//                (Probe.h's threadMs), since a compile's work is none of that thread's own
+//   lentCpu()    the CPU time of the calling thread's run()s so far: what a probe that times the calling thread adds
+//                (Probe.h's threadMs), since a compile's work is none of that thread's own. In ms; on Windows in the
+//                thread's cycles, which its reader divides by the time-stamp counter's rate with its own (GetThreadTimes'
+//                ms there are whole scheduler ticks of about 15.6)
 //
 // The thread takes from the caller what a thread has of its own and a compile could tell: its floating-point mode
 // (rounding, flush to zero: constants are folded in it), its locale (POSIX; FMinus's numbers are read under Numbers.h's
@@ -44,7 +46,7 @@ namespace playground::deepstack
 
     bool here() noexcept;
     void run(const std::function<void()>& work);
-    inline double lentMs() noexcept { return detail::lent; }
+    inline double lentCpu() noexcept { return detail::lent; }
 
     template <typename F>
     auto call(F&& f)

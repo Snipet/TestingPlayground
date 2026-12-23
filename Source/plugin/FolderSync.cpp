@@ -676,7 +676,7 @@ namespace playground
         char stamp[32];
         std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tm);
         const std::size_t dot = name.rfind('.');
-        const std::string stem = dot == std::string::npos || dot == 0 ? name : name.substr(0, dot);
+        const std::string stem = offDevice(dot == std::string::npos || dot == 0 ? name : name.substr(0, dot));
         const std::string ext = dot == std::string::npos || dot == 0 ? std::string() : name.substr(dot);
         std::string file = stem + "." + side + "-" + stamp + ext;
         for (int n = 2; fs::exists(dir / pathOf(file), ec) && n < 100; ++n)
