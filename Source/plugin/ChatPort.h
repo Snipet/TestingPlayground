@@ -24,8 +24,8 @@
 //                    goes too); Claude answers (and works) in the background. While Claude's question
 //                    waits (asking), the message answers it in the user's own words. False when it was not taken
 //                    (nothing to send; the chat busy: a turn, or a call of Claude Desktop's; or, the first time, while
-//                    the settings that say which provider was chosen cannot be read, the chat saying so): the box
-//                    keeps it
+//                    the settings that say which provider was chosen cannot be read, the chat saying so; or while a
+//                    state the host loads on a thread of its own is putting another chat in place): the box keeps it
 //   answer()         the user's answer to Claude's question (ask_user), one per question: the chosen options' labels;
 //                    Claude's turn goes on with it. The question stays open where send() would not take a message
 //   clearChecks()    forgets Claude's checks (set_checks): the plugin no longer measures them after a run

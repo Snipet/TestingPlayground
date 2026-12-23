@@ -975,6 +975,7 @@ namespace playground::chatstore
         constexpr const char* kChatExtension = ".chat";
         constexpr const char* kMetaExtension = ".meta";
         constexpr const char* kSaltFile = ".salt";
+        constexpr const char* kLockFile = ".chats-lock";
 
         // The chats' keys by the salt they were made from: PBKDF2's 100,000 rounds once a salt in a process, so a list
         // of every chat of a project (each file sealed under the store's salt) costs one derivation, not one a file.
@@ -1171,6 +1172,25 @@ namespace playground::chatstore
         }
 
         std::mutex writeMutex;                           // this process's chat writes, one at a time
+
+        // And one process at a time (two hosts with one project's chat open): a chat's file is compared with its writer's
+        // stamp and written under one lock, so of two saves made at once the later finds a conflict. Held for a look and a
+        // write alone, and waited for as long at most as a reader of the file is (files::kWaitMs): a save may run on the
+        // message thread. A folder that has no locks is written as if this process were alone.
+        class Writing
+        {
+        public:
+            Writing()
+                : one_(writeMutex),
+                  folder_(files::pathOf(chatsDirectory().getChildFile(kLockFile).getFullPathName().toStdString()), files::kWaitMs)
+            {
+            }
+            bool busy() const noexcept { return folder_.busy(); }        // another process holds it still
+
+        private:
+            std::lock_guard<std::mutex> one_;
+            files::FileLock folder_;
+        };
     }
 
     std::string newId()
@@ -1312,7 +1332,15 @@ namespace playground::chatstore
                 *why = "not a chat's id";
             return SaveResult::failed;
         }
-        const std::lock_guard<std::mutex> lock(writeMutex);
+        if (!ensureDirectory(why) || !privateFolder(chatsDirectory(), why))   // the lock's folder
+            return SaveResult::failed;
+        const Writing writing;
+        if (writing.busy())
+        {
+            if (why != nullptr)
+                *why = "another copy of the plugin is writing its chats";
+            return SaveResult::failed;
+        }
         if (!ownerFolder(owner, dir, why))
             return SaveResult::failed;
         const juce::File f = chatFile(dir, meta.id);
@@ -1339,7 +1367,7 @@ namespace playground::chatstore
 
     bool renameChat(std::string_view owner, std::string_view id, std::string_view title)
     {
-        const std::lock_guard<std::mutex> lock(writeMutex);
+        const Writing writing;
         const juce::File dir = ownerPath(owner);
         if (dir == juce::File() || !validId(id) || !chatFile(dir, id).existsAsFile())
             return false;
@@ -1353,7 +1381,7 @@ namespace playground::chatstore
 
     bool removeChat(std::string_view owner, std::string_view id)
     {
-        const std::lock_guard<std::mutex> lock(writeMutex);
+        const Writing writing;
         const juce::File dir = ownerPath(owner);
         if (dir == juce::File() || !validId(id))
             return false;
@@ -1366,7 +1394,7 @@ namespace playground::chatstore
 
     bool moveChat(std::string_view from, std::string_view to, std::string_view id)
     {
-        const std::lock_guard<std::mutex> lock(writeMutex);
+        const Writing writing;
         const juce::File src = ownerPath(from);
         juce::File dst;
         if (src == juce::File() || !validId(id) || !chatFile(src, id).existsAsFile() || !ownerFolder(to, dst, nullptr))
@@ -1384,7 +1412,7 @@ namespace playground::chatstore
 
     bool removeOwner(std::string_view owner)
     {
-        const std::lock_guard<std::mutex> lock(writeMutex);
+        const Writing writing;
         const juce::File dir = ownerPath(owner);
         return dir == juce::File() || !dir.exists() || dir.deleteRecursively();
     }

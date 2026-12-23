@@ -186,7 +186,10 @@ namespace playground::chatstore
     std::optional<Loaded> loadChat(std::string_view owner, std::string_view id, std::string* why = nullptr);
     // A chat written (the folder made, 0700, the files 0600): `stamp` is what the caller last wrote or read of it (none:
     // it has not), and becomes what it wrote. `conflict`, and nothing written, when the file is there and not as
-    // `stamp` says (another writer's: the caller keeps its chat under a new id instead), or there and `stamp` none.
+    // `stamp` says (another writer's: the caller keeps its chat under a new id instead), or there and `stamp` none. The
+    // look and the write are one step among the processes too (chats/.chats-lock, waited for files::kWaitMs at most;
+    // `failed`, with why, while another holds it still: the next save tries again); a chat renamed, moved or deleted
+    // waits as long, then goes on.
     enum class SaveResult : uint8_t { ok, conflict, failed };
     SaveResult saveChat(std::string_view owner, const ChatMeta& meta, const std::string& state, Stamp& stamp,
                         std::string* why = nullptr);

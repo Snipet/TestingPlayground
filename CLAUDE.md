@@ -1469,10 +1469,12 @@ place (its `products/<key>.cmake`, and its names in the docs).
     ask at every change), before another chat shows, on a new chat and when the agent goes; only when it changed (its
     state, title or name: `storedDigest_`; a pill or a redraw writes nothing, its time kept) and holds more than the
     chat's notes; one writer at a time (`storeMutex_`, never under `mutex_`; a switch stops and
-    joins the worker before it takes it). A chat file another writer changed since it was read here (two instances
-    with one chat; `chatstore::Stamp`, its time, size and identity: each save renames a new file in) is a conflict:
-    this one is kept under a new id. A project's chat whose folder is gone since it was
-    kept here (the project deleted in another instance) is not written back. A write that fails (or is held back so)
+    joins the worker before it takes it) and one process at a time (`ChatStore`'s `.chats-lock` beside the chats, held
+    for the look at the file and its write alone, waited for half a second at most: past it the save failed, and is
+    tried again). A chat file another writer changed since it was read here (two instances with one chat;
+    `chatstore::Stamp`, its time, size and identity: each save renames a new file in) is a conflict: this one is kept
+    under a new id. A project's chat whose folder is gone since it was kept here (the project deleted in another
+    instance) is not written back. A write that fails (or is held back so)
     says so in the chat once, is tried again at every keep, and says so again once it is kept: the session no longer
     holds the chat.
   - **The session** keeps `<CHAT instance owner chat>` and never a word of the conversation. A session from before
@@ -1610,7 +1612,13 @@ place (its `products/<key>.cmake`, and its names in the docs).
     `gui.menus` PROVIDER check it all.
 - **Threads.** ChatPort calls run on the message thread; a turn runs on the agent's worker, which reaches the plugin
   only through `ChatHost` (the draft under `programMutex_`, RUN through the Compiler, a dial queued for `poll()`). The
-  audio thread never sees the chat.
+  audio thread never sees the chat. A host may load a state on a thread of its own beside them, so the worker, and the
+  chat shown, have one owner at a time: whoever holds `turnsMutex_`, from the worker's join until the turn has started
+  (`send`, `answer`) or the other chat shows (`endTurn`: a new, an opened or a deleted chat, `setOwner`'s open, a
+  state's). `send` and `answer` never wait for it: while a load replaces the chat they take nothing, and the box keeps
+  the words. It is taken before `storeMutex_` and `mutex_`, never with either held, and never by the turn's own thread,
+  which its holder joins (its carry, its move and its pending open take `storeMutex_` alone). A new call that joins or
+  starts the worker, or shows another chat, holds it (`plugin.chats` LOAD).
 - **The usage ledger** (`plugin/Usage.h`, `UsagePrices.cpp`, `ChatUsage.cpp`; docs/plan/09-usage.md): added to once
   for every request that reached an API and reported usage, whatever became of it (a turn's rounds, each retry and
   broken stream, the fast-mode and web tools' second requests, the planner's, a provider's work-around request):

@@ -1513,7 +1513,10 @@ namespace playground
             const std::lock_guard<std::mutex> lock(mutex_);
             attachCv_.notify_all();                // a message waiting for its pictures (takePending) goes now
         }
-        joinWorker();
+        {
+            const std::lock_guard<std::mutex> turns(turnsMutex_);
+            joinWorker();
+        }
         {
             const std::lock_guard<std::mutex> lock(usageMutex_);
             usageStopping_ = true;                 // a usage read a probe held goes on (holdUsageReadsForTests)
@@ -1548,7 +1551,10 @@ namespace playground
 
     void ChatAgent::waitIdle()
     {
-        joinWorker();
+        {
+            const std::lock_guard<std::mutex> turns(turnsMutex_);
+            joinWorker();
+        }
         waitJobs();
     }
 
@@ -1607,6 +1613,17 @@ namespace playground
     {
         if (worker_.joinable())
             worker_.join();
+    }
+
+    std::unique_lock<std::mutex> ChatAgent::endTurn()
+    {
+        stop();                                    // whoever holds the turn may be waiting for it to end
+        std::unique_lock<std::mutex> turns(turnsMutex_);
+        stop();                                    // and one that began while this waited (a message sent meanwhile)
+        joinWorker();
+        if (switchHook_)
+            switchHook_();
+        return turns;
     }
 
     // ---- ChatPort -----------------------------------------------------------------------------------------------------
@@ -1881,6 +1898,11 @@ namespace playground
     {
         const std::string trimmed = juce::String(message).trim().toStdString();
         const auto nothing = [&] { return trimmed.empty() && attached_.empty() && attaching_ == 0; };   // mutex held
+        // Held by another call (a state a host loads on a thread of its own), the chat shown is being replaced: the words
+        // are no message of the one that comes, and the box keeps them.
+        const std::unique_lock<std::mutex> turns(turnsMutex_, std::try_to_lock);
+        if (!turns.owns_lock())
+            return false;
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             if (busy_ || nothing())
@@ -2033,6 +2055,9 @@ namespace playground
 
     void ChatAgent::answer(const std::vector<std::string>& answers)
     {
+        const std::unique_lock<std::mutex> turns(turnsMutex_, std::try_to_lock);
+        if (!turns.owns_lock())
+            return;                                // another chat is on its way, as for send
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             if (busy_ || asking_.empty())
@@ -2181,8 +2206,7 @@ namespace playground
     // A new chat: the one shown kept on this Mac (it stays in the list), then a new one of the same owner.
     void ChatAgent::newChat()
     {
-        stop();
-        joinWorker();
+        const std::unique_lock<std::mutex> turns = endTurn();
         const std::lock_guard<std::mutex> store(storeMutex_);
         keepLocked();
         std::string owner, label;
@@ -2380,8 +2404,7 @@ namespace playground
 
     void ChatAgent::loadState(const std::string& json)
     {
-        stop();
-        joinWorker();
+        const std::unique_lock<std::mutex> turns = endTurn();
         readState(json);
     }
 

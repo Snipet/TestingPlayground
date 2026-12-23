@@ -10,7 +10,8 @@
 //            same writer's ok under the same id (no conflict), and a chat never written leaves none; files not sealed
 //            here (a chat and its .meta, a chat alone) are not listed, a chat sealed here without its .meta is, titled
 //            "Chat"; an owner or an id that is no folder's name (../, upper case, a slash) is refused before it
-//            reaches a path
+//            reaches a path; another process holding the chats' lock: a save waits for it, then is refused, saying why,
+//            nothing written; one that writes the chat meanwhile and lets go: a conflict, theirs as it was
 //   ID       a project gets a UUID when it is first saved, kept by its next save; renamed in the Finder it keeps it
 //            (load, idOf), and nameOfId finds it by it; a copy made in the Finder gets an id of its own when opened,
 //            the original keeping its, renamed since the copy too; a project from before ids gets one when opened,
@@ -58,6 +59,12 @@
 //   STOPWAIT a project opened while view_panel waits for the message thread (this one, not polling): back at once
 //   KEEPFAIL the instance's folder cannot be made: the chat says so once, nothing kept; made possible, the next save
 //            keeps it and the chat says so
+//   LOAD     a host that loads states on a thread of its own, beside the message thread's chat: one in the middle of a
+//            send: the message stays in the chat it was typed in, whose turn it ends, and the state's chat shows; one
+//            under way: a message is not taken, at once; New chat while a load waits for the turn to end:
+//            both come back; forty loads beside sends and opens: no message lost, none in another project's chat, the
+//            chat shown the project's; a project the user opens again while Claude Desktop's open is showing the other's
+//            chat: the user's stands
 //   CLOSE    a change not kept yet (Claude Desktop's work) is kept when the processor goes
 #include "Probe.h"
 
@@ -67,6 +74,7 @@
 #include "plugin/ChatAgent.h"
 #include "plugin/ChatStore.h"
 #include "plugin/EditorPort.h"
+#include "plugin/FileReplace.h"
 #include "plugin/Processor.h"
 #include "plugin/ProjectExport.h"
 #include "plugin/ProjectStore.h"
@@ -82,8 +90,10 @@
 #include <sys/stat.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <string>
 #include <thread>
@@ -202,6 +212,34 @@ namespace
                 return true;
         return false;
     }
+
+    // Until `done`, polled every millisecond, for ten seconds at most.
+    bool until(const std::function<bool()>& done)
+    {
+        for (int k = 0; k < 10000 && !done(); ++k)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return done();
+    }
+
+    // A connection that takes a while to end once the chat stops it.
+    struct Slow final : fake::claude::Transport
+    {
+        explicit Slow(std::atomic<bool>& up) : up_(up) {}
+        fake::claude::HttpResult post(const std::string&, const std::string&, const std::string&, const fake::claude::Headers&,
+                                      const std::function<bool(std::string_view)>&, const std::atomic<bool>& cancel) override
+        {
+            up_.store(true);
+            while (!cancel.load())
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            return { 0, "cancelled", {}, -1, {} };
+        }
+        fake::claude::HttpResult get(const std::string&, const std::string&, const fake::claude::Headers&, const std::atomic<bool>&) override
+        {
+            return { 500, {}, {}, -1, {} };
+        }
+        std::atomic<bool>& up_;
+    };
 
     // The last entry of a kind's text.
     std::string lastOf(const pg::ChatState& s, pg::ChatEntry::Kind kind)
@@ -333,6 +371,31 @@ PROBE(plugin, chats)
             const bool refused = cs::saveChat(owner, never, state, none) == cs::SaveResult::failed;
             neverChat.deleteRecursively();
             P.eq("store.new_refused_leaves_none", refused && !dir.getChildFile(juce::String(never.id) + ".meta").exists() ? 1 : 0, 1);
+        }
+        // Another process with the chats' lock (a handle of the probe's own, which the lock tells apart as it does a
+        // process's): a save waits, then is refused; and the file is compared once the lock is had, so theirs, written
+        // meanwhile, is a conflict.
+        {
+            cs::Stamp mine = cs::loadChat(owner, meta.id)->stamp;
+            const std::string theirs = bytesOf(chatFile);
+            auto lock = std::make_unique<pg::files::FileLock>(pg::files::pathOf(chats.getChildFile(".chats-lock").getFullPathName().toStdString()), 0);
+            P.eq("store.lock_had", lock->held() ? 1 : 0, 1);
+            why.clear();
+            P.eq("store.lock_held_refused", cs::saveChat(owner, meta, state + "    ", mine, &why) == cs::SaveResult::failed && !why.empty()
+                                                && bytesOf(chatFile) == theirs ? 1 : 0, 1);
+            std::thread other([&] {
+                std::this_thread::sleep_for(std::chrono::milliseconds(60));
+                const juce::File beside = dir.getChildFile("theirs");
+                beside.replaceWithData(theirs.data(), theirs.size());
+                std::error_code ec;
+                pg::files::replace(pg::files::pathOf(beside.getFullPathName().toStdString()), pg::files::pathOf(chatFile.getFullPathName().toStdString()), ec);
+                lock.reset();
+            });
+            cs::SaveResult waited = cs::SaveResult::failed;
+            for (int k = 0; k < 20 && waited == cs::SaveResult::failed; ++k)     // (a machine that stalls past the wait)
+                waited = cs::saveChat(owner, meta, state + "    ", mine);
+            other.join();
+            P.eq("store.lock_theirs_conflict", waited == cs::SaveResult::conflict && bytesOf(chatFile) == theirs ? 1 : 0, 1);
         }
         // Names that are no folder's.
         P.eq("store.owner_dotdot", cs::validOwner("../x") || cs::validOwner("..") || cs::validOwner("a/b") ? 1 : 0, 0);
@@ -1018,6 +1081,164 @@ PROBE(plugin, chats)
             (void)stateOf(f);                                  // the next save keeps it
             P.eq("keepfail.kept_after", storeHolds(owner, "PHRASE-F")
                                             && has(lastOf(f.chatAgent().chatState(), pg::ChatEntry::Kind::note), std::string("kept on ") + pg::kThisMachine + " again") ? 1 : 0, 1);
+        }
+
+        // ---- LOAD (a host's thread loads states beside the message thread's chat) -------------------------------------
+        {
+            P.eq("load.made", ps::saveVersion("Load A", program("load a"), 0, {}).has_value()
+                                  && ps::saveVersion("Load B", program("load b"), 0, {}).has_value() ? 1 : 0, 1);
+            pg::Processor l;
+            pg::ChatAgent& talk = l.chatAgent();
+            pg::EditorPort& ed = l.editorPort();
+            const auto w = wire(l);
+            P.eq("load.opened_a", ed.openProject("Load A", 0, why) ? 1 : 0, 1);
+            l.settle();
+            turn(l, *w, "PHRASE-LA in A", "Plan LA.", "sig-la", "Answer LA.");
+            const juce::MemoryBlock stateA = stateOf(l);
+            P.eq("load.opened_b", ed.openProject("Load B", 0, why) ? 1 : 0, 1);
+            l.settle();
+            turn(l, *w, "PHRASE-LB in B", "Plan LB.", "sig-lb", "Answer LB.");
+            const juce::MemoryBlock stateB = stateOf(l);
+            const std::string idLa = idInFile("Load A"), idLb = idInFile("Load B");
+            const auto hostLoads = [&l](const juce::MemoryBlock& m) { l.setStateInformation(m.getData(), static_cast<int>(m.getSize())); };
+
+            // A load in the middle of a send: the message is of the chat it was typed in.
+            {
+                fake::Response hangs = fake::Response::ok(fake::Sse().start().text("I am "));
+                hangs.stall = true;
+                w->add(hangs);
+                std::thread host;
+                talk.setSendHookForTests([&] {
+                    host = std::thread([&] { hostLoads(stateA); });
+                    (void)until([&] { return talk.stopping(); });                  // the load has come to the chat,
+                    std::this_thread::sleep_for(std::chrono::milliseconds(200));   // and time enough to show its own
+                });
+                const bool sent = talk.send("PHRASE-LC typed in B");
+                talk.setSendHookForTests({});
+                host.join();
+                talk.waitIdle();
+                l.settle();
+                P.eq("load.sent", sent && !talk.chatState().busy ? 1 : 0, 1);
+                P.eq("load.message_in_its_chat", storeHolds(idLb, "PHRASE-LC") && !storeHolds(idLa, "PHRASE-LC") ? 1 : 0, 1);
+                P.eq("load.state_chat_shown", talk.chatOwner() == idLa && has(said(talk.chatState()), "PHRASE-LA")
+                                                  && !has(said(talk.chatState()), "PHRASE-LC") ? 1 : 0, 1);
+            }
+
+            // Loads beside sends and opens, one of each a round: every message taken is in one chat, the one it was typed in
+            // or the one that shows, and the chat shown is the project's.
+            {
+                std::atomic<int> go{ 0 }, done{ 0 };
+                constexpr int kLoads = 40;
+                std::thread host([&] {
+                    for (int k = 1; k <= kLoads; ++k)
+                    {
+                        while (go.load() < k)
+                            std::this_thread::yield();
+                        hostLoads(k % 2 != 0 ? stateB : stateA);
+                        done.store(k);
+                    }
+                });
+                std::vector<std::string> taken;
+                int strangers = 0;
+                for (int k = 1; k <= kLoads; ++k)
+                {
+                    if (const std::string words = "PHRASE-L" + std::to_string(1000 + k); talk.send(words))
+                        taken.push_back(words);
+                    std::this_thread::sleep_for(std::chrono::microseconds(300 * (k % 12)));
+                    go.store(k);
+                    if (const std::string words = "PHRASE-L" + std::to_string(2000 + k); k % 3 == 0 && talk.send(words))
+                        taken.push_back(words);
+                    else if (k % 3 != 0)
+                        (void)ed.openProject(k % 2 != 0 ? "Load A" : "Load B", 0, why);
+                    while (done.load() < k)
+                    {
+                        l.poll();
+                        std::this_thread::sleep_for(std::chrono::microseconds(200));
+                    }
+                    l.settle();
+                    strangers += talk.chatOwner() == idInFile(ed.project().name) ? 0 : 1;
+                }
+                host.join();
+                talk.waitIdle();
+                (void)stateOf(l);                              // what shows, kept
+                int lost = 0;
+                for (const std::string& words : taken)
+                    lost += (storeHolds(idLa, words) ? 1 : 0) + (storeHolds(idLb, words) ? 1 : 0) == 1 ? 0 : 1;
+                std::printf("INFO     load: %zu messages taken in %d rounds, %d of them not in one chat, %d times another project's chat shown\n",
+                            taken.size(), kLoads, lost, strangers);
+                P.eq("load.rounds_no_message_lost", lost, 0);
+                P.eq("load.rounds_free", talk.chatState().busy ? 1 : 0, 0);
+            }
+
+            // Claude Desktop opens B; the user opens A again while that call, its work done, is putting B's chat in place
+            // (it waits for the chats' lock, the probe's meanwhile): the user's stands.
+            {
+                P.eq("load.moving_opened_a", ed.openProject("Load A", 0, why) ? 1 : 0, 1);
+                l.settle();
+                turn(l, *w, "PHRASE-LE in A", "Plan LE.", "sig-le", "Answer LE.");
+                pg::ChatAgent::McpResult opened;
+                std::atomic<bool> back{ false };
+                auto lock = std::make_unique<pg::files::FileLock>(pg::files::pathOf(chats.getChildFile(".chats-lock").getFullPathName().toStdString()), 0);
+                std::thread desktop([&] {
+                    opened = talk.mcpCall("projects", fake::claude::object({ { "action", "open" }, { "name", "Load B" }, { "discard", true } }));
+                    back.store(true);
+                });
+                const auto polled = [&](int ms) {
+                    for (int k = 0; k < ms; ++k)
+                    {
+                        l.poll();
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    }
+                };
+                for (int k = 0; k < 5000 && ed.project().name != "Load B"; ++k)
+                    polled(1);
+                polled(200);
+                P.eq("load.user_opens_a", ed.openProject("Load A", 0, why) ? 1 : 0, 1);
+                lock.reset();
+                while (!back.load())
+                    polled(1);
+                desktop.join();
+                l.settle();
+                P.eq("load.desktop_opened", opened.isError ? 0 : 1, 1);
+                P.eq("load.user_open_stands", ed.project().name == "Load A" && talk.chatOwner() == idLa
+                                                  && has(said(talk.chatState()), "PHRASE-LE") ? 1 : 0, 1);
+            }
+
+            // While a load puts its chat in place a message is not taken, at once: the box keeps it.
+            {
+                std::atomic<bool> inside{ false }, go{ false };
+                talk.setSwitchHookForTests([&] {
+                    inside.store(true);
+                    (void)until([&] { return go.load(); });
+                });
+                std::thread host([&] { hostLoads(stateB); });
+                const bool under = until([&] { return inside.load(); });
+                const bool took = talk.send("PHRASE-LF while it loads");
+                go.store(true);
+                host.join();
+                talk.setSwitchHookForTests({});
+                talk.waitIdle();
+                l.settle();
+                P.eq("load.not_taken_meanwhile", under && !took && !talk.chatState().busy && !has(said(talk.chatState()), "PHRASE-LF")
+                                                     && talk.chatOwner() == idLb ? 1 : 0, 1);
+            }
+
+            // New chat while a load waits for the turn to end.
+            {
+                P.eq("load.opened_a_again", ed.openProject("Load A", 0, why) ? 1 : 0, 1);
+                l.settle();
+                std::atomic<bool> up{ false };
+                talk.setTransport(std::make_unique<Slow>(up));
+                P.eq("load.turn_runs", talk.send("PHRASE-LD in A") && until([&] { return up.load(); }) ? 1 : 0, 1);
+                std::thread host([&] { hostLoads(stateB); });
+                P.eq("load.waits_for_the_turn", until([&] { return talk.chatState().activity == "Stopping"; }) ? 1 : 0, 1);
+                talk.newChat();
+                host.join();
+                l.settle();
+                const std::string shown = said(talk.chatState());
+                P.eq("load.new_chat_back", !talk.chatState().busy && talk.chatOwner() == idLb && !has(shown, "PHRASE-LD") ? 1 : 0, 1);
+                P.eq("load.stopped_turn_kept", storeHolds(idLa, "PHRASE-LD") && !storeHolds(idLb, "PHRASE-LD") ? 1 : 0, 1);
+            }
         }
 
         // ---- CLOSE (a change not kept yet is kept when the plugin closes) -------------------------------------------

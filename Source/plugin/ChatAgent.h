@@ -173,7 +173,8 @@
 //
 // Threads: the ChatPort calls run on the message thread; a turn runs on the agent's worker thread, which calls
 // ChatHost (whose implementation must be safe from that thread) and the transport. Pictures are read on a job thread
-// of their own, so the message thread never waits for them.
+// of their own, so the message thread never waits for them. A host may load a state on a thread of its own, beside all
+// of these: turnsMutex_ (below) gives the turn, and the chat shown, one owner at a time.
 #pragma once
 
 #include "plugin/Capture.h"
@@ -492,6 +493,9 @@ namespace playground
         // For probes: called in send() between its two looks at whether the chat is busy (the last turn's thread
         // joined, the plugin's state read), on the message thread: a probe starts a call of Claude Desktop's there.
         void setSendHookForTests(std::function<void()> hook) { sendHook_ = std::move(hook); }
+        // For probes: called where another chat is about to show, the turn stopped and joined (endTurn), on the thread
+        // that shows it: a probe holds a host's load there.
+        void setSwitchHookForTests(std::function<void()> hook) { switchHook_ = std::move(hook); }
         // For probes: called on the job thread before each picture is read: a probe holds the reads there.
         void setPictureReadHookForTests(std::function<void()> hook) { pictureReadHook_ = std::move(hook); }
         // For probes: called where edit_circuit has read the netlist and applied its commands, before each conditional
@@ -756,8 +760,12 @@ namespace playground
         // (cancel_), measure::kRenderSeconds at most, and a long render's progress in the activity ("Measuring the
         // sound: 84 of 300 s") a few times a second.
         measure::Cancel renderCancel(std::string doing);
+        // The turn's thread (turnsMutex_ held): started; joined when there is one.
         void startWorker();
         void joinWorker();
+        // The turn stopped and joined, for a call that shows another chat, which keeps what this gives until that chat
+        // shows: no turn starts meanwhile, and no other call joins one or shows a chat.
+        [[nodiscard]] std::unique_lock<std::mutex> endTurn();
         // loadState without stopping a turn (its own thread may call it: a change of owner it waited for).
         void readState(const std::string& json);
 
@@ -784,6 +792,7 @@ namespace playground
         std::function<void(int)> fileWriteHook_;                    // setFileWriteHookForTests
         std::function<void()> checksHook_;                          // setChecksHookForTests
         std::function<void()> sendHook_;                            // setSendHookForTests
+        std::function<void()> switchHook_;                          // setSwitchHookForTests
         std::function<void()> pictureReadHook_;                     // setPictureReadHookForTests
 
         mutable std::mutex mutex_;
@@ -940,7 +949,8 @@ namespace playground
         // held then (storedDigest_, keepLocked's: a redraw that changed nothing writes nothing; 0: unknown); storeMutex_
         // keeps the writes and the replacing of the chat one at a time (never taken under mutex_). An open asked from a
         // turn's own thread (turnThread_: the worker's, or an MCP call's; Claude Desktop's projects open) waits in
-        // pendingOwner_.
+        // pendingOwner_, and ownerMoving_ says that it is being shown now: chatOwner_ is then the owner it leaves, so an
+        // owner asked meanwhile is shown even when it is that one.
         std::string chatOwner_, ownerLabel_;
         std::string chatId_ = chatstore::newId();
         std::string chatTitle_;
@@ -956,6 +966,7 @@ namespace playground
             std::string owner, label;
         };
         PendingOwner pendingOwner_;                                 // mutex held
+        bool ownerMoving_ = false;                                  // mutex held
         bool keepFailed_ = false;                                   // the last keep failed, and the chat said so (mutex held)
         std::atomic<std::thread::id> turnThread_{};
         std::atomic<std::thread::id> helperThread_{};               // actForTurn's
@@ -965,6 +976,12 @@ namespace playground
         uint64_t mcpRunning_ = 0;                                   // the MCP call running (its number; mutex held)
         bool mcpRunningCancelled_ = false;                          // that call was cancelled (mutex held): its own
                                                                     // cancel, never another call's after it
+        // The turn's thread, and who may join it, start it or put another chat in place of the one shown: whoever holds
+        // turnsMutex_, from the join until the turn has started or the other chat shows. The calls that switch (endTurn)
+        // wait for it, as they wait for the turn they end; send and answer never do: while another holds it the chat shown
+        // is being replaced, so nothing goes. Taken before storeMutex_ and mutex_, with neither held, and never by the
+        // turn's own thread, which its holder may be joining (its carry, move and pending open take storeMutex_ alone).
+        std::mutex turnsMutex_;
         std::thread worker_;
         // Pictures to read: jobs run in order on one thread, started on first use, so the message thread never waits
         // for them.
