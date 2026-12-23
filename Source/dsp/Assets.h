@@ -46,6 +46,10 @@ namespace playground::assets
     // "<stem>-2<ext>", "<stem>-3<ext>", ...
     std::string tidyName(std::string_view fileName, const std::vector<std::string>& taken = {});
 
+    // A float file's value is broken when it is NaN, infinite or past this: far above any sound, but not above what a tool
+    // that makes infinities finite writes (a float's largest); a value within it can be squared, or resampled, in a float.
+    inline constexpr float kMaxLevel = 1e15f;
+
     // A sound, planar: channel c's frame i at data[c * frames + i].
     struct Audio
     {
@@ -53,6 +57,7 @@ namespace playground::assets
         int channels = 0;                           // 1 or 2
         int frames = 0;                             // each channel's
         std::vector<float> data;
+        int broken = 0;                             // how many of the file's values were broken (kMaxLevel): 0 in data
         double seconds() const noexcept { return rate > 0.0 ? static_cast<double>(frames) / rate : 0.0; }
     };
 
@@ -86,7 +91,8 @@ namespace playground::assets
         const Audio& audio() const noexcept;
         // The sound at `rate` (resample()'s), made the first time a rate is asked for: off the audio thread.
         std::shared_ptr<const Audio> at(double rate) const;
-        // "0.42 s, mono, 44.1 kHz, 37 KB"
+        // "0.42 s, mono, 44.1 kHz, 37 KB", and how many of its values were broken (Audio) when any was: ", 1 value not
+        // finite or past 1e15 read as 0"
         std::string describe() const;
 
     private:

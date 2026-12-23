@@ -49,7 +49,13 @@
 //   CAP      a project keeps its newest 100 versions, the numbers going on
 //   REFUSE   a project of the other kind is refused (the why names it), a damaged file and a missing name too, and the
 //            draft is untouched; a file (and the view's) nested 200,000 deep refused as a damaged one, its parse never
-//            begun (text/Json.h: 64 deep parses, 65 does not, brackets in a string of either quote no depth)
+//            begun (text/Json.h: 64 deep parses, 65 does not, brackets in a string of either quote no depth); past
+//            the bounds on objects' members, the different names of members and the values in all the same, at them not;
+//            one past a width and then nested too deep is said to be too deep
+//   DAMAGED  a file here with bytes that are no UTF-8 (an overlong NUL, 200 KB after it) opens, its other accents as they
+//            were, and takes a save; the view's keeps its stars; a version numbered 2147483647: the next save is there on
+//            the next load, the newest; a dial of 1e39 (past a float) reads as 0, before a write and after it; sixty
+//            thousand presets are read in little time
 //   CATEGORY the listing's entries carry the info's category, tags and description (PROJECTS groups by the first and
 //            searches all three); setProjectCategory sets it alone (tidied: spaces collapsed, cut to 24), the rest of the
 //            info as it was, and "" clears it; a project that is not there is refused
@@ -73,11 +79,14 @@
 //   VERSION  one version's content as the Compare card asks for it (versionPolled, the store's versionCached and its
 //            Reader's second job): not read on the asking thread (its parses none), `read` false until the Reader has
 //            read the file, then its files, dials (said as the panel says them) and note, its number; 0 the newest; a
-//            number not kept `missing`, a project that is not there too; the table keeps the newest 6 asked (the 7th
-//            asks the Reader again for the first); a file another rewrote is read again; a factory project's at once;
-//            the editor's own content (editorContent) its draft, its dials, with no read
+//            number not kept `missing`, a project that is not there too; the table keeps the newest asked
+//            (kKeptVersions; one more asks the Reader again for the first); eight Compare cards of two sides each, asking
+//            again whenever the Reader's revision moves, all have both, and then no file is read; a file another rewrote is
+//            read again; a factory project's at once; the editor's own content (editorContent) its draft, its dials, with
+//            no read
 //   PREVIEW  a version's panel as the Projects card asks for it (previewPolled): "reading" until the Reader has read
 //            the file another rewrote, then answered (drawn, or none, saying why); nothing parsed on the asking thread;
+//            a version with a shader's file named by a path outside: that file as it was, and no new one or folder made;
 //            one whose preparing throws (fminus/Failure.h's seam) fails in words, and the next is answered; one held in
 //            flight (the probes' gate) counts as waiting and not prepared, and lands once let go; a read of
 //            the Reader's that throws leaves that file unlisted until it changes, and a save that throws fails in words,
@@ -102,7 +111,7 @@
 //   LOCK     another process's hold of the folder's lock (a FileLock of the probe's): a save waits for it and joins what
 //            that one wrote, both versions kept (a try this thread held the lock too long in, on a busy machine, is made
 //            again); past the wait a preset and a delete are refused in words, nothing changed; where the lock cannot be
-//            had (a folder of its name) a save goes on
+//            had (a folder of its name) a save goes on; the very first save, with no folder yet, takes it too
 //   LEFT     what a process that ended in the middle of a write leaves beside a project: gone at the next write of
 //            another project's or a delete, while files of other names stay (one an older build left, the view's, a
 //            user's); kept where the folder's lock cannot be had, when another process may be writing it
@@ -872,6 +881,96 @@ PROBE(plugin, projects)
         P.eq("refuse.depth_in_strings", parses("[\"" + levels(100) + "\\\"[\", '" + levels(100) + "\"', 1]")
                                             && pg::json::tooDeep("['\"', " + levels(100)) && pg::json::tooDeep("[\"\\\\\", " + levels(100))
                                             ? 1 : 0, 1);
+        // An object of n members, m objects of one member each of its own name, and a list of n numbers.
+        const auto object = [](int n) {
+            std::string s = "{";
+            for (int k = 0; k < n; ++k)
+                s += (k > 0 ? ",\"k" : "\"k") + std::to_string(k) + "\":[0,'a,b']";
+            return juce::String(s + "}");
+        };
+        const auto named = [](std::size_t m) {
+            std::string s = "[";
+            for (std::size_t k = 0; k < m; ++k)
+                s += (k > 0 ? ",{\"k" : "{\"k") + std::to_string(k) + "\":\"x\"}";
+            return juce::String(s + "]");
+        };
+        const auto numbers = [](int n) { return juce::String("[") + juce::String::repeatedString("0,", n - 1) + "0]"; };
+        const auto bound = [](const juce::String& text) { return pg::json::boundOf(text); };
+        // Lists of objects of 1,000 members of the same names, each looked for among those before it.
+        const auto rows = [&object](int64_t m) {
+            const std::string one = object(1000).toStdString();
+            std::string s = "[";
+            for (int64_t k = 0; k < m; ++k)
+                s += (k > 0 ? "," : "") + one;
+            return juce::String(s + "]");
+        };
+        const int64_t most = pg::json::kMaxLookups / (1000 * 999 / 2);
+        P.eq("refuse.wide_members", parses(rows(most)) && !parses(rows(most + 1)) && bound(rows(most + 1)) == pg::json::Bound::tooWide
+                                        && bound(object(15000)) == pg::json::Bound::tooWide ? 1 : 0, 1);
+        const juce::String wideThenDeep = object(15000).dropLastCharacters(1) + ",\"x\":" + deep;
+        P.eq("refuse.wide_then_deep", bound(wideThenDeep) == pg::json::Bound::tooDeep && pg::json::tooDeep(wideThenDeep)
+                                          && !parses(wideThenDeep) ? 1 : 0, 1);
+        P.eq("refuse.wide_names", parses(named(pg::json::kMaxNames)) && !parses(named(pg::json::kMaxNames + 1)) ? 1 : 0, 1);
+        P.eq("refuse.wide_values", bound(numbers(pg::json::kMaxValues)) == pg::json::Bound::within
+                                       && bound(numbers(pg::json::kMaxValues + 1)) == pg::json::Bound::tooWide ? 1 : 0, 1);
+    }
+
+    // DAMAGED
+    {
+        const std::string head = std::string("{\"format\": \"funk-playground-project\", \"version\": 1, \"kind\": \"")
+                               + (kInstrument ? "instrument" : "effect") + "\", \"versions\": [{\"number\": ";
+        const std::string body = ", \"files\": [{\"name\": \"program.fm\", \"text\": \"old\"}]";
+        const auto put = [&](const char* name, const std::string& bytes) {
+            return dir.getChildFile(name).replaceWithData(bytes.data(), bytes.size());
+        };
+        const std::string tail = "\xC0\x80" + std::string(200000, 'A');
+        // The file's bytes, its note's other accent a character still.
+        const bool wrote = put("Stray.fmproject", head + "1, \"note\": \"caf\xC3\xA9 " + tail + "\"" + body + "}]}");
+        const std::optional<ps::Project> stray = ps::load("Stray");
+        P.eq("damaged.bytes_open", wrote && stray && stray->latest().files[0].text == "old"
+                                       && stray->latest().note.rfind("caf\xC3\xA9 \xEF\xBF\xBD\xEF\xBF\xBD" "AAA", 0) == 0
+                                       && stray->latest().note.size() == 200000 + 6 + 6 ? 1 : 0, 1);
+        const std::optional<ps::Saved> onStray = ps::saveVersion("Stray", { { "program.fm", "new" } }, 0, {});
+        const std::optional<ps::Project> strayNow = ps::load("Stray");
+        P.eq("damaged.bytes_saved_over", onStray && strayNow && strayNow->versions.size() == 2 && strayNow->latest().files[0].text == "new" ? 1 : 0, 1);
+
+        const juce::File view = dir.getChildFile(ps::kViewFile);
+        const juce::String viewBefore = view.loadFileAsString();
+        (void)put(ps::kViewFile, "{\"format\": \"funk-playground-projects-view\", \"favourites\": [\"Stray\"], \"search\": \"" + tail + "\"}");
+        const std::vector<std::string> stars = ps::view().favourites;
+        P.eq("damaged.view_keeps_stars", stars == std::vector<std::string>{ "Stray" } ? 1 : 0, 1);
+        if (viewBefore.isEmpty())
+            view.deleteFile();
+        else
+            view.replaceWithText(viewBefore);
+
+        (void)put("Top.fmproject", head + "2147483647" + body + "}]}");
+        const std::optional<ps::Saved> top = ps::saveVersion("Top", { { "program.fm", "new" } }, 0, {});
+        const std::optional<ps::Project> topNow = ps::load("Top");
+        std::printf("damaged: saved over v2147483647 as v%d; the newest is then v%d, \"%s\"\n", top ? top->number : 0,
+                    topNow ? topNow->latest().number : 0, topNow ? topNow->latest().files[0].text.c_str() : "");
+        P.eq("damaged.number_past_any", top && topNow && topNow->versions.size() == 2 && topNow->latest().number == top->number
+                                            && topNow->latest().files[0].text == "new" && topNow->versions[0].files[0].text == "old" ? 1 : 0, 1);
+
+        (void)put("Far.fmproject", head + "1" + body + ", \"dials\": [{\"name\": \"a\", \"value\": 1e39}]}]}");
+        const std::optional<ps::Project> far = ps::load("Far");
+        const bool written = ps::setCategory("Far", "Bass");
+        const std::optional<ps::Project> farNow = ps::load("Far");
+        P.eq("damaged.dial_finite", far && written && farNow && far->latest().dials[0].value == 0.0f
+                                        && farNow->latest().dials == far->latest().dials ? 1 : 0, 1);
+
+        std::string presets;
+        for (int k = 0; k < 60000; ++k)
+            presets += (k > 0 ? ",{\"name\":\"n" : "{\"name\":\"n") + std::to_string(k) + "\"}";
+        (void)put("Presets.fmproject", head + "1" + body + "}], \"presets\": [" + presets + ",{\"name\":\"N7\"}]}");
+        const double t0 = probe::threadMs();
+        const std::optional<ps::Project> many = ps::load("Presets");
+        const double ms = probe::threadMs() - t0;
+        std::printf("damaged: 60,000 presets read in %.0f ms\n", ms);
+        P.eq("damaged.many_presets", many && many->presets.size() == 60000 && many->preset("n7") != nullptr ? 1 : 0, 1);
+        P.le("damaged.many_presets_ms", ms, 5000.0);     // 33 s when each is looked for among all before it
+        for (const char* name : { "Stray", "Top", "Far", "Presets" })
+            (void)ps::remove(name);
     }
 
     // CATEGORY
@@ -1227,13 +1326,13 @@ PROBE(plugin, projects)
         P.eq("version.missing", gone.read && gone.missing && gone.files.empty() ? 1 : 0, 1);
         const pg::VersionContent none = pd.versionPolled("No Such Project", 1);
         P.eq("version.no_project", none.read && none.missing ? 1 : 0, 1);
-        // The table keeps the newest 6 asked: 1, 0, 99, then 2, 3, 4, 5 (2's files, the others missing): 1 goes.
-        for (const int n : { 2, 3, 4, 5 })
+        // The table keeps the newest kKeptVersions asked: 1, 0, 99, then 2, 3, ... (2's files, the others missing): 1 goes.
+        for (int n = 2; n < static_cast<int>(ps::kKeptVersions); ++n)
         {
             (void)pd.versionPolled("Diffs", n);
             (void)waitReader();
         }
-        P.eq("version.kept_six", ps::versionsKept() == ps::kKeptVersions ? 1 : 0, 1);
+        P.eq("version.kept", ps::versionsKept() == ps::kKeptVersions ? 1 : 0, 1);
         // 0 first (a hit: the last asked now), then 1, which went; the Reader's read of 1 then drops 99, never 0.
         const bool zeroKept = pd.versionPolled("Diffs", 0).read;
         P.eq("version.oldest_dropped", zeroKept && !pd.versionPolled("Diffs", 1).read ? 1 : 0, 1);
@@ -1248,6 +1347,49 @@ PROBE(plugin, projects)
         const pg::VersionContent again = pd.versionPolled("Diffs", 1);
         P.eq("version.rewritten_read", again.read && again.note == "rewritten elsewhere" ? 1 : 0, 1);
         P.eq("version.none_here", here(), 0);
+        // Eight Compare cards (DiffCard's tick), each a project's two versions: every card asks for both its sides whenever
+        // the Reader's revision moves.
+        {
+            struct Card
+            {
+                std::string project;
+                uint64_t seen = 0;
+                bool read[2] = { false, false };
+            };
+            std::vector<Card> cards;
+            bool ready = true;
+            for (int k = 0; k < 8; ++k)
+            {
+                cards.push_back({ "Card " + std::to_string(k), reader->revision() + 1 });
+                for (int v1 = 1; v1 <= 2; ++v1)
+                    ready = ready && ps::saveVersion(cards.back().project, { { "program.fm", "// " + std::to_string(v1) + "\n" } }, 0, {});
+            }
+            int rounds = 0;
+            for (bool asked = true; asked && rounds < 40; ++rounds)
+            {
+                asked = false;
+                for (Card& c : cards)
+                    if (const uint64_t r = reader->revision(); r != c.seen)
+                    {
+                        c.seen = r;
+                        asked = true;
+                        for (int side = 0; side < 2; ++side)
+                        {
+                            std::vector<ps::VersionAsk> asks;
+                            const std::optional<ps::VersionRead> v1 = ps::versionCached(c.project, side + 1, asks);
+                            if (!asks.empty())
+                                reader->requestVersions(asks);
+                            c.read[side] = v1 && v1->read;
+                        }
+                    }
+                (void)waitReader();
+            }
+            const bool all = std::all_of(cards.begin(), cards.end(), [](const Card& c) { return c.read[0] && c.read[1]; });
+            std::printf("version: eight Compare cards rest after %d rounds, each side read: %d\n", rounds, all ? 1 : 0);
+            P.eq("version.cards_settle", ready && all && rounds < 40 ? 1 : 0, 1);
+            for (const Card& c : cards)
+                (void)ps::remove(c.project);
+        }
         const std::vector<pg::ProjectEntry> factory = pd.factoryProjects();
         const pg::VersionContent fv = factory.empty() ? pg::VersionContent{} : pd.versionPolled(factory.front().name, 0);
         P.eq("version.factory_at_once", factory.empty() || (fv.read && !fv.missing && !fv.files.empty()) ? 1 : 0, 1);
@@ -1272,6 +1414,45 @@ PROBE(plugin, projects)
             P.eq("preview.answered", then.status != pg::PreviewState::Status::reading
                                          && (last.status == pg::PreviewState::Status::ready || last.status == pg::PreviewState::Status::failed) ? 1 : 0, 1);
             P.eq("preview.none_here", there(), 0);
+            // A project made elsewhere, its shader including files named by paths outside: its preview writes neither.
+            {
+                const juce::File outside = dir.getSiblingFile(dir.getFileName() + "-outside");
+                const juce::File mine = outside.getChildFile("mine.sh"), fresh = outside.getChildFile("new").getChildFile("new.sh");
+                const std::string was = "echo mine\n";
+                const bool ready = outside.createDirectory() && mine.replaceWithData(was.data(), was.size());
+                const auto fileVar = [](const std::string& name, const std::string& text) {
+                    auto* o = new juce::DynamicObject();
+                    o->setProperty("name", juce::String(name));
+                    o->setProperty("text", juce::String(text));
+                    return juce::var(o);
+                };
+                bool answered = true;
+                for (const juce::File& target : { mine, fresh })
+                {
+                    const std::string path = target.getFullPathName().replaceCharacter('\\', '/').toStdString();
+                    rewrite(dir, "Diffs", "Paths", [&](juce::var& root) {
+                        if (juce::Array<juce::var>* fs = root["versions"][0]["files"].getArray())
+                        {
+                            fs->resize(1);
+                            fs->add(fileVar("panel.gui", "column { shader \"a.sc\" }\n"));
+                            fs->add(fileVar("a.sc", "#include \"" + path + "\"\nvoid main() { gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0); }\n"));
+                            fs->add(fileVar(path, "// not yours\n"));
+                        }
+                    });
+                    pg::PreviewState got = pd.previewPolled("Paths", 1, 0);
+                    for (int k = 0; k < 2000 && got.status == pg::PreviewState::Status::reading; ++k)
+                    {
+                        (void)waitReader();
+                        (void)d.previewsSettle(static_cast<double>(probe::kWorkWait.count()));
+                        got = pd.previewPolled("Paths", 1, 0);
+                    }
+                    answered = answered && got.status != pg::PreviewState::Status::reading;
+                }
+                P.eq("preview.paths_write_nothing", ready && answered && mine.loadFileAsString().toStdString() == was
+                                                        && !fresh.getParentDirectory().exists() ? 1 : 0, 1);
+                (void)pd.deleteProject("Paths", w);
+                outside.deleteRecursively();
+            }
             // A preview whose preparing throws (fminus/Failure.h's seam) fails in words, never left waiting; the next is
             // answered.
             const auto settled = [&](int number, int theme) {
@@ -1737,6 +1918,14 @@ PROBE(plugin, projects)
             const bool made = lockFile.createDirectory();
             P.eq("lock.none_goes_on", made && ps::savePreset("Kept", "No Lock", {}, 1, &w) ? 1 : 0, 1);
             lockFile.deleteRecursively();
+            // Into a folder that is not there yet: held by the save, as the file it makes says.
+            const juce::File fresh = dir.getSiblingFile(dir.getFileName() + "-first");
+            ps::setDirectoryForTests(fresh);
+            const bool none = !fresh.exists();
+            const bool first = ps::saveVersion("First", { { "program.fm", "x" } }, 0, {}).has_value();
+            P.eq("lock.first_save_takes_it", none && first && fresh.getChildFile(ps::kLockFile).existsAsFile() ? 1 : 0, 1);
+            ps::setDirectoryForTests(dir);
+            fresh.deleteRecursively();
         }
 
         // LEFT

@@ -915,9 +915,9 @@ namespace playground::providers
             juce::Array<juce::var> read;
             for (const juce::var& e : *given)
             {
-                // Any value; one nested too deeply (Json.h) stays the text it came as, which the tool refuses.
+                // Any value; one past Json.h's bounds stays the text it came as, which the tool refuses.
                 const juce::String text = e.isString() ? e.toString().trim() : juce::String();
-                const juce::var v = e.isString() && !json::tooDeep(text) ? juce::JSON::fromString(text) : juce::var();
+                const juce::var v = e.isString() && json::boundOf(text) == json::Bound::within ? juce::JSON::fromString(text) : juce::var();
                 read.add(v.isVoid() ? e : v);
             }
             out.getDynamicObject()->setProperty(kv.name, read);

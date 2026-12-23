@@ -86,7 +86,8 @@
 //             their centre lines, a sweep either way round; the cache's key: a .sh no shader includes changed builds
 //             nothing, ink.sh changed builds text.sc alone again; a .sh that does not compile a note on its own line,
 //             which the shader that includes it shows as why (its placeholder, its screen reader's value, view_panel's
-//             line), an #include of no file a note and no build; the shaders built for another renderer too, Vulkan's
+//             line), an #include of no file a note and no build; a .sh whose name is a path (whole, or up and out)
+//             refused in a note, a file there as it was and no folder made, and none of shaderHeaders'; the shaders built for another renderer too, Vulkan's
 //             SPIR-V (Metal's on Linux, whose own is SPIR-V: text.metal; Direct3D 11's compiler is Windows' alone);
 //             PROMPT's gauge example (text.sh and shapes.sh) builds, the renderer takes it, and it is still
 //   TIME      printed, never checked: a RUN's compile (a small program, and one of 100 ms or more) alone and with four
@@ -2053,6 +2054,36 @@ PROBE(gui, shaders)
             const pg::CompileStatus m = port.status();
             P.eq("includes.missing_note", has(m.notes, "text.sc:13:10: note: the shader does not compile: there is no file nothere.sh")
                                               && m.panel.shaders.size() == 3 && m.panel.shaders[0].binary.empty() ? 1 : 0, 1);
+        }
+
+        // A .sh under a name no file of the program's may have, a path: the build writes nothing outside its folder.
+        {
+            namespace fs = std::filesystem;
+            std::error_code ec;
+            const fs::path outside = fs::temp_directory_path(ec) / (std::string(pg::product::kEnvPrefix) + "shader-names");
+            fs::remove_all(outside, ec);
+            fs::create_directories(outside, ec);
+            const fs::path mine = outside / "mine.sh", made = outside / "new" / "new.sh";
+            { std::ofstream(mine) << "echo mine\n"; }
+            // "../" enough times from any folder is the disk's root.
+            std::string up;
+            for (int k = 0; k < 40; ++k)
+                up += "../";
+            int refused = 0;
+            for (const std::string& name : { pg::files::utf8Of(mine), pg::files::utf8Of(made),
+                                             up + pg::files::utf8Of(made.relative_path()) })
+            {
+                const pg::Sources heads{ { name, "// not yours\n" } };
+                const pg::ShaderBuild b = pg::buildShader("a.sc", "#include \"" + name + "\"\nvoid main() { gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0); }\n",
+                                                          {}, tools(), heads);
+                refused += !b.ok() && has(b.error, "cannot be a file's name") && pg::shaderHeaders(heads).empty() ? 1 : 0;
+                std::printf("a header named %s: %s", name.c_str(), b.error.c_str());
+            }
+            std::ifstream still(mine);
+            const std::string holds{ std::istreambuf_iterator<char>(still), {} };
+            P.eq("includes.path_refused", refused, 3);
+            P.eq("includes.path_writes_nothing", holds == "echo mine\n" && !fs::exists(outside / "new", ec) ? 1 : 0, 1);
+            fs::remove_all(outside, ec);
         }
 
         // Every renderer's profile: the library and both shaders compile for another renderer than this platform's too,

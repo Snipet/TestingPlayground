@@ -230,7 +230,10 @@ namespace playground::assets
         const Audio& a = audio();
         return number("%.2f s", a.seconds()) + ", " + (a.channels == 1 ? "mono" : a.channels == 2 ? "stereo"
                                                                                   : std::to_string(a.channels) + " channels")
-             + ", " + rateText(a.rate) + ", " + sizeText(bytes().size());
+             + ", " + rateText(a.rate) + ", " + sizeText(bytes().size())
+             + (a.broken == 0 ? std::string()
+                              : ", " + std::to_string(a.broken) + (a.broken == 1 ? " value" : " values")
+                                    + " not finite or past 1e15 read as 0");
     }
 
     // ---- Set --------------------------------------------------------------------------------------------------------

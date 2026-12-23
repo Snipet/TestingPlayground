@@ -239,9 +239,7 @@ namespace playground::projecttree
                     const std::string name = d["name"].toString().toStdString();
                     if (name.empty())
                         continue;
-                    const double value = static_cast<double>(d["value"]);
-                    out.push_back({ name, std::isfinite(value) ? static_cast<float>(value) : 0.0f,
-                                    d["label"].toString().toStdString() });
+                    out.push_back({ name, json::floatOf(d["value"]), d["label"].toString().toStdString() });
                 }
             return out;
         }
@@ -397,13 +395,18 @@ namespace playground::projecttree
             fail(why, "its project.json is too large");
             return std::nullopt;
         }
+        if (!isUtf8(*json))
+        {
+            fail(why, "its project.json is damaged (it holds bytes that are no text)");
+            return std::nullopt;
+        }
         const juce::var root = json::parse(str(*json));
         if (!root.isObject() || root["format"].toString() != kFormat)
         {
             fail(why, "its project.json is no project of " + std::string(product::kName) + "'s (or it is damaged)");
             return std::nullopt;
         }
-        if (static_cast<int>(root["version"]) > kVersion)
+        if (json::intOf(root["version"]) > kVersion)
         {
             fail(why, "it is from a newer version of the plugin");
             return std::nullopt;
@@ -442,8 +445,13 @@ namespace playground::projecttree
             return std::nullopt;
         }
         t.held = asEditorHolds(t.version.files);
-        t.version.active = std::clamp(static_cast<int>(root["active"]), 0, static_cast<int>(t.version.files.size()) - 1);
+        t.version.active = std::clamp(json::intOf(root["active"]), 0, static_cast<int>(t.version.files.size()) - 1);
         t.version.dials = dialsOf(root["dials"]);
+        if (root["presets"].size() > projectstore::kMaxPresetsTaken)
+        {
+            fail(why, "its project.json has more presets than a project can");
+            return std::nullopt;
+        }
         if (const juce::Array<juce::var>* a = root["presets"].getArray())
             for (const juce::var& pr : *a)
             {
@@ -458,8 +466,8 @@ namespace playground::projecttree
         std::vector<midilearn::Mapping> maps;
         if (const juce::Array<juce::var>* a = root["midi"].getArray())
             for (const juce::var& m : *a)
-                maps.push_back({ m["dial"].toString().toStdString(), m.hasProperty("channel") ? static_cast<int>(m["channel"]) : 1,
-                                 m.hasProperty("cc") ? static_cast<int>(m["cc"]) : -1, static_cast<bool>(m["fine"]) });
+                maps.push_back({ m["dial"].toString().toStdString(), m.hasProperty("channel") ? json::intOf(m["channel"]) : 1,
+                                 m.hasProperty("cc") ? json::intOf(m["cc"]) : -1, static_cast<bool>(m["fine"]) });
         t.version.midi = midilearn::tidy(maps);
         if (const juce::Array<juce::var>* a = root["circuits"].getArray())
             for (const juce::var& c : *a)

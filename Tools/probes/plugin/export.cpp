@@ -23,6 +23,19 @@
 //            times, comes to more than a project can hold (refused as it is read, and one of a bundle's the same, the
 //            bundle's other project taken), one whose text does only as JSON (quotes), one whose version lists 17 files
 //            (refused), a bundle that lists one export three times (one project comes in, the rest refused by name)
+//   BYTES    JSON that is no UTF-8 (an overlong NUL with 200 KB after it; a Latin-1 letter), in a package, a source zip's
+//            project.json and a bundle.json: refused as damaged, nothing added
+//   WIDE     packages of a few hundred KB whose JSON is past Json.h's bounds (one object of 120,000 members, 6,900 of
+//            1,000, 60,000 different names, 8 million empty objects) or a project's (60,000 presets): refused, each in
+//            little time; the largest a project comes to is within them (100 versions of 16 files and 64 dials with names,
+//            2,000 presets of 64), and what the plugin writes takes more bytes a value than a file at its largest over the
+//            bound; within them, a zip whose project.json has 1.2 million values deep in lists is read as a package of
+//            the same is; of a bundle's projects of a million values in 2 MB, only as many as its room has at our
+//            projects' bytes a value
+//   PATHS    a package whose version has files named by paths, twice and past sixteen: read under names a file may
+//            have, each once, sixteen at most, the program the first
+//   ODD      projects in the folder that no build wrote, exported and read back as they read: two versions of one number
+//            and one numbered 2147483647 (each its own number, in order), seventeen files (sixteen)
 //   HELD     a source .zip and a package whose files hold a comment outside ASCII and CR LF: imported as the editor
 //            holds them, and Imported::held says which file and how many characters
 //   XZ       packages in xz (Tools/probes/fixtures/fmpack-xz: made by XZ Utils, each check type) read on every
@@ -56,6 +69,7 @@
 
 #include "fminus/Failure.h"
 #include "plugin/EditorPort.h"
+#include "text/Json.h"
 #include "plugin/ProjectExport.h"
 #include "plugin/ProjectStore.h"
 #include "plugin/Processor.h"
@@ -472,6 +486,190 @@ PROBE(plugin, export)
             why.clear();
             const bool refusedMany = !px::read(zipOf("Many.zip", { { "Outside/program.fm", program }, { "Outside/project.json", manifest(many + "]", "") } }), &why);
             P.eq("outside.many_files_refused", refusedMany && why.find("lists more files than a project has") != std::string::npos ? 1 : 0, 1);
+        }
+
+        // BYTES
+        {
+            const std::size_t before = ps::list().size();
+            const std::string kind = kInstrument ? "instrument" : "effect";
+            const std::string note = "\xC0\x80" + std::string(200000, 'A');
+            const std::string json = "{\"format\": \"funk-playground-project\", \"version\": 1, \"kind\": \"" + kind
+                                   + "\", \"name\": \"Bytes\", \"versions\": [{\"number\": 1, \"note\": \"" + note
+                                   + "\", \"files\": [{\"name\": \"program.fm\", \"text\": \"x\"}]}]}";
+            const juce::File package = out.getChildFile("Bytes.fmpack");
+            writeBytes(package, packageOf(json, px::Method::zlib));
+            const juce::File source = zipOf("Bytes.zip", { { "Outside/program.fm", program },
+                                                           { "Outside/project.json", manifest(one, ", \"note\": \"caf\xE9\"") } });
+            const juce::File bundle = zipOf("BytesBundle.zip", {
+                { "bundle.json", "{\"format\": \"funk-playground-bundle\", \"version\": 1, \"projects\": [{\"name\": \"" + note
+                                     + "\", \"file\": \"a.fmpack\"}]}" } });
+            int refused = 0;
+            for (const juce::File& f : { package, source, bundle })
+            {
+                pg::Imported in;
+                why.clear();
+                const bool came = pa.importProjects(f.getFullPathName().toStdString(), in, why);
+                std::printf("bytes: %s: %s\n", f.getFileName().toRawUTF8(), why.c_str());
+                refused += !came && in.names.empty() && why.find("damaged") != std::string::npos ? 1 : 0;
+            }
+            P.eq("bytes.refused", refused, 3);
+            P.eq("bytes.nothing_added", ps::list().size() == before ? 1 : 0, 1);
+        }
+
+        // WIDE: each refused before it is parsed, or before its presets are looked through.
+        {
+            const std::string head = "{\"format\": \"funk-playground-project\", \"version\": 1, \"kind\": \""
+                                   + std::string(kInstrument ? "instrument" : "effect")
+                                   + "\", \"versions\": [{\"number\": 1, \"files\": [{\"name\": \"program.fm\", \"text\": \"x\"}]}], ";
+            std::string members = head + "\"x\": {", names = head + "\"x\": [{", objects = head + "\"x\": [", presets = head + "\"presets\": [";
+            std::string rows = head + "\"x\": [", row = "{\"k0\":0";
+            for (int k = 1; k < 1000; ++k)
+                row += ",\"k" + std::to_string(k) + "\":0";
+            for (int k = 0; k < 6900; ++k)
+                rows += row + "},";
+            for (int k = 0; k < 120000; ++k)
+                members += (k > 0 ? ",\"k" : "\"k") + std::to_string(k) + "\":0";
+            for (int k = 0; k < 60000; ++k)
+                names += (k == 0 ? "\"k" : k % 20 == 0 ? "},{\"k" : ",\"k") + std::to_string(k * 7919 % 60000) + "\":0";
+            for (int k = 0; k < 60000; ++k)
+                presets += (k > 0 ? ",{\"name\":\"n" : "{\"name\":\"n") + std::to_string(k) + "\"}";
+            for (int k = 0; k < 8000000; ++k)
+                objects += "{},";
+            const std::vector<std::pair<const char*, std::string>> wide{
+                { "members", members + "}}" }, { "rows", rows + "0]}" }, { "names", names + "}]}" }, { "presets", presets + "]}" },
+                { "objects", objects + "0]}" } };
+            int refused = 0;
+            double slowest = 0.0;
+            for (const auto& [what, json] : wide)
+            {
+                const juce::File f = out.getChildFile("Wide.fmpack");
+                writeBytes(f, packageOf(json, px::Method::zlib));
+                why.clear();
+                const double t0 = probe::threadMs();
+                const bool came = px::read(f, &why).has_value();
+                const double ms = probe::threadMs() - t0;
+                std::printf("wide: %s, a file of %.1f KB: %s, %.0f ms\n", what, static_cast<double>(f.getSize()) / 1024.0, why.c_str(), ms);
+                refused += came ? 0 : 1;
+                slowest = std::max(slowest, ms);
+            }
+            P.eq("wide.refused", refused, 5);
+            P.le("wide.slowest_ms", slowest, 3000.0);   // 17 s and 33 s when they are parsed and looked through whole
+
+            // The most a project comes to, in names as short as they get (the most values for the bytes).
+            ps::Project large;
+            large.name = "Large";
+            std::vector<ps::Dial> dials;
+            for (int d = 0; d < 64; ++d)
+                dials.push_back({ std::string(1, static_cast<char>('0' + d)), 1.0f, "On" });
+            ps::Version v;
+            v.savedMs = 1;
+            v.dials = dials;
+            for (std::size_t k = 0; k < pg::kMaxFiles; ++k)
+                v.files.push_back({ "f" + std::to_string(k) + ".fm", "// x\n" });
+            for (v.number = 1; v.number <= ps::kMaxVersions; ++v.number)
+                large.versions.push_back(v);
+            for (ps::Dial& d : dials)
+                d.label.clear();
+            for (int k = 0; k < 2000; ++k)
+                large.presets.push_back({ "n" + std::to_string(k), 1, 1, dials });
+            const std::string json = ps::toJson(large);
+            const auto values = std::count_if(json.begin(), json.end(), [](char c) { return c == ',' || c == '{' || c == '['; });
+            const double each = static_cast<double>(json.size()) / static_cast<double>(values);
+            std::printf("wide: a large project: %.1f MB, %lld values, %.1f bytes each\n", static_cast<double>(json.size()) / 1048576.0,
+                        static_cast<long long>(values), each);
+            P.eq("wide.large_project_reads", ps::fromJson(json, "Large", &why).has_value() ? 1 : 0, 1);
+            P.ge("wide.bytes_a_value", each, 128.0 * 1048576.0 / pg::json::kMaxValues);
+
+            const auto zeros = [](int n) {
+                std::string s;
+                for (int k = 1; k < n; ++k)
+                    s += "0,";
+                return s + "0";
+            };
+            const std::string deep = "\"x\": " + std::string(55, '[') + zeros(1200000) + std::string(55, ']');
+            const juce::File package = out.getChildFile("Deep.fmpack");
+            writeBytes(package, packageOf(head + deep + "}", px::Method::zlib));
+            const juce::File source = zipOf("Deep.zip", { { "Outside/program.fm", program }, { "Outside/project.json", manifest(one, ", " + deep) } });
+            why.clear();
+            const bool asPackage = px::read(package, &why).has_value(), asZip = px::read(source, &why).has_value();
+            std::printf("wide: 1.2 million values 55 deep: a package %s, a zip %s %s\n", asPackage ? "read" : "refused",
+                        asZip ? "read" : "refused", why.c_str());
+            P.eq("wide.zip_as_package", asPackage && asZip ? 1 : 0, 1);
+
+            const std::vector<uint8_t> dense = packageOf(head + "\"x\": [" + zeros(1000000) + "]}", px::Method::zlib);
+            std::vector<std::pair<std::string, std::string>> entries;
+            std::string list;
+            for (int k = 0; k < 6; ++k)
+            {
+                const std::string file = "Dense " + std::to_string(k) + ".fmpack";
+                entries.push_back({ file, std::string(dense.begin(), dense.end()) });
+                list += (k > 0 ? ", " : "") + std::string("{\"name\": \"Dense\", \"file\": \"") + file + "\"}";
+            }
+            entries.push_back({ "bundle.json", "{\"format\": \"funk-playground-bundle\", \"version\": 1, \"projects\": [" + list + "]}" });
+            int came = 0, left = 0;
+            const bool any = px::readAll(zipOf("Dense.zip", entries), [&](px::Item& item) {
+                came += item.project ? 1 : 0;
+                left += item.why.find("more than a bundle can") != std::string::npos ? 1 : 0;
+            }, &why, int64_t{ 64 } << 20);
+            std::printf("wide: six projects of a million values, room for 64 MB: %d in, %d refused\n", came, left);
+            P.eq("wide.bundle_room", any && came == 4 && left == 2 ? 1 : 0, 1);
+        }
+
+        // PATHS
+        {
+            ps::Project p = *original;
+            p.name = "Paths";
+            p.versions = { original->latest() };
+            p.versions[0].files = { { "program.fm", program }, { "/tmp/away.sh", "// 1\n" }, { "../../away.sh", "// 2\n" },
+                                    { "program.fm", "// 3\n" }, { "samples/x.fm", "// 4\n" }, { ".hidden.fm", "// 5\n" } };
+            for (std::size_t k = 0; k < pg::kMaxFiles; ++k)
+                p.versions[0].files.push_back({ "f" + std::to_string(k) + ".fm", "// x\n" });
+            const juce::File f = out.getChildFile("Paths.fmpack");
+            writeBytes(f, packageOf(ps::toJson(p), px::Method::zlib));
+            const std::optional<ps::Project> read = px::read(f, &why);
+            const pg::Sources files = read ? read->latest().files : pg::Sources{};
+            bool each = files.size() == pg::kMaxFiles;
+            for (std::size_t k = 0; k < files.size(); ++k)
+            {
+                each = each && pg::validFileName(files[k].name) && pg::findFile(files, files[k].name) == &files[k];
+                std::printf("%s%s", files[k].name.c_str(), k + 1 < files.size() ? ", " : "\n");
+            }
+            P.eq("paths.names_a_file_may_have", each && files[0].name == "program.fm" && files[0].text == program && files[1].text == "// 1\n" ? 1 : 0, 1);
+        }
+
+        // ODD
+        {
+            const auto put = [&](const char* as, const std::string& versions) {
+                dir.getChildFile("projects").getChildFile(juce::String(as) + ".fmproject")
+                    .replaceWithText(juce::String("{\"format\": \"funk-playground-project\", \"version\": 1, \"kind\": \""
+                                                  + std::string(kInstrument ? "instrument" : "effect") + "\", \"versions\": [" + versions + "]}"));
+            };
+            const auto version = [](const std::string& number, const std::string& text) {
+                return "{\"number\": " + number + ", \"files\": [{\"name\": \"program.fm\", \"text\": \"" + text + "\"}]}";
+            };
+            put("Twice", version("2147483647", "last") + "," + version("1", "first") + "," + version("1", "second") + "," + version("2", "third"));
+            std::string many;
+            for (std::size_t k = 0; k <= pg::kMaxFiles; ++k)
+                many += (k > 0 ? "," : "") + std::string("{\"name\": \"f") + std::to_string(k) + ".fm\", \"text\": \"x\"}";
+            put("Seventeen", "{\"number\": 1, \"files\": [" + many + "]}");
+            const std::optional<ps::Project> twice = ps::load("Twice"), seventeen = ps::load("Seventeen");
+            std::string order;
+            for (const ps::Version& v : twice ? twice->versions : std::vector<ps::Version>{})
+                order += std::to_string(v.number) + " " + v.files[0].text + " ";
+            std::printf("odd: %s\n", order.c_str());
+            P.eq("odd.numbers_each_its_own", order == "1 first 2 second 3 third 4 last " ? 1 : 0, 1);
+            P.eq("odd.sixteen_files", seventeen && seventeen->latest().files.size() == pg::kMaxFiles ? 1 : 0, 1);
+            int same = 0;
+            for (const std::optional<ps::Project>* p : { &twice, &seventeen })
+            {
+                const juce::File z = out.getChildFile("Odd.zip");
+                px::Result r;
+                const std::optional<ps::Project> again = *p && px::writeSource(**p, true, z, r, &why) ? px::read(z, &why) : std::nullopt;
+                same += again && sameVersions(*again, **p) ? 1 : 0;
+            }
+            P.eq("odd.zip_the_same", same, 2);
+            for (const char* made : { "Twice", "Seventeen" })
+                (void)ps::remove(made);
         }
 
         // HELD: two characters outside ASCII and a CR LF.

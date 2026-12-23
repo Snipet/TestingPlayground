@@ -620,7 +620,7 @@ namespace playground::scenario
         const auto off = [](const juce::var& x) { return x.isVoid() || x.isUndefined() || (x.isBool() && !static_cast<bool>(x)); };
         if (off(v))
             return true;
-        if (v.isString() && !json::tooDeep(v.toString())                                    // (Json.h: left a string, refused)
+        if (v.isString() && json::boundOf(v.toString()) == json::Bound::within              // (Json.h: left a string, refused)
             && off(v = juce::JSON::fromString(v.toString())) && !v.isVoid())                // any JSON value, "false" too
             return true;
         ask.on = true;

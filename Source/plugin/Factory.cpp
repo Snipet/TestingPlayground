@@ -139,7 +139,11 @@ namespace playground::factory
         std::optional<projectstore::Project> p = projectstore::fromJson(juce::JSON::toString(root, true).toStdString(), name, why);
         if (!p)
             return std::nullopt;
-        if (p->versions.size() != 1 || p->latest().files.size() != static_cast<std::size_t>(fs->size()))
+        // The store gives a file whose name cannot be one, or is there already, another (Sources.h's tidyFiles).
+        bool asNamed = p->versions.size() == 1 && p->latest().files.size() == static_cast<std::size_t>(fs->size());
+        for (int i = 0; asNamed && i < fs->size(); ++i)
+            asNamed = p->latest().files[static_cast<std::size_t>(i)].name == (*fs)[i]["name"].toString().toStdString();
+        if (!asNamed)
         {
             fail(why, "its version's files do not read as a program's (a name a tab may not have, or one twice)");
             return std::nullopt;

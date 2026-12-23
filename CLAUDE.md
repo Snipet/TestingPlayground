@@ -205,9 +205,10 @@ place (its `products/<key>.cmake`, and its names in the docs).
   values' names, its samples by name and hash, never their bytes, its note and time) is the Reader's second job
   (`projectstore::versionCached`, `Reader::requestVersions`: a version asked that its table lacks as the file is now is
   read on the Reader's thread, every version of that file asked meanwhile from one read, the listing's entry kept too;
-  the table holds the newest `kKeptVersions`, 6, asked, by the file's path, time and size and the number asked, 0 the
-  newest), which the editor reads through `EditorPort::versionPolled` (`read` false until `projectsRead` moves; a
-  factory project's at once; `missing` for a version or project there is none of) and the editor's own side through
+  the table holds the newest `kKeptVersions`, 32, asked (more than the sides of the cards open at once: one put out
+  while a card shows it would be read again, putting another's out), by the file's path, time and size and the number
+  asked, 0 the newest), which the editor reads through `EditorPort::versionPolled` (`read` false until `projectsRead`
+  moves; a factory project's at once; `missing` for a version or project there is none of) and the editor's own side through
   `editorContent` (the draft, the dials as they are, the samples: no read); `Processor`'s side is
   `plugin/ProcessorVersions.cpp`, the dials said as the panel says them (`dialText` by the program that plays). COMPARE
   reads both sides so, never a project's file on the message thread (plugin.projects VERSION, gui.diff READING); a
@@ -485,10 +486,16 @@ place (its `products/<key>.cmake`, and its names in the docs).
   only). Text a user's file holds is walked without recursion its depth drives, in time linear in its length; JSON from
   outside (a project's file, an export, a git tree, a download, a line the MCP server or the sandbox's helper reads, the
   renderer's request) goes through `json::parse` (`text/Json.h`, which refuses it nested past 64, or past the depth it is
-  given), never straight to `juce::JSON::parse`, which recurses with it. What the plugin wrote
-  with a tool call's input in it (a chat's file, a copy of a message) is read by `claude::parseOwnJson`, to
-  `json::kOwnDepth` (256): such an input may nest 64 on its own, and a chat that did not parse would open empty and be
-  written over.
+  given, or past its `kMaxValues`, `kMaxLookups` or `kMaxNames`: far above any file of ours),
+  never straight to `juce::JSON::parse`, which recurses with it and takes time in the square of an object's members, but
+  after `json::boundOf` said `within` (`tooDeep` says nothing of a text's width). What is brought in (an import, a git
+  tree) is refused when it is no UTF-8 or has more presets or versions than `kMaxPresetsTaken`, `kMaxVersionsTaken`; a
+  file already on this machine is mended (`juceText`), never refused for a byte: its user has no other. Every reader of
+  a project gets a version's files as the editor could have them (`tidyFiles`, in ProjectStore's `parseRoot`), since
+  their names become paths; what writes a file under a name it was given (a shader's build, a git tree) refuses one
+  `validFileName` does all the same. What the plugin wrote with a tool call's input in it (a chat's file, a copy of a
+  message) is read by `claude::parseOwnJson`, to `json::kOwnDepth` (256): such an input may nest 64 on its own, and a
+  chat that did not parse would open empty and be written over.
 - The Engine's handovers are two atomic pointers (`pending_`, `retired_`): offer, take at a block's start once the last
   swap is over (and while `holdPending` does not hold it: the A/B's trim, at most a 20 ms ramp), hand back.
   run_function's copy of the state that plays is a third (`snapshot_`): the asker's `Engine::Snapshot`, claimed by an
@@ -595,7 +602,8 @@ place (its `products/<key>.cmake`, and its names in the docs).
   RANDOM keep them. Caps (`refusal`, in words): 8 MB a file as added, 32 MB a program's in all, sixteen samples, two
   channels, 1 to 768 kHz, 60 s and 64 MB decoded each, a project's files 64 MB; a file's header checked before anything
   is read or allocated (JUCE's readers take its rate and length as given and give silence for what the bytes lack), and
-  a WAV's or AIFF's sound within its bytes (a damaged or cut-short file refused). A state's or a version's second
+  a WAV's or AIFF's sound within its bytes (a damaged or cut-short file refused); a float file's NaN, infinity or value
+  past `kMaxLevel` is read as 0, and `Asset::describe` says how many (`Audio::broken`). A state's or a version's second
   sample of a name takes the first's place (`assets::with`). Claude lists them in get_status's and plugin_state's
   Samples line, adds one with write_file's `path` (a property: the tool budget), and rename_file and delete_file take a
   sample's name. `assetfiles::decodes()` and `assets::resamples()` count, and `plugin.samples` holds processBlock to
