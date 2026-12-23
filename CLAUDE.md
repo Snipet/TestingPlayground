@@ -527,12 +527,14 @@ place (its `products/<key>.cmake`, and its names in the docs).
   `Engine::setControls` and `process` allocate, lock and log nothing; `prepare()` (audio stopped) is the only place
   that sizes buffers.
 - **Taking what landed** (Compiler.h's section of that name): whoever takes a program from the compiler's status (the
-  processor's `poll()`, a state's load, a Panel's refresh, a picture) takes it from `playsOf(status)`, in whatever order
-  they look: never from another who looked, and never what it had before because the newest RUN failed, since a program,
-  a panel's edit or a refine may have come out behind that RUN. A status that is not `ok` holds the status of
-  the program that plays (`plays`), so a new path that publishes one sets it (`Compiler::playing`); `poll()` takes first
-  what is newer there than its last look. `gui.panel` LANDS, `plugin.reload` HIDDEN and `plugin.state` STOPPED and
-  BROKEN check.
+  processor's `poll()`, a state's load, a Panel's refresh, a picture, what Claude's tools read of what plays:
+  `chatRunning`, `chatPlaying`, `chatPrevious`, `chatDials`, `chatDialValue`, `chatDialOptions`) takes it from
+  `playsOf(status)`, in whatever order they look: never from another who looked, and never what it had before because the
+  newest RUN failed, since a program, a panel's edit, a refine or a stop may have come out behind that RUN. A status that
+  is not `ok` holds the status of the program that plays (`plays`; with a stop the RUN hides, `playedStopped` and
+  `restored`), so a new path that publishes one sets it (`Compiler::playing`); `poll()` takes first what is newer there
+  than its last look. `gui.panel` LANDS, `plugin.reload` HIDDEN, `plugin.state` STOPPED and BROKEN, `plugin.live` HIDDEN
+  and `plugin.ab` STOP check.
 - **The dials' carry** (Controls.h's `DialCarry` and `carryValue`, Compiler.h's and Engine.h's "The dials' carry",
   `Processor::apply`): the host's values are normalised, so a run whose declarations change (a range, a taper, an int's
   options) would give an old value another meaning. A dial of the name its slot had keeps its value in its units

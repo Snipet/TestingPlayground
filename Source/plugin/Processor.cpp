@@ -1758,15 +1758,18 @@ namespace playground
                 stopJournaled_ = s.stoppedProgram;               // said with the run (runWords)
             // A program that stopped as it played, after its run was journalled or beside a run that failed (Compiler.h, "A
             // program that stops").
-            if (const uint64_t stopped = stoppedAsItPlayed(s);
-                stopped != 0 && stopped != stopJournaled_ && stopped != chatStopJournaled_.load())
-            {
+            const auto stop = [&] {
+                const uint64_t stopped = stoppedAsItPlayed(s);
+                if (stopped == 0 || stopped == stopJournaled_ || stopped == chatStopJournaled_.load())
+                    return;
                 stopJournaled_ = stopped;
                 const std::string first = stopMessageOf(s).substr(0, stopMessageOf(s).find('\n'));
                 const std::size_t at = first.find(": error: ");
                 journal_.note(Journal::Who::plugin, "the program stopped (" + (at == std::string::npos ? first : first.substr(at + 9))
                                                         + (s.restored.empty() ? "); nothing plays" : "); the program before plays again"));
-            }
+            };
+            if (!s.ok)
+                stop();
             if (ran)
             {
                 journaled_ = s.request;                          // a refine's status answers it again (Compiler.h)
@@ -1781,6 +1784,8 @@ namespace playground
                 else
                     journal_.runNote(Journal::Who::user, runWords(s));     // (a panel's edit sets no dial)
             }
+            if (s.ok)
+                stop();                                          // (its own stop comes after its run)
             // (Not taken yet while the program after it has them on its way: that one is given them.)
             if (took && dialsRequest_ != 0 && s.request >= dialsRequest_)
             {
@@ -1802,9 +1807,9 @@ namespace playground
         };
         if (landed)
         {
-            // Behind a RUN that failed, what plays (Compiler.h, "Taking what landed"): a program, a panel's edit or a
-            // refine that came out since the last look is taken first, or its dials, left to that RUN. (The program
-            // played again after a stop is taken with the stop: apply.)
+            // Behind a RUN that failed, what plays (Compiler.h, "Taking what landed"): a program, a panel's edit, a
+            // refine or a stop that came out since the last look is taken first, or its dials, left to that RUN. (The
+            // program played again after a stop that the newest status says is taken with it: apply.)
             if (const CompileStatus& plays = playsOf(*landed);
                 &plays != &*landed && landed->restored.empty() && (unwritten_ || plays.revision > looked))
                 take(plays, landed->carry.ticket);
@@ -4430,24 +4435,28 @@ namespace playground
 
     CompileStatus Processor::chatLastStatus() const { return compiler_.status(); }
 
+    // What plays, for Claude, is the newest status's (Compiler.h, "Taking what landed"), which poll() may not have taken
+    // yet; the processor's own only while no program has compiled.
     Sources Processor::chatRunning() const
     {
-        const CompileStatus s = compiler_.status();
+        const CompileStatus newest = compiler_.status();
+        const CompileStatus& s = playsOf(newest);
         if (s.ok)
-            return s.sources;                                    // poll() may not have taken it yet
+            return s.sources;
         const std::lock_guard<std::mutex> lock(programMutex_);
         return running_;
     }
 
     Sources Processor::chatPlaying(Assets& samples, CircuitPins* pins) const
     {
-        const CompileStatus s = compiler_.status();
+        const CompileStatus newest = compiler_.status();
+        const CompileStatus& s = playsOf(newest);
         if (s.ok)
         {
             samples = s.assets;
             if (pins != nullptr)
                 *pins = s.circuits;
-            return s.sources;                                    // as chatRunning
+            return s.sources;
         }
         const std::lock_guard<std::mutex> lock(programMutex_);
         samples = runningAssets_;
@@ -4463,9 +4472,10 @@ namespace playground
 
     Sources Processor::chatPrevious(Assets& samples) const
     {
-        const CompileStatus s = compiler_.status();
+        const CompileStatus newest = compiler_.status();
+        const CompileStatus& s = playsOf(newest);
         const std::lock_guard<std::mutex> lock(programMutex_);
-        // poll() has not taken the newest yet: it comes after this (a panel's edit of a program it has not: its
+        // poll() has not taken what plays yet: it comes after this (a panel's edit of a program it has not: its
         // compile).
         if (s.ok && !(s.panelOnly && s.program == program_) && changesProgram(s))
         {
@@ -4478,7 +4488,8 @@ namespace playground
 
     Controls Processor::chatDials() const
     {
-        const CompileStatus s = compiler_.status();
+        const CompileStatus newest = compiler_.status();
+        const CompileStatus& s = playsOf(newest);
         if (s.ok)
             return s.controls;
         const std::lock_guard<std::mutex> lock(programMutex_);
@@ -4490,8 +4501,9 @@ namespace playground
         if (slot < 0 || slot >= kMaxControls)
             return 0.0f;
         const auto i = static_cast<std::size_t>(slot);
-        // One status for the control and its carry (chatDials' rule: a failed compile's are the program's that plays).
-        const CompileStatus s = compiler_.status();
+        // One status for the control and its carry (as chatDials).
+        const CompileStatus newest = compiler_.status();
+        const CompileStatus& s = playsOf(newest);
         Control c;
         if (s.ok)
             c = s.controls[i];
@@ -4526,8 +4538,13 @@ namespace playground
     {
         if (slot < 0 || slot >= kMaxControls)
             return;
-        if (const Control c = control(slot); c.used && !chat_.mcpWorking())
-            journal_.dial(Journal::Who::chat, slot, c.name, dialTextOf(slot, normOf(c, chatDialValue(slot))), dialTextOf(slot, normOf(c, plain)));
+        const auto i = static_cast<std::size_t>(slot);
+        if (const Control c = chatDials()[i]; c.used && !chat_.mcpWorking())
+        {
+            const std::vector<std::string> options = chatDialOptions()[i];
+            journal_.dial(Journal::Who::chat, slot, c.name, dialText(c, plainOf(c, normOf(c, chatDialValue(slot))), options),
+                          dialText(c, plainOf(c, normOf(c, plain)), options));
+        }
         const std::lock_guard<std::mutex> lock(dialMutex_);
         pendingDials_.emplace_back(slot, plain);
     }

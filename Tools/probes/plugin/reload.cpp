@@ -54,7 +54,8 @@
 //           not compile: the refine that lands then plays by its own taps, and the panel kept, the processor's and the
 //           editor's (before poll() and after), names them, so its displays read (the new field 0.75). A program run
 //           after it that stops as it plays, the netlist's played again and then refined: compare's previous_run stays
-//           the program that stopped
+//           the program that stopped, and get_status since says the stop; so too when a RUN that does not compile comes
+//           between and poll() sees none of the three until the refine is out
 //   AB      a RUN of the panel's files alone while an A/B is on compiles. Not covered: a held refine, a stopped
 //           program and a .sc that FMinus #includes, which also compile (Compiler::editPanel's first checks)
 #include "Probe.h"
@@ -942,7 +943,9 @@ PROBE(plugin, reload)
             h.p.poll();
             P.eq("refined.processor_panel_reads", port.program() == r.program && reads(port.panel()) ? 1 : 0, 1);
         }
+        for (const bool unseen : { false, true })        // the stop, then a RUN that fails and the refine before poll()
         {
+            const std::string row = unseen ? "refined.unseen_" : "refined.";
             store.clearForTests();
             Host h;
             h.pos = kBlock;
@@ -953,6 +956,8 @@ PROBE(plugin, reload)
             const pg::CompileStatus b = h.run(stops);
             h.pos = 0;
             h.blocks(4);
+            const std::string status = text(h.p.chatAgent().mcpCall("get_status", juce::var(new juce::DynamicObject())));
+            const std::size_t token = status.rfind("Token: ") + 7;
             h.setDial(1, 1.0f);
             pg::CompileStatus s;
             for (const auto end = std::chrono::steady_clock::now() + probe::kWorkWait; std::chrono::steady_clock::now() < end;)
@@ -963,7 +968,13 @@ PROBE(plugin, reload)
                     break;
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             }
-            h.p.settle();
+            if (unseen)
+            {
+                h.p.compiler().request(pg::singleFile("module"));
+                h.p.compiler().wait();
+            }
+            else
+                h.p.settle();
             const std::string stopped = previousAgainstPlaying(h.p);
             const bool quiet = silent(h);
             const bool refined = h.p.compiler().selfTestNow();
@@ -974,9 +985,14 @@ PROBE(plugin, reload)
                         a.ok ? 1 : 0, b.ok ? 1 : 0, s.stopped ? 1 : 0, quiet ? 1 : 0, refined ? 1 : 0, stopped.c_str(), after.c_str());
             if (!b.ok)
                 std::printf("%s", b.errors.c_str());
-            P.eq("refined.restored", a.ok && b.ok && s.stopped && s.restored == a.sources && refined && r.refined && r.program > s.program
-                                         && h.p.editorPort().program() == r.program ? 1 : 0, 1);
-            P.eq("refined.previous_run_stays", has(stopped, "program.fm") && after == stopped ? 1 : 0, 1);
+            P.eq(row + "restored", a.ok && b.ok && s.stopped && s.restored == a.sources && refined && r.refined && r.program > s.program
+                                       && h.p.editorPort().program() == r.program ? 1 : 0, 1);
+            P.eq(row + "previous_run_stays", has(stopped, "program.fm") && after == stopped ? 1 : 0, 1);
+            juce::DynamicObject::Ptr since = new juce::DynamicObject();
+            since->setProperty("since", juce::String(status.substr(token, status.find(' ', token) - token)));
+            const std::string changes = text(h.p.chatAgent().mcpCall("get_status", juce::var(since.get())));
+            P.eq(row + "stop_journalled", has(changes, "the program stopped (process() went outside an array: ")
+                                              && has(changes, "); the program before plays again") ? 1 : 0, 1);
         }
         store.clearForTests();
     }

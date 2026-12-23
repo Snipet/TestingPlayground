@@ -13,14 +13,17 @@
 // The files are the program's (Sources.h): the first plays, and the others are what its #includes read.
 //
 // Taking what landed. Statuses come out faster than anyone looks (the processor's poll(), twenty times a second; each
-// Panel's refresh, at its frames; a host's state load, on its own thread), and status() holds the newest alone, so one
-// look may find a RUN that failed and, behind it, a program, a panel's edit, a refine or a program played again after a
-// stop that no look has seen. The rule for everyone who looks, whatever the order they look in: the newest status says
-// how the last RUN went, and what plays is playsOf() of it, never what another who looks has taken so far. That is the
-// status itself when it compiled; when it failed, `plays`, the status of the program that plays as it last was, with
-// its dials, its panel, its files, its carry and its revision. So the editor and the processor show and keep the same
-// program whichever looked first. The processor takes each program once (its dials are written, its run journalled): one
-// whose revision is newer than its last look's is not taken yet, and goes before the failure after it.
+// Panel's refresh, at its frames; a host's state load and Claude's tools, on their threads), and status() holds the
+// newest alone, so one look may find a RUN that failed and, behind it, a program, a panel's edit, a refine or a program
+// played again after a stop that no look has seen. The rule for everyone who looks, whatever the order they look in:
+// the newest status says how the last RUN went, and what plays is playsOf() of it, never what another who looks has
+// taken so far. That is the status itself when it compiled; when it failed, `plays`, the status of the program that
+// plays as it last was, with its dials, its panel, its files, its carry and its revision. So the editor, the processor
+// and Claude's tools show, keep and set the same program whichever looked first. The processor takes each program once
+// (its dials are written, its run journalled): one whose revision is newer than its last look's is not taken yet, and
+// goes before the failure after it. A stop (below, "A program that stops") is taken once too, and a RUN that fails
+// after it does not say it: `plays` does then (`playedStopped`, `playedErrors`, `restored`), at the stop's revision,
+// whether the program before plays again or nothing does.
 //
 // Whose check it was. One check at most waits and one runs, whoever asks: an editor's window, the code window, a
 // picture. check() gives each a number, and its outcome names it (CheckStatus::asked), so nobody takes another's for its
@@ -218,7 +221,9 @@ namespace playground
         uint64_t    stoppedProgram = 0;        // then its id: `request` when it stopped in its first blocks (or in init),
                                                // else the program that played (`program` too when nothing plays now)
         uint64_t    playedStopped = 0;         // the RUN failed (`errors` its own) and the program that played on stopped
-                                               // too, before that was out or since: its id (0: it did not)
+                                               // too, before that was out or since: its id (0: it did not); in `plays`,
+                                               // the program whose stop came before that RUN (above, "Taking what
+                                               // landed"), `restored` with it
         std::string playedErrors;              // then its stop's message
         bool        silent = false;            // `ok` false and no program plays: none compiled yet, or `program` had
                                                // stopped (this compile's stop, or one before it) with none to go back to

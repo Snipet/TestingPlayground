@@ -1221,15 +1221,16 @@ PROBE(dsp, budget)
                 P.eq(row + ".engine_plays_it", metersNow(m) && m.program == after.program ? 1 : 0, 1);
             }
             // The program that plays stops while a RUN that does not compile is read, and the editor's check waits behind
-            // it: the RUN's answer has what plays after it. A try in which it did not stop meanwhile is made again.
+            // it: the RUN's answer has what plays after it. A try in which it did not stop meanwhile is made again, twice
+            // as long to read (how long a call takes to run past its budget is the machine's).
             {
                 std::string functions;
-                for (int k = 0; k < 6000; ++k)
-                    functions += "float g" + std::to_string(k) + "(float x) { return x * " + std::to_string(k) + ".5f + sinf(x) * cosf(x); }\n";
-                const pg::Sources slowBroken = pg::singleFile(functions + "module");
                 premise = false;
-                for (int attempt = 0; attempt < 5 && !premise; ++attempt)
+                for (int attempt = 0, k = 0; attempt < 5 && !premise; ++attempt)
                 {
+                    for (const int most = 6000 << attempt; k < most; ++k)
+                        functions += "float g" + std::to_string(k) + "(float x) { return x * " + std::to_string(k) + ".5f + sinf(x) * cosf(x); }\n";
+                    const pg::Sources slowBroken = pg::singleFile(functions + "module");
                     compiler.request(fa);
                     compiler.wait();
                     compiler.request(fc);

@@ -942,7 +942,18 @@ namespace playground
 
     std::shared_ptr<const CompileStatus> Compiler::playing() const
     {
-        return status_.ok ? std::make_shared<const CompileStatus>(status_) : status_.plays;
+        if (status_.ok)
+            return std::make_shared<const CompileStatus>(status_);
+        const uint64_t stopped = stoppedAsItPlayed(status_);
+        if (stopped == 0 || status_.plays == nullptr)
+            return status_.plays;
+        // The status says a stop, which the one after it does not: what plays says it from now, at the stop's revision.
+        auto s = std::make_shared<CompileStatus>(*status_.plays);
+        s->playedStopped = stopped;
+        s->playedErrors = stopMessageOf(status_);
+        s->restored = status_.restored;
+        s->revision = status_.revision;
+        return s;
     }
 
     CompileStatus Compiler::finish(CompileStatus s)
@@ -1428,8 +1439,16 @@ namespace playground
             out.probes = s.probes;
             out.samples = s.samples;
             out.assets = s.assets;
-            // What plays: the refine's, answering the request of the program it refines.
-            s.request = status_.plays != nullptr ? status_.plays->request : 0;
+            // What plays: the refine's, answering the request of the program it refines, with the stop that one says.
+            if (const CompileStatus* const was = status_.plays.get(); was != nullptr)
+            {
+                s.request = was->request;
+                s.playedStopped = was->playedStopped;
+                s.playedErrors = was->playedErrors;
+                s.restored = was->restored;
+            }
+            else
+                s.request = 0;
             s.notes += chosen;
             s.refined = true;
             s.revision = status_.revision + 1;

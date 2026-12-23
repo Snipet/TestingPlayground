@@ -73,7 +73,8 @@ namespace playground
 
     std::array<std::vector<std::string>, kMaxControls> Processor::chatDialOptions() const
     {
-        const CompileStatus s = compiler_.status();             // as chatDials: the last compile's when it plays
+        const CompileStatus newest = compiler_.status();        // as chatDials
+        const CompileStatus& s = playsOf(newest);
         if (s.ok)
             return s.panel.options;
         const std::lock_guard<std::mutex> lock(programMutex_);
