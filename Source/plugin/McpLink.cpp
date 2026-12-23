@@ -48,6 +48,14 @@ namespace playground
             o->setProperty("id", id);
             return juce::var(o);
         }
+
+        // The id of a request that did not parse, as the server writes it: first in the line (mcp/Main.cpp's post). None
+        // for a line that begins otherwise.
+        juce::var idAhead(const juce::String& line)
+        {
+            const juce::String head = line.upToFirstOccurrenceOf(",", false, false).removeCharacters(" ");
+            return head.startsWith("{\"id\":") ? juce::var(head.fromFirstOccurrenceOf(":", false, false).getIntValue()) : juce::var();
+        }
     }
 
     // A connection from the server: its socket (non-blocking), closed when the last of the poll thread and the jobs
@@ -402,8 +410,9 @@ namespace playground
     {
         try
         {
-            const juce::var request = json::parse(juce::String::fromUTF8(line.c_str()));
-            juce::var reply = replyTo(request.getProperty("id", juce::var()));
+            const juce::String text = juce::String::fromUTF8(line.c_str());
+            const juce::var request = json::parse(text);
+            juce::var reply = replyTo(request.isObject() ? request.getProperty("id", juce::var()) : idAhead(text));
             reply.getDynamicObject()->setProperty("error", juce::String::fromUTF8(failure::sentence("answering").c_str()));
             answer(client, reply);
         }
@@ -416,7 +425,17 @@ namespace playground
     void McpLink::request(const std::shared_ptr<Client>& client, const std::string& line)
     {
         failure::at("request");
-        const juce::var request = json::parse(juce::String::fromUTF8(line.c_str()));
+        const juce::String asked = juce::String::fromUTF8(line.c_str());
+        const juce::var request = json::parse(asked);
+        if (!request.isObject() && json::tooDeep(asked))
+        {
+            // A call whose arguments nest past Json.h's limit: answered by its id all the same, or the server would wait
+            // its deadline out for a call that never began.
+            juce::var refused = replyTo(idAhead(asked));
+            refused.getDynamicObject()->setProperty("error", "the call's arguments are nested too deeply (about 60 levels at most)");
+            answer(*client, refused);
+            return;
+        }
         const juce::var id = request.getProperty("id", juce::var());
         const juce::String method = request["method"].toString();
         const juce::var params = request["params"];

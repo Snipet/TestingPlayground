@@ -1389,21 +1389,23 @@ namespace playground
         choicesUnread_ = unread;
         if (unread)
             return false;
-        // Each over what an agent begins with; what is no longer that was chosen here since, and stays.
-        if (model_ == kDefaultModel && !choice.model.empty())
+        // Each over what an agent begins with; what was chosen here since (chosenHere_) stays, a default chosen too.
+        if (!chosenHere_.model && !choice.model.empty())
             model_ = choice.model;
-        if (effort_ == kDefaultEffort && !choice.effort.empty())
+        if (!chosenHere_.effort && !choice.effort.empty())
             effort_ = choice.effort;
-        fast_ = fast_ || choice.fast;
-        web_ = web_ || choice.web;
-        if (planner_.empty())
+        if (!chosenHere_.fast)
+            fast_ = choice.fast;
+        if (!chosenHere_.web)
+            web_ = choice.web;
+        if (!chosenHere_.planner)
             planner_ = choice.planner;
-        // The provider chosen last (none: Anthropic, as before), and the model and thinking levels chosen with each other
-        // one.
+        // The provider chosen last (none: Anthropic, as before), unless one was chosen here since (providerDue_: not kept
+        // yet), Anthropic too; and the model and thinking levels chosen with each other one.
         otherChosen_.insert(provider.models.begin(), provider.models.end());
         otherEfforts_.insert(provider.efforts.begin(), provider.efforts.end());
         if (const providers::Kind k = providers::kindOf(provider.kind);
-            k != providers::Kind::anthropic && provider_.kind == "anthropic")
+            k != providers::Kind::anthropic && provider_.kind == "anthropic" && !providerDue_)
         {
             ChatProvider p;
             p.kind = providers::idOf(k);
@@ -1429,8 +1431,12 @@ namespace playground
                 return;
             if (before != std::tie(model_, effort_, fast_, web_, planner_, provider_))
             {
-                addEntry(ChatEntry::Kind::note, std::string("The chat's settings kept on ") + kThisMachine
-                                                    + ", which could not be read when the plugin opened, are in use now.");
+                std::string said = std::string("The chat's settings kept on ") + kThisMachine
+                                 + ", which could not be read when the plugin opened, are in use now.";
+                if (provider_ != std::get<ChatProvider>(before))
+                    said += " The chat talks to " + providers::nameOf(provider_) + " now: your messages, the plugin's files "
+                            "and what the tools find go to " + providers::hostOf(providers::baseOf(provider_)) + ".";
+                addEntry(ChatEntry::Kind::note, said);
                 touch();
             }
         }
@@ -1438,6 +1444,25 @@ namespace playground
             saveChoice();
         if (providerDue_)
             saveProviderChoice();
+    }
+
+    bool ChatAgent::providerUnknown()
+    {
+        if (!choicesUnread_ || providerDue_ || provider_.kind != "anthropic")
+            return false;
+        const auto now = std::chrono::steady_clock::now();
+        const bool first = !unknownAt_;
+        if (!first && now - *unknownAt_ >= kSamePress)
+            return false;                          // sent again, the error on screen
+        unknownAt_ = now;                          // each repeat of a held Return comes soon after the one before it
+        if (first)
+        {
+            addEntry(ChatEntry::Kind::error, "The chat's settings (chat.json) cannot be read now, so the provider you chose is "
+                                             "not known: nothing was sent. Send it again to send it to Anthropic (Claude), or "
+                                             "choose another provider first (KEY, above).");
+            touch();
+        }
+        return true;
     }
 
     void ChatAgent::pollChoices()
@@ -1685,10 +1710,12 @@ namespace playground
         if (it == models_.end())
             return;
         model_ = id;
+        chosenHere_.model = true;
         if (std::find(it->efforts.begin(), it->efforts.end(), effort_) == it->efforts.end() && !it->efforts.empty())
         {
             const auto medium = std::find(it->efforts.begin(), it->efforts.end(), std::string(kDefaultEffort));
             effort_ = medium != it->efforts.end() ? *medium : it->efforts.front();
+            chosenHere_.effort = true;             // with the model: the level kept may be one it does not take
         }
         saveChoice();
         touch();
@@ -1703,6 +1730,7 @@ namespace playground
         if (!id.empty() && std::none_of(models_.begin(), models_.end(), [&](const ChatModel& m) { return m.id == id; }))
             return;
         planner_ = id;
+        chosenHere_.planner = true;
         saveChoice();
         touch();
     }
@@ -1731,6 +1759,7 @@ namespace playground
         if (it != models_.end() && std::find(it->efforts.begin(), it->efforts.end(), effort) == it->efforts.end())
             return;                                // a level this model does not take
         effort_ = effort;
+        chosenHere_.effort = true;
         saveChoice();
         touch();
     }
@@ -1742,6 +1771,7 @@ namespace playground
         if (provider_.kind != "anthropic")
             return;
         fast_ = on;
+        chosenHere_.fast = true;
         saveChoice();
         touch();
     }
@@ -1753,6 +1783,7 @@ namespace playground
         if (provider_.kind != "anthropic")
             return;
         web_ = on;
+        chosenHere_.web = true;
         saveChoice();
         touch();
     }
@@ -1854,6 +1885,8 @@ namespace playground
             if (busy_ || nothing())
                 return false;
             settleChoices();                       // the turn's model and provider
+            if (providerUnknown())
+                return false;                      // the box keeps the words
         }
         joinWorker();                              // a finished turn's thread
         Sent before;
@@ -2004,6 +2037,8 @@ namespace playground
             if (busy_ || asking_.empty())
                 return;
             settleChoices();
+            if (providerUnknown())
+                return;                            // the question stays open
         }
         joinWorker();
         Sent before;
@@ -2328,7 +2363,7 @@ namespace playground
     // worthKeeping tells of the chat shown.
     bool ChatAgent::adoptable(const std::string& json)
     {
-        const juce::var v = claude::parseJson(json);
+        const juce::var v = claude::parseOwnJson(json);
         const auto some = [&](const char* key) {
             const juce::Array<juce::var>* a = v.getProperty(key, juce::var()).getArray();
             return a != nullptr && !a->isEmpty();
@@ -2351,7 +2386,7 @@ namespace playground
 
     void ChatAgent::readState(const std::string& json)
     {
-        const juce::var v = claude::parseJson(json);
+        const juce::var v = claude::parseOwnJson(json);
         const std::lock_guard<std::mutex> lock(mutex_);
         messages_.clear();
         entries_.clear();
@@ -4140,7 +4175,7 @@ namespace playground
                     for (const juce::var& d : *defs)
                         if (str(d, "name") == str(given, "name"))
                         {
-                            use = claude::parseJson(claude::toJson(given));
+                            use = claude::parseOwnJson(claude::toJson(given));
                             use.getDynamicObject()->setProperty("input", providers::fromSubset(given.getProperty("input", juce::var()),
                                                                                               d.getProperty("input_schema", juce::var())));
                         }

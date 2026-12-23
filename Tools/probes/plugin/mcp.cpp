@@ -46,7 +46,8 @@
 //            read_file gives it back (after its line count and version); view_panel answers with a PNG (drawn by the
 //            GPU, its text says; on Linux by SoftRaster, saying why), its arguments an empty array (an empty map as some
 //            languages write it) no harm; an unknown tool, and ask_user, are errors;
-//            tune_dials refuses a metric that is none, naming the plugin's
+//            tune_dials refuses a metric that is none, naming the plugin's; a call whose arguments nest past the link's
+//            limit (plugin/Json.h) is answered by its id, saying so
 //   WAVE     on a second connection, with a slow program in the editor: get_status and info answered while a tune runs
 //            (each reply a whole line); the tune cancelled, its dial as it was (another call cancelled right after it
 //            too); a call waiting behind it cancelled, answered at once; a tune with a time limit of a second stops
@@ -66,7 +67,8 @@
 //            true), the annotations without a title or a read-only tool's destructiveHint; a client of 2025-03-26 gets each title in the annotations; the reply's line, what
 //            Claude Desktop receives,
 //            at most kToolsBound bytes: its size and the slack printed), list_instances naming this processor by its name,
-//            get_status and write_file routed to it, arguments that are an empty array taken as none,
+//            get_status and write_file routed to it, arguments that are an empty array taken as none, ones nested too
+//            deeply answered as an error that says so, long before the deadline, and the next call as usual,
 //            playground_guide (its start, a part, and the debugging part naming the
 //            headless renderer beside the server with its path); the processor then knows
 //            Claude Desktop is connected, and its port says so with its name; the prompts (Make a sound, Improve the
@@ -1181,6 +1183,16 @@ PROBE(plugin, mcp)
             named = named && has(said, m.name);
         P.eq("call.tune_metric_refused", static_cast<bool>(res["isError"]) && has(said, "no metric 'loudness'") && named ? 1 : 0, 1);
     }
+    // run_function's args in 100 brackets.
+    juce::var nest = 1;
+    for (int k = 0; k < 100; ++k)
+        nest = juce::Array<juce::var>{ nest };
+    const juce::var nestedCall = object({ { "name", "run_function" }, { "arguments", object({ { "name", "f" }, { "args", nest } }) } });
+    {
+        const juce::var refused = ask(*a, r, 12, "call", nestedCall);
+        std::printf("nested: %s\n", line(refused).c_str());
+        P.eq("call.nested_answered", static_cast<int>(refused["id"]) == 12 && has(refused["error"].toString().toStdString(), "nested too deeply") ? 1 : 0, 1);
+    }
     close(fd);
 
     // ---- WAVE: calls side by side, cancel, the time limit, pictures that fit ---------------------------------------------
@@ -1374,6 +1386,13 @@ PROBE(plugin, mcp)
         // Arguments that are an array: none given.
         rep = s.request({ a.get() }, "tools/call", object({ { "name", "get_status" }, { "arguments", juce::Array<juce::var>() } }));
         P.eq("server.array_is_none", !static_cast<bool>(rep["result"]["isError"]) && has(firstText(rep["result"]), "Dials:") ? 1 : 0, 1);
+        // Arguments nested past the link's limit: answered as an error well before the call's deadline (200 s; a tenth
+        // of it is waited here).
+        rep = s.wait({ a.get() }, s.post("tools/call", nestedCall), 20000);
+        std::printf("nested arguments: %s\n", firstText(rep["result"]).c_str());
+        P.eq("server.nested_answered", static_cast<bool>(rep["result"]["isError"]) && has(firstText(rep["result"]), "nested too deeply") ? 1 : 0, 1);
+        rep = s.request({ a.get() }, "tools/call", object({ { "name", "get_status" }, { "arguments", juce::var(new juce::DynamicObject()) } }));
+        P.eq("server.nested_next", !static_cast<bool>(rep["result"]["isError"]) && has(firstText(rep["result"]), "Dials:") ? 1 : 0, 1);
         rep = s.request({ a.get() }, "tools/call", object({ { "name", "playground_guide" }, { "arguments", juce::var(new juce::DynamicObject()) } }));
         P.eq("server.guide", firstText(rep["result"]) == guide ? 1 : 0, 1);
         rep = s.request({ a.get() }, "tools/call", object({ { "name", "playground_guide" }, { "arguments", object({ { "part", "interface" } }) } }));

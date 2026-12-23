@@ -35,6 +35,9 @@
 //            (sealed, the instance's), the next session holds none of it; loaded again, the same instance and chat,
 //            kept once; old sessions whose chat was empty or a lone note: nothing adopted, an instance of its own each,
 //            a chat started in one in none of the others, and still in its own when its session is loaded again
+//   DEEP     a tool call's input nested as deep as one is taken (64, plugin/Json.h): the chat kept opens again with every
+//            message, and the next one is written after them, never over them; one of an earlier build's sessions with an
+//            input nested deeper still is adopted with its messages
 //   RENAME   a project renamed in the Finder since the session named it: found by its id, its chat with it
 //   EXPORT   a .fmpack and a .zip of a project with chats hold none of them, nor its id; the zip's README says the
 //            chats stay; the package imported is a project with an id of its own and no chat
@@ -668,6 +671,57 @@ PROBE(plugin, chats)
                 P.eq("migrate.empty_first_keeps_its", e1again.chatAgent().chatOwner() == owner1
                                                           && has(said(e1again.chatAgent().chatState()), "PHRASE-E1") ? 1 : 0, 1);
             }
+        }
+
+        // ---- DEEP (a chat that holds a tool call nested deep) -------------------------------------------------------
+        {
+            const auto messages = [](pg::Processor& p) {
+                juce::var v;
+                juce::JSON::parse(juce::String::fromUTF8(p.chatAgent().saveState().c_str()), v);
+                const juce::var m = v.getProperty("messages", {});
+                return m.getArray() != nullptr ? m.getArray()->size() : 0;
+            };
+            // An object `levels` deep: its args arrays in arrays.
+            const auto nested = [](int levels) {
+                return R"({"function":"f","args":)" + std::string(static_cast<std::size_t>(levels - 1), '[') + "1"
+                     + std::string(static_cast<std::size_t>(levels - 1), ']') + "}";
+            };
+            std::string owner, id;
+            int kept = 0;
+            {
+                pg::Processor p;
+                const auto w = wire(p);
+                w->add(fake::Response::ok(fake::Sse().start().toolUse("toolu_deep", "no_such_tool", nested(64)).end("tool_use")));
+                w->add(fake::Response::ok(fake::Sse().start().text("Answer D.").end()));
+                p.chatAgent().send("PHRASE-DEEP a loop of brackets");
+                p.chatAgent().waitIdle();
+                owner = p.chatAgent().chatOwner();
+                id = p.chatAgent().chatRef().id;
+                kept = messages(p);
+            }
+            int opened = 0;
+            bool same = false;
+            {
+                pg::Processor p;
+                const auto w = wire(p);
+                p.chatAgent().restoreChat(owner, "", id);
+                opened = messages(p);
+                same = p.chatAgent().chatRef().id == id && has(said(p.chatAgent().chatState()), "PHRASE-DEEP");
+                turn(p, *w, "and then?", "Plan D2.", "sig-d2", "Answer D2.");
+            }
+            pg::Processor p;
+            p.chatAgent().restoreChat(owner, "", id);
+            std::printf("INFO     deep: %d messages kept, %d when opened again, %d after one more turn\n", kept, opened, messages(p));
+            P.eq("deep.opens_whole", kept == 4 && opened == kept && same ? 1 : 0, 1);
+            P.eq("deep.goes_on", messages(p) == kept + 2 && has(said(p.chatAgent().chatState()), "PHRASE-DEEP")
+                                     && cs::chatsOf(owner).size() == 1 ? 1 : 0, 1);
+            const std::string json = R"({"version":1,"messages":[{"role":"user","content":[{"type":"text","text":"PHRASE-DEEPER"}]},)"
+                                     R"({"role":"assistant","content":[{"type":"tool_use","id":"toolu_old","name":"run_function","input":)"
+                                   + nested(100) + R"(}]}],"entries":[{"k":"user","t":"PHRASE-DEEPER"}]})";
+            pg::Processor older;
+            load(older, oldSession(json));
+            P.eq("deep.old_session", pg::ChatAgent::adoptable(json) && messages(older) == 2
+                                         && has(said(older.chatAgent().chatState()), "PHRASE-DEEPER") ? 1 : 0, 1);
         }
 
         // ---- RENAME (a project renamed in the Finder, after the session above named it) -----------------------------

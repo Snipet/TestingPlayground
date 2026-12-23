@@ -8,7 +8,8 @@
 //             address the system reads otherwise never local (a leading zero, hex, a short form, a trailing dot; a
 //             backslash, a '%', a bracket left open or followed by a name, a port that is no number), the plain ones are
 //   JSON      a server's text nested 200,000 deep is no JSON (plugin/Json.h), where juce::JSON's own parse would use up the
-//             stack; one as deep as any answer reads
+//             stack; one as deep as any answer reads; a message of the history whose call is nested as deep as one is taken
+//             is copied whole for Anthropic
 //   STORE     another provider's key sealed and bound to its server: read back for that origin only, never in clear
 //             in its file or its name; an Anthropic key refused for another provider; forgotten
 //   DEFAULT   a new chat talks to Anthropic, as before: its provider, its name, a key needed
@@ -43,7 +44,8 @@
 //             (types in upper case, no additionalProperties; an enum with no type a STRING: the projects tool's
 //             action, compare's dials, measure_output's spectrum and run_function's on keep theirs; an array whose items
 //             are left open, run_function's args and write_file's files, one of strings, each a JSON value written out,
-//             read back before the tool runs: a write_file of files on it writes them); an answer of thought alone
+//             read back before the tool runs, one nested too deeply left as its text: a write_file of files on it writes
+//             them); an answer of thought alone
 //             kept with a line in place of what it did not say; a key it calls not valid: refused, said
 //   KEPT      a new processor talks to the provider chosen last, its model kept
 //   BACK      Anthropic again, with the planner chosen before the Gemini turns: its request as before (the full
@@ -411,6 +413,16 @@ PROBE(plugin, providers)
     // ---- JSON ------------------------------------------------------------------------------------------------------------
     P.eq("json.too_deep", claude::parseJson(std::string(200000, '[')).isVoid() ? 1 : 0, 1);
     P.eq("json.as_answers", claude::parseJson(std::string(20, '[') + "7" + std::string(20, ']')).isArray() ? 1 : 0, 1);
+    {
+        // The call's input 64 deep on its own, its message three levels more: beside a Gemini call's signature, which is
+        // taken off a copy.
+        const std::string deep = R"({"args":)" + std::string(63, '[') + "7" + std::string(63, ']') + "}";
+        const auto message = [&](const char* signature) {
+            return claude::parseOwnJson(R"({"role":"assistant","content":[{"type":"tool_use","id":"call_1","name":"f","input":)" + deep + signature + "}]}");
+        };
+        const juce::var out = pr::forAnthropic({ message(R"(,"thought_signature":"sig")") });
+        P.eq("json.deep_call_copied", out.size() == 1 && out[0].isObject() && claude::toJson(out[0]) == claude::toJson(message("")) ? 1 : 0, 1);
+    }
 
     // ---- STORE -----------------------------------------------------------------------------------------------------------
     {
@@ -954,6 +966,7 @@ PROBE(plugin, providers)
             given.add("true");
             given.add("[1, 2]");
             given.add("not json");
+            given.add(juce::String::repeatedString("[", 200000));   // no value to read: juce::JSON would use up the stack
             juce::var schema;
             for (const juce::var& tool : arr(pg::ChatAgent::toolDefinitions()))
                 if (str(tool, "name") == "run_function")
@@ -961,8 +974,9 @@ PROBE(plugin, providers)
             args3 = pr::fromSubset(input({ { "name", "f" }, { "args", given } }), schema).getProperty("args", {});
         }
         const juce::Array<juce::var> a3 = arr(args3);
-        P.eq("gemini.subset_read_back", a3.size() == 4 && a3[0].isDouble() && static_cast<double>(a3[0]) == 0.5 && a3[1].isBool()
+        P.eq("gemini.subset_read_back", a3.size() == 5 && a3[0].isDouble() && static_cast<double>(a3[0]) == 0.5 && a3[1].isBool()
                                             && static_cast<bool>(a3[1]) && arr(a3[2]).size() == 2 && a3[3].toString() == "not json" ? 1 : 0, 1);
+        P.eq("gemini.subset_deep_text", a3.size() == 5 && a3[4].isString() && a3[4].toString().length() == 200000 ? 1 : 0, 1);
         const pg::Draft before3 = processor.editorPort().draft();
         juce::Array<juce::var> written;
         written.add("{\"name\": \"extra.fm\", \"content\": \"// extra\\n\"}");
@@ -1880,6 +1894,8 @@ PROBE(plugin, providers)
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             P.eq("transport.cancel_during_lookup", reached && outAtReturn.load() && r.error == "stopped" ? 1 : 0, 1);
         }
+#else
+        probe::skip(P, "transport.cancel_during_lookup", "libcurl's name lookup is Linux's transport alone");
 #endif
     }
     pg::chatstore::setDirectoryForTests(juce::File());

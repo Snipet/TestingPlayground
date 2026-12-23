@@ -32,6 +32,14 @@ namespace playground::claude
         return v;
     }
 
+    juce::var parseOwnJson(const std::string& text)
+    {
+        juce::var v;
+        if (json::parse(juce::String::fromUTF8(text.data(), static_cast<int>(text.size())), v, json::kOwnDepth).failed())
+            return {};
+        return v;
+    }
+
     std::string toJson(const juce::var& v)
     {
         return juce::JSON::toString(v, juce::JSON::FormatOptions{}.withSpacing(juce::JSON::Spacing::none))

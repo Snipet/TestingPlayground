@@ -1,4 +1,4 @@
-// PROBE name=plugin.chat timeout=180
+// PROBE name=plugin.chat timeout=360
 //
 // plugin.chat: the chat's agent (ChatAgent.h) over a real processor, against a scripted API (FakeClaude.h): nothing
 // reaches the network, and the key folder is the probe's own.
@@ -28,8 +28,9 @@
 //            "fallbacks" or their beta (and without fast mode's beta on Opus 5.5), the choice is stored, and the footer
 //            says "fast" when the usage does; busy (a 429, again after one wait) the turn goes on at standard speed with
 //            a note, fast mode still chosen; refused (a 400 about the speed) the turn goes on at standard speed and fast
-//            mode is off; a model that takes no fast mode asks for no speed; Opus 4.8 (in preview) sends fast mode's beta;
-//            Fable 5.2, listed, takes fast mode without a beta, and "fallbacks" (with their beta) at standard speed
+//            mode is off; a model that takes no fast mode asks for no speed, nor does Opus 4.8, whose fast mode ended on
+//            2026-11-30; Opus 5 (in preview) sends fast mode's beta; Fable 5.2, listed, takes fast mode without a beta,
+//            and "fallbacks" (with their beta) at standard speed, as Opus 5.6 and Sonnet 5.6 do
 //   TRIGGER  the summaries' trigger follows the model's window (/v1/models' max_input_tokens, kept with the model):
 //            half of a million-token window, the API's default of 150,000 for a 200,000-token window and for a model
 //            whose list says none; before the list answers (or when it cannot be read) the built-in models' million
@@ -351,7 +352,12 @@
 //            in the file, the chat saying so; one picked while the file is held stands here, is said not kept, once, leaves
 //            the file as it was and is kept with the session's next save, the rest of the file with it; with nothing
 //            picked the processor's poll takes them; and the message of an agent that could not read the provider goes to
-//            the provider kept there, never to Anthropic
+//            the provider kept there, never to Anthropic; with the file held throughout, the first message is not taken
+//            and nothing is sent, the chat saying why, nor by the same press's repeats (a double-click, a held Return:
+//            kSamePress), and the same one sent again after that goes to Anthropic (a question's answer too, the question
+//            open meanwhile); once the file opens the chat goes to the provider kept in it, its note naming the provider
+//            and the server; Anthropic picked again after another provider, and options picked back to what an agent
+//            begins with, while the file is held, stand once it opens, here and in the file
 //   NEW      newChat forgets the conversation
 #include "DiskFaults.h"
 #include "Pictures.h"
@@ -7285,12 +7291,143 @@ PROBE(plugin, chat)
             P.eq("choices.message_to_the_provider", there->postCount() > 0 && !anthropic && s.provider.base == ollama.base
                                                         && s.model == "qwen-probe:32b" ? 1 : 0, 1);
         }
+        const auto unknown = [](const pg::ChatState& s) {
+            return static_cast<int>(std::count_if(s.entries.begin(), s.entries.end(), [](const pg::ChatEntry& e) {
+                return e.kind == pg::ChatEntry::Kind::error && has(e.text, "cannot be read now") && has(e.text, "nothing was sent");
+            }));
+        };
+        const std::string post = "POST /v1/messages";
+        const auto afterThePress = [] { std::this_thread::sleep_for(pg::ChatAgent::kSamePress + std::chrono::milliseconds(50)); };
+        const std::string waiting = R"({"version":1,"prompt":"0","asking":"toolu_q","messages":[)"
+                                    R"({"role":"user","content":[{"type":"text","text":"a pad"}]},)"
+                                    R"({"role":"assistant","content":[{"type":"tool_use","id":"toolu_q","name":"ask_user","input":{}}]}],"entries":[)"
+                                    R"({"k":"user","t":"a pad"},{"k":"question","t":"Which?","o":true,"q":[{"h":"","q":"Which?","m":false,)"
+                                    R"("o":[{"l":"Warm","d":""},{"l":"Bright","d":""}]}]}]})";
+        {
+            // Held, a server on this machine chosen in it and Anthropic's key kept: the words go nowhere until the user
+            // sends them again.
+            auto held = std::make_unique<probe::Unreadable>(path);
+            pg::Processor late;
+            pg::ChatAgent& a = late.chatAgent();
+            auto there = std::make_shared<fake::Script>();
+            there->add(fake::Response::ok(fake::Sse().start().text("Hello.").end()));
+            a.setTransport(std::make_unique<fake::Transport>(there));
+            const bool first = a.send("hello");
+            a.waitIdle();
+            const pg::ChatState s = a.chatState();
+            std::printf("choices: %s\n", lastText(s, pg::ChatEntry::Kind::error).c_str());
+            P.eq("choices.held_nothing_sent", !first && there->paths.empty() && unknown(s) == 1 && s.entries.size() == 1 ? 1 : 0, 1);
+            afterThePress();
+            const bool again = a.send("hello");
+            a.waitIdle();
+            P.eq("choices.held_sent_again", again && there->postCount() == 1 && there->lastHost(post) == claude::kHost
+                                                && unknown(a.chatState()) == 1 ? 1 : 0, 1);
+            // The file opens: the chat goes to the provider kept in it, and says where the messages go.
+            late.poll();
+            const bool still = a.chatState().provider.kind == "anthropic";
+            held.reset();
+            late.poll();
+            const pg::ChatState open = a.chatState();
+            std::printf("choices: %s\n", lastText(open, pg::ChatEntry::Kind::note).c_str());
+            P.eq("choices.opened_says_where", still && open.provider.kind == "openai" && open.model == "qwen-probe:32b"
+                                                  && notes(open, "are in use now. The chat talks to Ollama") == 1
+                                                  && notes(open, "go to localhost:11434.") == 1 ? 1 : 0, 1);
+        }
+        {
+            // One press that comes twice (a second click on an option), words sent right after it, and a held Return's
+            // repeats: nothing goes. A try whose calls a busy machine spread over more than one press's time is made again.
+            const probe::Unreadable held(path);
+            bool judged = false, stays = false;
+            for (int k = 0; k < 8 && !judged; ++k)
+            {
+                pg::Processor late;
+                pg::ChatAgent& a = late.chatAgent();
+                auto there = std::make_shared<fake::Script>();
+                a.setTransport(std::make_unique<fake::Transport>(there));
+                a.loadState(waiting);
+                const auto began = std::chrono::steady_clock::now();
+                a.answer({ "Warm" });
+                a.answer({ "Warm" });
+                bool sent = a.send("hello");
+                auto last = std::chrono::steady_clock::now();
+                judged = last - began < pg::ChatAgent::kSamePress;
+                // A held Return: its repeats go on past one press's time, each soon after the one before.
+                for (const auto from = last; judged && last - from < pg::ChatAgent::kSamePress + std::chrono::milliseconds(300);)
+                {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                    sent = a.send("hello") || sent;
+                    const auto now = std::chrono::steady_clock::now();
+                    judged = now - last < pg::ChatAgent::kSamePress;
+                    last = now;
+                }
+                a.waitIdle();
+                const pg::ChatState s = a.chatState();
+                stays = !sent && s.asking && there->paths.empty() && unknown(s) == 1;
+            }
+            if (judged)
+                P.eq("choices.held_same_press", stays ? 1 : 0, 1);
+            else
+                probe::skip(P, "choices.held_same_press", "this machine took longer than one press over three calls, eight times");
+        }
+        {
+            const probe::Unreadable held(path);
+            pg::Processor late;
+            pg::ChatAgent& a = late.chatAgent();
+            auto there = std::make_shared<fake::Script>();
+            there->add(fake::Response::ok(fake::Sse().start().text("Warm it is.").end()));
+            a.setTransport(std::make_unique<fake::Transport>(there));
+            a.loadState(waiting);
+            const bool asked = a.chatState().asking;
+            a.answer({ "Warm" });
+            a.waitIdle();
+            const pg::ChatState s = a.chatState();
+            const bool open = s.asking && there->paths.empty() && unknown(s) == 1;
+            afterThePress();
+            a.answer({ "Warm" });
+            a.waitIdle();
+            P.eq("choices.held_question_open", asked && open && !a.chatState().asking && there->postCount() == 1 ? 1 : 0, 1);
+        }
+        {
+            const auto late = begun();
+            pg::ChatAgent& a = late->chatAgent();
+            a.setTransport(std::make_unique<fake::Transport>(std::make_shared<fake::Script>()));
+            bool picked = false;
+            {
+                const probe::Unreadable held(path);
+                picked = a.setProvider({ "gemini", "", "" }, fake::fakeGeminiKey(), why) && a.setProvider({ "anthropic", "", "" }, "", why);
+            }
+            late->poll();
+            P.eq("choices.held_anthropic_stands", picked && a.chatState().provider.kind == "anthropic"
+                                                      && pg::chatstore::loadProvider().kind == "anthropic" ? 1 : 0, 1);
+        }
+        pg::chatstore::saveProvider({});
+        pg::chatstore::saveChoice(kept);
+        {
+            const auto late = begun();
+            pg::ChatAgent& a = late->chatAgent();
+            const std::string level = a.chatState().effort;      // what an agent begins with
+            {
+                const probe::Unreadable held(path);
+                a.setEffort("max");
+                a.setEffort(level);
+                a.setWeb(true);
+                a.setWeb(false);
+            }
+            late->poll();
+            const auto stands = [&](const pg::chatstore::Choice& c) {
+                return c.model == kept.model && c.effort == level && !c.web && c.planner == kept.planner;
+            };
+            P.eq("choices.held_defaults_stand", level != kept.effort && stands(shown(a.chatState()))
+                                                    && stands(pg::chatstore::loadChoice()) ? 1 : 0, 1);
+        }
         pg::chatstore::saveProvider(provider);
         pg::chatstore::saveChoice(chosen);
     }
     else
         for (const char* row : { "choices.pick_keeps_the_rest", "choices.held_pick_said", "choices.held_pick_kept_later",
-                                 "choices.poll_takes_them", "choices.message_to_the_provider" })
+                                 "choices.poll_takes_them", "choices.message_to_the_provider", "choices.held_nothing_sent",
+                                 "choices.held_sent_again", "choices.opened_says_where", "choices.held_same_press",
+                                 "choices.held_question_open", "choices.held_anthropic_stands", "choices.held_defaults_stand" })
             probe::skip(P, row, no);
 
     // ---- NEW -----------------------------------------------------------------------------------------------------------

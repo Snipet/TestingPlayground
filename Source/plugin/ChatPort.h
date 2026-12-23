@@ -23,9 +23,11 @@
 //   send()           a message from the user (and the pictures attached, which it takes; a message of pictures alone
 //                    goes too); Claude answers (and works) in the background. While Claude's question
 //                    waits (asking), the message answers it in the user's own words. False when it was not taken
-//                    (nothing to send, or the chat busy: a turn, or a call of Claude Desktop's): the box keeps it
+//                    (nothing to send; the chat busy: a turn, or a call of Claude Desktop's; or, the first time, while
+//                    the settings that say which provider was chosen cannot be read, the chat saying so): the box
+//                    keeps it
 //   answer()         the user's answer to Claude's question (ask_user), one per question: the chosen options' labels;
-//                    Claude's turn goes on with it
+//                    Claude's turn goes on with it. The question stays open where send() would not take a message
 //   clearChecks()    forgets Claude's checks (set_checks): the plugin no longer measures them after a run
 //   stop()           ends Claude's turn as soon as it can; the work done so far stays
 //   newChat()        a new conversation; the one shown stays in the chat list

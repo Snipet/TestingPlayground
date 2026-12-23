@@ -481,6 +481,9 @@ namespace playground
         // (chatPicture's for the message thread) ends at it, so a switch that stops and joins the turn never waits long.
         bool stopping() const noexcept { return cancel_.load(); }
         std::string chatOwner() const;
+        // Two sends (or answers) closer than this are one press's: a double-click, or a held Return, whose first repeat
+        // comes up to 1.8 s after it, at macOS's longest setting (providerUnknown, below).
+        static constexpr std::chrono::milliseconds kSamePress{ 2000 };
 
         // For probes: the transport (the next turn uses it), waiting for the current turn (and for the pictures
         // being read).
@@ -633,9 +636,15 @@ namespace playground
         // with, writes none of it (it would replace what the file holds), and settleChoices reads the file again at each
         // poll with no turn running and before they are used or changed (a message sent, a choice), what was chosen here
         // meanwhile standing. settleChoices also keeps what a save could not (tried again with the next choice and at
-        // keep()); sayUnkept says so in the chat, once.
+        // keep()); sayUnkept says so in the chat, once. providerUnknown: whether words about to go (after settleChoices)
+        // must stay, since the provider kept there is still unread and the one shown, Anthropic, is only what an agent
+        // begins with. The first time it says so in an error, and it holds until the words come kSamePress or more after
+        // the last it held back: a double-click on Send or a held Return is one press. Words sent again go to Anthropic
+        // until the file opens, whose provider is used from then on, the chat naming it (another provider picked here
+        // stands instead).
         bool readChoices();
         void settleChoices();
+        bool providerUnknown();
         void saveChoice();
         void saveProviderChoice();
         void sayUnkept(bool failed, const std::string& why);
@@ -827,6 +836,11 @@ namespace playground
         bool choicesUnread_ = false;                                // chat.json could not be read (readChoices)
         bool choiceDue_ = false, providerDue_ = false;              // a choice of each not kept yet
         bool choicesSaid_ = false;                                  // the chat said so
+        std::optional<std::chrono::steady_clock::time_point> unknownAt_;   // when providerUnknown last held words back
+        struct
+        {
+            bool model = false, effort = false, fast = false, web = false, planner = false;
+        } chosenHere_;                                              // the options picked in this agent's chat (readChoices)
         std::map<std::string, uint64_t> seen_;                      // file name -> the text the chat's Claude saw
                                                                     // (hashText; Claude Desktop's: mcpMarks_)
         struct FileVersion

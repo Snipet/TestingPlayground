@@ -2,6 +2,7 @@
 #include "plugin/Providers.h"
 
 #include "plugin/EditorPort.h"
+#include "plugin/Json.h"
 
 #include "fminus/Lang.h"
 #include "fminus/Numbers.h"
@@ -42,7 +43,7 @@ namespace playground::providers
         }
 
         // A deep copy of a JSON value (juce::var shares its objects and arrays).
-        juce::var copyOf(const juce::var& v) { return claude::parseJson(claude::toJson(v)); }
+        juce::var copyOf(const juce::var& v) { return claude::parseOwnJson(claude::toJson(v)); }
 
         juce::Array<juce::var> arrayOf(const juce::var& v)
         {
@@ -913,7 +914,9 @@ namespace playground::providers
             juce::Array<juce::var> read;
             for (const juce::var& e : *given)
             {
-                const juce::var v = e.isString() ? juce::JSON::fromString(e.toString().trim()) : juce::var();   // any value
+                // Any value; one nested too deeply (Json.h) stays the text it came as, which the tool refuses.
+                const juce::String text = e.isString() ? e.toString().trim() : juce::String();
+                const juce::var v = e.isString() && !json::tooDeep(text) ? juce::JSON::fromString(text) : juce::var();
                 read.add(v.isVoid() ? e : v);
             }
             out.getDynamicObject()->setProperty(kv.name, read);

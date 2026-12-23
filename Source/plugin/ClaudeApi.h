@@ -181,8 +181,11 @@ namespace playground::claude
     std::string errorMessage(const std::string& body);
 
     // JSON helpers on juce::var. object() is inline: the request reading (ChatScenario.cpp), which the headless renderer
-    // (Source/render) compiles too, needs it without this file's client.
+    // (Source/render) compiles too, needs it without this file's client. parseJson reads what came from outside (none past
+    // json::kMaxDepth, Json.h); parseOwnJson what toJson wrote, a tool call's input in it (a chat's file, a copy of a
+    // message: to json::kOwnDepth).
     juce::var parseJson(const std::string& text);
+    juce::var parseOwnJson(const std::string& text);
     std::string toJson(const juce::var& v);
     inline juce::var object(std::initializer_list<std::pair<const char*, juce::var>> fields)
     {
