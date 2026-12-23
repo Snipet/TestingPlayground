@@ -32,7 +32,8 @@
 //           carries nothing and its values are its program's: a run of the same declarations after it writes nothing.
 //           A carry writes once: its status applied again (the self-test giving up: a new revision, the same program)
 //           leaves a value the host moved back to the one the carry was made from (an undo) as it is
-//   BROKEN  a session whose program does not compile (here: a syntax error) leaves the program that played playing,
+//   BROKEN  a session whose program does not compile (here: a syntax error) leaves the program that played playing (a
+//           run that landed just before it, not seen by poll() yet, too: what the plugin has is that run's program),
 //           its errors in the status, and the draft the session's; saved again there (and after that program's dials
 //           moved, an A/B listened to and closed, and one whose Current, the session's draft, was kept), the session
 //           is still the one loaded, its program and its values (the host's and the panel's own), so where it compiles
@@ -828,6 +829,15 @@ PROBE(plugin, state)
             P.eq("broken.errors", s.errors.empty() ? 0 : 1, 1);
             P.eq("broken.previous_plays", b.editorPort().running() == pg::singleFile(pg::kExamples[1].source) ? 1 : 0, 1);
             P.eq("broken.draft", b.editorPort().draft().files == pg::singleFile("draft of a broken one") ? 1 : 0, 1);
+            // A run that landed before the state, which poll() had not seen: it plays on, and is what the plugin has.
+            pg::Processor c;
+            c.editorPort().run(twoFiles());
+            c.compiler().wait();
+            const pg::CompileStatus ran = c.editorPort().status();
+            c.setStateInformation(broken.getData(), static_cast<int>(broken.getSize()));
+            c.poll();
+            P.eq("broken.run_unseen_plays", ran.ok && !c.editorPort().status().ok && c.editorPort().program() == ran.program
+                                                && c.editorPort().running() == twoFiles() ? 1 : 0, 1);
         }
     }
 

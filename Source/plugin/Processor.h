@@ -336,8 +336,8 @@ namespace playground
         bool compiling() const override;
         CompileStatus status() const override;
         uint64_t statusRevision() const override;
-        void check(const Sources& files) override;
-        CheckStatus checkStatus() const override;
+        uint64_t check(const Sources& files) override;
+        CheckStatus checkStatus(uint64_t asked = 0) const override;
         void addIrViewer() override;
         void removeIrViewer() override;
         IrStatus ir() const override { return compiler_.ir(); }
@@ -782,11 +782,6 @@ namespace playground
         uint64_t dialsRequest_ = 0;
         // A fresh start's compile (startAfresh): every dial to its default when it lands (poll; message thread).
         uint64_t defaultsRequest_ = 0;
-        // The programs offered last, as they compiled, each with its carry and the request whose dials it takes
-        // (carryFor's; meaningMutex_): the compiler's status holds the newest outcome alone, so one that landed since
-        // poll() looked is behind a RUN that failed after it, though it plays (offered: its status, to be taken first).
-        std::vector<CompileStatus> offers_;
-        std::optional<CompileStatus> offered(uint64_t program) const;
         // The program applied last left its dials to one after it (apply: false). Should that one never play (it stopped
         // as it began), they go in after all. Message thread.
         bool unwritten_ = false;

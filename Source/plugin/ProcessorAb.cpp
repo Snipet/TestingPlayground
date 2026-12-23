@@ -645,7 +645,7 @@ namespace playground
     std::optional<std::vector<projectstore::Dial>> Processor::abOver(const CompileStatus& s,
                                                                      const std::optional<std::vector<projectstore::Dial>>& shared) const
     {
-        if (!s.ok)                                               // a stop's: each side its own, abStopped sets them
+        if (!s.ok || s.playedStopped != 0)                       // a stop's: each side its own, abStopped sets them
             return s.restored.empty() || s.program == program() ? std::nullopt : shared;
         if (!abElsewhere(s))
             return std::nullopt;

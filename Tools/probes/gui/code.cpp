@@ -42,6 +42,12 @@
 //   CHECK     an undeclared name typed: within a second, without RUN, a squiggle on it, an error mark on its line, the
 //             status line's count, the program that played playing on; the hover card says the message; undone, the
 //             next check clears it
+//   WHOSE     another's check on the way beside the editor's (a second window's, a picture's: the compiler has one
+//             waiting and one running for everyone): an error typed while an older check runs, the editor's waiting
+//             behind it or put out of its place by one of other files, or done but no longer the newest outcome as the
+//             editor looks: each time the editor's own squiggle shows with no more typing and nothing is left checking
+//             (the outcome found needs no second check); two Panels, each with an error of its own typed: each ends
+//             with its own messages; and at rest no check is asked for
 //   FORMAT    Shift-Alt-F formats the text shown (the program's house style back from a scrambled copy), one undo
 //             step; with Format on Run, RUN formats the files first and plays the formatted text
 //   FIND      Cmd-F, a word typed: its matches counted and marked, the first chosen; Return and Cmd-G go on,
@@ -521,6 +527,93 @@ PROBE(gui, code)
             ed.undo();
             P.eq("check.cleared", waitFor(host, [&] { return code.errorCount() == 0 && ed.lineMarks().empty() && !code.checking(); })
                                       ? 1 : 0, 1);
+        }
+
+        // ---- WHOSE --------------------------------------------------------------------------------------------------
+        {
+            funkgui::TextEditor& ed = panel.editor();
+            // Another's files, their check long enough to run on while the editor's files rest.
+            const auto others = [](int functions) {
+                std::string text = "// another's\n";
+                for (int k = 0; k < functions; ++k)
+                    text += "float f" + std::to_string(k) + "(float x) { return x * " + std::to_string(k) + ".5f + sinf(x); }\n";
+                return pg::singleFile(text + program());
+            };
+            const auto mistake = [](funkgui::TextEditor& e, const char* name) {
+                e.setFocused(true);
+                e.setCaret(posIn(e, lastLine(), static_cast<int>(std::string(lastLine()).size())));
+                e.insert(std::string("\n            ") + name + " = 1;");
+            };
+            const auto wrong = [&] { mistake(ed, "nothing"); };
+            const auto put = [&] {                       // the text as it was, no problem and nothing checking
+                ed.undo();
+                return waitFor(host, [&] { return code.errorCount() == 0 && !code.checking() && code.settled(); });
+            };
+            const auto comes = [&] { return waitFor(host, [&] { return code.errorCount() == 1 && !code.checking(); }); };
+            for (const bool replaced : { false, true })
+            {
+                const std::string key = replaced ? "whose.replaced" : "whose.older_running";
+                bool premise = false, came = false, back = true;
+                for (int functions = 4000; functions <= 64000 && !premise && back; functions *= 2)
+                {
+                    const uint64_t before = port.checkStatus().revision;
+                    const uint64_t first = port.check(others(functions));
+                    wrong();
+                    for (int k = 0; k < 400 && !code.checking(); ++k)
+                        host.tick(1);
+                    const uint64_t mine = code.checkNumber();
+                    if (replaced)
+                        (void)port.check(others(1));
+                    premise = code.checking() && mine > first && port.checkStatus().revision == before;
+                    came = comes();
+                    back = put();
+                }
+                P.eq(key + ".premise", premise ? 1 : 0, 1);
+                P.eq(key + ".own_messages", came && back ? 1 : 0, 1);
+            }
+            {
+                wrong();
+                waitFor(host, [&] { return code.checking(); });
+                const uint64_t mine = code.checkNumber();
+                const auto done = [&](uint64_t asked) {  // with no frame of the editor's
+                    for (const auto by = std::chrono::steady_clock::now() + probe::kWorkWait;
+                         port.checkStatus(asked).asked != asked && std::chrono::steady_clock::now() < by;)
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    return port.checkStatus(asked).asked == asked;
+                };
+                const bool both = done(mine) && done(port.check(others(1)));
+                const uint64_t newest = port.checkStatus().revision;
+                const bool came = comes();
+                P.eq("whose.overwritten", both && port.checkStatus().asked > mine && came ? 1 : 0, 1);
+                P.eq("whose.overwritten_not_again", static_cast<int64_t>(port.checkStatus().revision - newest), 0);
+                P.eq("whose.overwritten_back", put() ? 1 : 0, 1);
+            }
+            {
+                pg::ui::Panel second(processor.ports(), port);
+                funkgui::HeadlessHost beside(second, 0, 1.0f);
+                beside.settle();
+                wrong();
+                mistake(second.editor(), "other");
+                const auto says = [](const pg::ui::CodeAssist& c, const char* name) {
+                    const std::vector<pg::ui::Diagnostic> all = c.diagnosticsOf(0);
+                    return !c.checking() && all.size() == 1 && all[0].text.find(name) != std::string::npos;
+                };
+                const bool came = waitFor(host, [&] {
+                    beside.tick(1);
+                    return says(code, "'nothing'") && says(second.codeAssist(), "'other'");
+                });
+                P.eq("whose.two_panels", came ? 1 : 0, 1);
+                const uint64_t rest = port.checkStatus().revision;
+                for (int k = 0; k < 90; ++k)
+                {
+                    host.tick(1);
+                    beside.tick(1);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                P.eq("whose.at_rest", static_cast<int64_t>(port.checkStatus().revision - rest), 0);
+                P.eq("whose.two_panels_back", put() ? 1 : 0, 1);
+            }
+            focusEditor(panel, host);
         }
 
         // ---- FORMAT -------------------------------------------------------------------------------------------------

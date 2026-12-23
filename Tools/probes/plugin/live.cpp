@@ -48,7 +48,12 @@
 //           says it (nothing; the program before again; the program before on); a run that does not compile says so too
 //   SILENT  a program that stopped with none before it to go back to: get_status says nothing plays, never that the
 //           editor's files do, and after a run that does not compile it and run_program say nothing plays, as the program
-//           before it had stopped, never that an earlier version does; listen says so in both forms
+//           before it had stopped, never that an earlier version does; listen says so in both forms; a stop that such a
+//           run hides from poll() (it came out before poll() looked) is said by get_status since all the same
+//   HIDDEN  a run of the units program with a dial above its own (each slot another dial's), then one that does not
+//           compile, both before poll() looks: Claude's tools read what plays, its files, its dials, their options and
+//           values as the run carried them, and compare's previous_run the program before; set_dial of cutoff, then
+//           poll(): cutoff moved and no other did, and the chat's own is journalled as cutoff's
 //   JOURNAL a program that stopped as it played is a change, never the output guard's alert (which the guard's is);
 //           an edit after a run is a line after the run's, never merged into the edit before it; a token cut short,
 //           with more after it or before it, or too large is not known
@@ -1008,21 +1013,26 @@ PROBE(plugin, live)
         pg::Processor q;
         q.setRateAndBufferSizeDetails(kFs, kBlock);
         // As a state load compiles one: no program before it to go back to.
-        const pg::CompileStatus made = q.compiler().compileNow(pg::singleFile(
+        const pg::Sources spins = pg::singleFile(
             std::string("module ") + (kInstrument ? "Voice" : "Effect") + "\n{\n    int spins;\n"
             + (kInstrument ? "    void start(float note, float velocity) {}\n    bool" : "    void")
             + " process(float* restrict left, float* restrict right, int n)\n    {\n        while (1)\n            spins = spins + 1;\n"
-            + (kInstrument ? "        return true;\n" : "") + "    }\n};\n"), false);
+            + (kInstrument ? "        return true;\n" : "") + "    }\n};\n");
+        const pg::CompileStatus made = q.compiler().compileNow(spins, false);
         q.prepareToPlay(kFs, kBlock);
-        juce::AudioBuffer<float> buffer(2, kBlock);
-        buffer.clear();
-        juce::MidiBuffer midi;
-        if (kInstrument)
-            midi.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(100)), 0);
-        q.processBlock(buffer, midi);
-        const auto by = std::chrono::steady_clock::now() + probe::kWorkWait;
-        while (!q.compiler().status().stopped && std::chrono::steady_clock::now() < by)
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        // A block (a note's), which the program that plays stops in, and the compiler's word of it (no poll()).
+        const auto stopIt = [&q] {
+            juce::AudioBuffer<float> buffer(2, kBlock);
+            buffer.clear();
+            juce::MidiBuffer midi;
+            if (kInstrument)
+                midi.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(100)), 0);
+            q.processBlock(buffer, midi);
+            const auto by = std::chrono::steady_clock::now() + probe::kWorkWait;
+            while (!q.compiler().status().stopped && std::chrono::steady_clock::now() < by)
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        };
+        stopIt();
         q.poll();
         const juce::var none(new juce::DynamicObject());
         const std::string first = textOf(q.chatAgent().mcpCall("get_status", none));
@@ -1044,6 +1054,58 @@ PROBE(plugin, live)
         P.eq("silent.listen", has(heard, "Nothing plays: the program that played stopped.") && !has(heard, "What plays is") ? 1 : 0, 1);
         P.eq("silent.listen_json", static_cast<bool>(numbers["live"]) && static_cast<bool>(numbers["nothing_plays"])
                                        && !static_cast<bool>(numbers["plays_the_editors_files"]) ? 1 : 0, 1);
+        // The same program again, its stop and a run that does not compile out before poll() looks.
+        const pg::CompileStatus anew = q.compiler().compileNow(spins, false);
+        q.poll();
+        const std::string token = tokenOf(textOf(q.chatAgent().mcpCall("get_status", none)));
+        stopIt();
+        q.compiler().request(pg::singleFile("module"));
+        q.compiler().wait();
+        const pg::CompileStatus newest = q.compiler().status();
+        q.poll();
+        const std::string changes = textOf(q.chatAgent().mcpCall("get_status", object({ { "since", juce::String(token) } })));
+        P.eq("silent.stop_before_a_failed_run", anew.ok && !newest.ok && newest.silent && !newest.stopped && newest.playedStopped == 0
+                                                    && has(changes, "the program stopped (process() ran past its budget")
+                                                    && has(changes, "); nothing plays") ? 1 : 0, 1);
+    }
+
+    // ---- HIDDEN ----------------------------------------------------------------------------------------------------
+    {
+        pg::Processor q;
+        const pg::Sources before = unitsProgram();
+        const bool loaded = load(q, before);
+        q.getParameters()[0]->setValueNotifyingHost(pg::normOf(q.control(0), 5000.0f));   // cutoff's, drive's after the run
+        q.poll();
+        const std::string token = tokenOf(textOf(q.chatAgent().mcpCall("get_status", juce::var(new juce::DynamicObject()))));
+        pg::Sources after = before;
+        const std::string first = "    param float cutoff";
+        after[0].text.insert(after[0].text.find(first), "    param float drive [[fminus::range(0, 48)]] [[fminus::default(6)]];\n");
+        q.compiler().request(after);
+        q.compiler().wait();
+        const pg::CompileStatus ran = q.compiler().status();
+        q.compiler().request(pg::singleFile("module"));
+        q.compiler().wait();
+        const pg::CompileStatus newest = q.compiler().status();
+        pg::ChatHost& host = q.chatHost();
+        P.eq("hidden.setup", loaded && ran.ok && !newest.ok && newest.program == ran.program && q.editorPort().program() != ran.program ? 1 : 0, 1);
+        pg::Assets samples;
+        const pg::Controls cs = host.chatDials();
+        P.eq("hidden.files", host.chatRunning() == after && host.chatPlaying(samples) == after && host.chatPrevious(samples) == before ? 1 : 0, 1);
+        P.eq("hidden.dials", std::string(cs[0].name) == "drive" && std::string(cs[1].name) == "cutoff"
+                                 && host.chatDialOptions()[3] == std::vector<std::string>{ "SAW", "SQUARE", "TRI" } ? 1 : 0, 1);
+        P.near("hidden.new_dial", static_cast<double>(host.chatDialValue(0)), 6.0, 1e-3);
+        P.near("hidden.its_default", static_cast<double>(host.chatDialValue(1)), 1000.0, 1.0);   // (another slot's now)
+        (void)q.chatAgent().mcpCall("set_dial", object({ { "name", "cutoff" }, { "value", 2000 } }));
+        P.near("hidden.set_dial_says", static_cast<double>(host.chatDialValue(1)), 2000.0, 1.0);
+        host.chatSetDial(1, 3000.0f);                    // the plugin's own chat's
+        q.poll();
+        const auto now = [&q](int slot) { return static_cast<double>(pg::plainOf(q.control(slot), q.getParameters()[slot]->getValue())); };
+        P.near("hidden.cutoff_set", now(1), 3000.0, 1.0);
+        P.near("hidden.drive_not", now(0), 6.0, 1e-3);
+        P.near("hidden.mix_not", now(2), 0.5, 1e-3);
+        const std::string changes = textOf(q.chatAgent().mcpCall("get_status", object({ { "since", juce::String(token) } })));
+        std::printf("hidden: %s\n", changes.c_str());
+        P.eq("hidden.set_dial_journalled", has(changes, "cutoff 2.00 kHz -> 3.00 kHz") ? 1 : 0, 1);
     }
 
     // ---- JOURNAL ---------------------------------------------------------------------------------------------------

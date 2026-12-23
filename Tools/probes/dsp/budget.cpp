@@ -47,7 +47,8 @@
 //   TWO      the program that plays stops (its dial turned) while the next RUN compiles, and that RUN's stops at its first
 //            block: the program before both plays again, sounding, and the status is of the RUN (its files, its stop); so
 //            when that RUN does not compile, or stops in its init (its own errors, the other's stop beside them:
-//            playedStopped), and when the program that plays stops after a RUN that did not compile
+//            playedStopped), and when the program that plays stops after a RUN that did not compile; the answer to such
+//            a RUN (Compiler::answer: what run_program says) has the program played again, a check waiting meanwhile
 //   SILENT   a program compileNow brought (no RUN's before it to go back to) stops: the status says nothing plays
 //            (CompileStatus::silent), and so does a RUN after it that does not compile, or that stops in its init; one
 //            that compiles plays
@@ -1218,6 +1219,38 @@ PROBE(dsp, budget)
                 P.eq(row + ".last_that_worked_again", after.restored == fa && !after.silent ? 1 : 0, 1);
                 settle();
                 P.eq(row + ".engine_plays_it", metersNow(m) && m.program == after.program ? 1 : 0, 1);
+            }
+            // The program that plays stops while a RUN that does not compile is read, and the editor's check waits behind
+            // it: the RUN's answer has what plays after it. A try in which it did not stop meanwhile is made again, twice
+            // as long to read (how long a call takes to run past its budget is the machine's).
+            {
+                std::string functions;
+                premise = false;
+                for (int attempt = 0, k = 0; attempt < 5 && !premise; ++attempt)
+                {
+                    for (const int most = 6000 << attempt; k < most; ++k)
+                        functions += "float g" + std::to_string(k) + "(float x) { return x * " + std::to_string(k) + ".5f + sinf(x) * cosf(x); }\n";
+                    const pg::Sources slowBroken = pg::singleFile(functions + "module");
+                    compiler.request(fa);
+                    compiler.wait();
+                    compiler.request(fc);
+                    compiler.wait();
+                    const uint64_t playing = compiler.status().program;
+                    settle();
+                    const uint64_t id = compiler.request(slowBroken);
+                    blow.store(1.0f);
+                    for (const auto until = std::chrono::steady_clock::now() + probe::kWorkWait;
+                         !engine.hasStopped(playing) && compiler.status().request != id && std::chrono::steady_clock::now() < until;)
+                        std::this_thread::sleep_for(std::chrono::microseconds(100));
+                    (void)compiler.check(slowBroken);
+                    premise = engine.hasStopped(playing) && compiler.status().request != id;
+                    after = compiler.answer(id);
+                    blow.store(0.0f);
+                }
+                P.eq("two.check_waiting.premise", premise ? 1 : 0, 1);
+                P.eq("two.check_waiting.answer", !after.ok && !after.silent && after.playedStopped != 0 && after.restored == fa ? 1 : 0, 1);
+                P.eq("two.check_waiting.plays", after.plays != nullptr && after.plays->ok && after.plays->program == after.program
+                                                    && after.plays->sources == fa ? 1 : 0, 1);
             }
             // The program that plays stops after a RUN that did not compile: that one's errors stay the draft's.
             compiler.request(fc);

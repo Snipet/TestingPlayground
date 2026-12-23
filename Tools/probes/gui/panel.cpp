@@ -125,7 +125,9 @@
 //             comes between a run's landing and the panel's next frame (a click on a switch, a key, a double-click, the
 //             wheel, a screen reader's action) moves the dial it was for in its new slot, or nothing when another is
 //             drawn there by then or it is gone, and never another dial; so with an arrow key held while a run lands as
-//             the audio plays
+//             the audio plays; a run that lands and a run after it that does not compile, both before the processor's
+//             poll() looks: the panel has the dials, the interface and the files of the one that plays (its tab has no
+//             dot), whichever of the panel's frame and poll() comes first, and with a frame between the two runs
 //   NARROW    a shader that is not built, 12 and 20 px wide: its placeholder drawn (the plate alone; a letter a line)
 #include "Cadence.h"
 #include "Probe.h"
@@ -2797,6 +2799,40 @@ PROBE(gui, panel)
             const bool read = untouched();
             lp.a11yAction(id, funkgui::A11yAction::increment, 0.0);   // read as drive's since
             P.eq("lands.reader_before_a_frame", id != 0 && read && valueOf("drive") > 6.0f ? 1 : 0, 1);
+        }
+
+        // A run that lands behind one that does not compile, neither seen by poll() yet.
+        for (const char* order : { "frame_first", "poll_first", "frame_between" })
+        {
+            const std::string key = std::string("lands.hidden_") + order, first = order;
+            const std::string after = "row {\n    knob drive\n    knob level\n}\n";
+            start("row {\n    knob level\n}\n");
+            lp.editor().setText(above);
+            lh.tick(1);
+            lport.run(files(above, after));
+            proc.compiler().wait();
+            const pg::CompileStatus lands = lport.status();
+            if (first == "frame_between")
+                lh.tick(1);
+            lport.run(files("module", after));
+            proc.compiler().wait();
+            const pg::CompileStatus fails = lport.status();
+            P.eq(key + ".premise", lands.ok && !fails.ok && fails.program == lands.program && lport.program() != lands.program ? 1 : 0, 1);
+            const auto shows = [&] {
+                return lp.panelSpec().gui == lands.panel.gui && lp.guiControl(0).shown() && lp.guiControl(1).shown()
+                    && lp.dialSpecLine(0).find("DRIVE") != std::string::npos && lp.dialSpecLine(1).find("LEVEL") != std::string::npos;
+            };
+            if (first == "poll_first")
+                proc.poll();
+            lh.tick(1);
+            const bool before = shows();
+            proc.poll();
+            lh.tick(2);
+            std::printf("%s: slot 0 \"%s\", %s\n", key.c_str(), lp.dialSpecLine(0).c_str(), lp.statusText().c_str());
+            P.eq(key + ".dials", before && shows() ? 1 : 0, 1);
+            P.eq(key + ".no_dot", lp.editor().text() == above && !lp.fileTabEdited(0) ? 1 : 0, 1);
+            P.eq(key + ".at_their_defaults", lport.program() == lands.program && untouched() ? 1 : 0, 1);
+            P.eq(key + ".says_it_failed", lp.statusText().find("THE LAST PROGRAM THAT COMPILED PLAYS ON") != std::string::npos ? 1 : 0, 1);
         }
 
         // The panel's own dials: a knob of one held, and one the pointer's presence writes (hover=).

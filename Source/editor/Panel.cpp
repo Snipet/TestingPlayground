@@ -6475,24 +6475,24 @@ namespace playground::ui
             textChanged = true;
         }
         FP_DIRTY_AT("refresh: the draft merged or pushed");
-        // The editor's check while typing (CodeAssist.h): the files once they have rested, its messages when it is done
-        // (the code window's, while the editor is out: this Panel's copy asks for none).
-        if (!out_ && files().assist().takeCheckRequest())
-        {
-            const uint64_t before = port_.checkStatus().revision;   // read first: the check may finish at once
-            port_.check(files().draft().files);
-            files().assist().checkSent(before);
-            dirty_ = true;                               // the status line says Checking...
-        }
-        FP_DIRTY_AT("refresh: the check sent");
+        // The editor's check while typing (CodeAssist.h): its messages when it is done, then the files once they have
+        // rested, or when another window's check took its place (the code window's, while the editor is out: this
+        // Panel's copy asks for none).
         if (files().assist().checking())
-            if (const CheckStatus c = port_.checkStatus(); files().assist().takeCheckResult(c.revision))
+            if (const CheckStatus c = port_.checkStatus(files().assist().checkNumber()); files().assist().takeCheck(c))
             {
                 files().assist().setCheckDiagnostics(diagnosticsOf(parseProblems(c.errors)), c.sources);
-                files().assist().checkDone();
                 dirty_ = true;
             }
         FP_DIRTY_AT("refresh: the check's result");
+        if (!out_ && files().assist().takeCheckRequest())
+        {
+            Sources asked = files().draft().files;
+            const uint64_t number = port_.check(asked);
+            files().assist().checkSent(number, std::move(asked));
+            dirty_ = true;                               // the status line says Checking...
+        }
+        FP_DIRTY_AT("refresh: the check sent");
         // A finished compile: its messages, and the dials of the program that plays.
         bool statusChanged = false;
         if (const uint64_t r = port_.statusRevision(); r != seenStatus_)
@@ -6513,24 +6513,19 @@ namespace playground::ui
             lastStopWhy_ = s.bounds ? "AN INDEX OUTSIDE ITS ARRAY" : "A LOOP THAT NEVER ENDS?";   // Patch.h
             problems_ = parseProblems(s.errors + (s.stopped ? std::string() : s.notes));
             files().assist().setRunDiagnostics(diagnosticsOf(problems_), s.sources);
-            // The dials and the source of the program that plays: this compile's when it compiled (the processor
-            // takes them on its own timer, which may not have run yet), or the program before one that stopped when it
-            // plays again; else the ones before.
-            const bool own = s.ok || !s.restored.empty();
-            const Controls cs = own ? s.controls : port_.controls();
-            if (s.ok)
-                running_ = s.sources;
-            else if (!s.restored.empty())
-                running_ = s.restored;
+            // The dials and the files of the program that plays: this compile's when it compiled, else those its status
+            // keeps of the program that plays on, or again (Compiler.h, "Taking what landed"). Never the processor's,
+            // which takes them on its own timer.
+            const CompileStatus& plays = playsOf(s);
+            const Controls cs = plays.controls;
+            running_ = plays.sources;
             circuitDials_ = s.circuitDials;              // the program that plays's (a failed compile's: the one before)
             circuitProbes_ = s.probes;                   // ... its probe table, and its id (the probes' sets name it)
             probeProgram_ = s.program;
-            PanelSpec spec = own ? s.panel : port_.panel();
-            if (!own && s.refined)
-                spec.tapTable = 0;                       // the refine reads the panel's fields by its own taps
+            const PanelSpec& spec = plays.panel;
             ++controlsRevision_;
             const std::string focused = dialsOf(focus_);
-            letGo(cs, own ? s.carry : DialCarry{});      // held on a slot that has another dial now
+            letGo(cs, plays.carry);                      // held on a slot that has another dial now
             for (int c = 0; c < kMaxControls; ++c)
                 if (const int i = itemOfSlot_[static_cast<std::size_t>(c)]; i >= 0)
                     static_cast<DialItem&>(*items_[static_cast<std::size_t>(i)])
@@ -6558,11 +6553,11 @@ namespace playground::ui
                 guiView_->setPages(guiPagesOf(panelSpec_.gui, port_.guiPages()));
             if (otherShaders || otherGui)
             {
-                guiView_->registerShaders(panelSpec_, running_, s.notes);
+                guiView_->registerShaders(panelSpec_, running_, plays.notes);
                 if (sameDials)
                     guiView_->place(panelSpec_);
             }
-            panelProgram_ = s.program != 0 ? s.program : port_.program();   // what plays (a refine's too)
+            panelProgram_ = plays.program;               // what plays (a refine's too)
             if (!sameDials)
                 layout();
             if (!focused.empty() && dialsOf(focus_) != focused)

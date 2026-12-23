@@ -16,13 +16,15 @@
 //   status()          the last compile's outcome: FMinus's messages, the dials, the time (CompileStatus)
 //   statusRevision()  bumps with each compile that finishes
 //   check()           the editor's check while typing: Patch::check of `files` on the compiler's thread
-//                     (Compiler::check), nothing played; checkStatus() its outcome (CheckStatus::revision bumps)
+//                     (Compiler::check), nothing played, its number returned (0: none made); checkStatus() that
+//                     number's outcome, or the newest (Compiler.h, "Whose check it was")
 //   running()         the files of the program that plays (none before the first compiles)
 //   addIrViewer()     the IR view (the editor's IR tab, Compiler.h's "The IR"): the program's LLVM IR as text, kept only
 //   removeIrViewer()  while someone looks: a Panel adds itself while its IR tab is open and removes itself when it
 //                     closes (or the Panel goes); ir() what there is, irRevision() bumps when it changes. The IR is never
 //                     one of the program's files: not in the draft, the session, a project or an export
-//   controls()        the dials of the program that plays
+//   controls()        the dials of the program that plays, as the processor's poll() last took it (what plays now is
+//                     playsOf(status()): Compiler.h, "Taking what landed")
 //   panel()           its interface: a .gui file's (GuiSpec.h), or how its #pragma panel lines lay its dials out
 //                     (PanelSpec.h)
 //   fileViews()       each netlist's view (Netlist or Schematic), zoom and pan, as the editor's user left them; kept in
@@ -814,8 +816,8 @@ namespace playground
         virtual bool compiling() const = 0;
         virtual CompileStatus status() const = 0;
         virtual uint64_t statusRevision() const = 0;
-        virtual void check(const Sources& files) { (void)files; }
-        virtual CheckStatus checkStatus() const { return {}; }
+        virtual uint64_t check(const Sources& files) { (void)files; return 0; }
+        virtual CheckStatus checkStatus(uint64_t asked = 0) const { (void)asked; return {}; }
         virtual void addIrViewer() {}
         virtual void removeIrViewer() {}
         virtual IrStatus ir() const { return {}; }
