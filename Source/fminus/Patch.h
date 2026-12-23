@@ -199,8 +199,8 @@
 // them. With the budget FMinus does not assume that a loop ends, nor that an int never overflows (it wraps:
 // cmake/FMinusFixes.cmake), so a loop the optimiser can prove endless, or one that steps past its end, stays one, and is
 // counted. What the budget cannot stop is a recursion deeper than the thread's stack: each call counts one, but takes
-// stack too, which runs out first (a few thousand calls on 512 KB), as it does for a local array larger than it, and
-// either ends the host.
+// stack too, which runs out first (a few thousand calls on 512 KB, an audio thread's; init and end have more: Threads,
+// below), as it does for a local array larger than it, and either ends the host.
 //
 // A call that runs past its budget stops the Patch (stopped(): the call it was). The instances are left as the stopped
 // call's optimised code left them, which need be no point of the source (a ring's index past its end), so the Patch
@@ -254,11 +254,13 @@
 // together does not compile: an error where the program declares the largest field, before the second pass and before
 // anything is allocated, and check() says it too. What init allocates (calloc) is the program's own and is not counted.
 //
-// Threads: compile(), check(), freeze(), ir() and reset() run off the audio thread (or while it is stopped), the calls
-// marked noexcept on it. Each compile (all of those but reset()) runs on a thread of its own with a stack deep enough for
-// a program that a program wrote, which the caller waits for (DeepStack.h). init and end run in flush-to-zero
-// (fsdsp::ScopedFtz), the mode the program is compiled for, on whatever thread resets or destroys it (compile()'s own
-// init on the thread it runs on).
+// Threads: compile(), check(), freeze(), ir(), reset() and call() run off the audio thread (or while it is stopped),
+// the calls marked noexcept on it. Each compile (all of those but reset() and call()) runs on a thread of its own with
+// a stack deep enough for a program that a program wrote, which the caller waits for (DeepStack.h). So does what the
+// program runs off the audio thread, in flush-to-zero (fsdsp::ScopedFtz), the mode the program is compiled for: every
+// init and end (compile()'s, reset()'s, the destructor's) and the function call() calls. So an init that has room for
+// its locals at a RUN has it each time the program is made new, whichever thread asks (a host's that prepares again, a
+// tool's before each render). A program with no init and no end is reset and destroyed on the caller's thread.
 // The audio thread never destroys a Patch; the Engine hands it back (Engine.h).
 #pragma once
 
@@ -682,8 +684,9 @@ namespace playground
         // whether it runs on instance 0 (a main-module method, or one of a field the main module holds; not Shared's,
         // Host's or a field through Shared*): "" to run it, else why not (`error`, and nothing runs); run_function's
         // "playing" adopts its copy there, so a call that is wrong anyway asks the audio thread for nothing, and one on
-        // Shared needs no voice sounding. FMinus's call() runs it in the programs' mode (flush to zero) within
-        // kInitBudget, and a bounds check or the budget that stops it is said in FMinus's words. What a method changed
+        // Shared needs no voice sounding. FMinus's call() runs it in the programs' mode (flush to zero), on a stack as
+        // deep as init's (Threads, above; `onState` stays on the caller's), within kInitBudget, and a bounds check or
+        // the budget that stops it is said in FMinus's words. What a method changed
         // in the fields (fieldMap's paths of its instance, and of Shared and Host) is listed. A call that stopped
         // leaves the Patch so that its destructor calls no end (its state may be any), as a stopped audio-thread call
         // does.

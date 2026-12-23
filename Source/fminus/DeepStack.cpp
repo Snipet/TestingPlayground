@@ -15,6 +15,8 @@
 #if defined(__APPLE__)
 #include <pthread/qos.h>
 #include <xlocale.h>
+#elif defined(__linux__)
+#include <sys/mman.h>
 #endif
 #endif
 #if defined(__x86_64__) || defined(_M_X64)
@@ -95,6 +97,39 @@ namespace playground::deepstack
             job.ms = cpuMs();
         }
 
+#if defined(__linux__)
+        // A thread's stack mapped here, for a process that locks its memory (mlockall with MCL_FUTURE, as a real-time
+        // audio host's): there Linux reads all of a mapping in as soon as it may be written, the whole of a stack that
+        // pthread_create maps. So this one is made with no access, unlocked, and only then may be written, all but a
+        // guard at its low end. It outlives the thread that runs on it.
+        class Stack
+        {
+        public:
+            explicit Stack(pthread_attr_t& how) noexcept
+                : at_(mmap(nullptr, kBytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK, -1, 0))
+            {
+                constexpr std::size_t kGuard = std::size_t{ 64 } << 10;   // a whole number of any machine's pages
+                if (at_ == MAP_FAILED || munlock(at_, kBytes) != 0)
+                    return;
+                char* const low = static_cast<char*>(at_) + kGuard;
+                set_ = mprotect(low, kBytes - kGuard, PROT_READ | PROT_WRITE) == 0
+                       && pthread_attr_setstack(&how, low, kBytes - kGuard) == 0;
+            }
+            ~Stack()
+            {
+                if (at_ != MAP_FAILED)
+                    munmap(at_, kBytes);
+            }
+            Stack(const Stack&) = delete;
+            Stack& operator=(const Stack&) = delete;
+            bool set() const noexcept { return set_; }   // else `how` is as it was
+
+        private:
+            void* const at_;
+            bool set_ = false;
+        };
+#endif
+
         // `job` on a thread of its own, waited for; false when there is none to be had (nothing has run).
         bool onThread(Job& job) noexcept
         {
@@ -119,7 +154,12 @@ namespace playground::deepstack
             pthread_attr_t how;
             if (pthread_attr_init(&how) != 0)
                 return false;
+#if defined(__linux__)
+            const Stack stack(how);
+            bool made = stack.set() || pthread_attr_setstacksize(&how, kBytes) == 0;
+#else
             bool made = pthread_attr_setstacksize(&how, kBytes) == 0;
+#endif
 #if defined(__APPLE__)
             qos_class_t quality = QOS_CLASS_UNSPECIFIED;
             int relative = 0;

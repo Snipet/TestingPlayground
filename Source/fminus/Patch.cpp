@@ -789,6 +789,9 @@ namespace playground
 
     void Patch::endInstances() noexcept
     {
+        // An end takes the stack it wants, as an init does (Patch.h, "Threads").
+        if ((s_->end != nullptr || s_->sharedEnd != nullptr) && !deepstack::here())
+            return deepstack::run([this] { endInstances(); });
         const fsdsp::ScopedFtz ftz;                  // end runs in the mode the program is compiled for
         // Each end within kInitBudget; after one that runs past it (or fails a bounds check), no other; and none at all
         // once a call has stopped the Patch, whose state may be any (Patch.h, "The loop budget"), a call by name's too.
@@ -1714,6 +1717,11 @@ namespace playground
 
     void Patch::reset(float sampleRate)
     {
+        // The program's inits and ends on a stack as deep as the compile's first ones had (Patch.h, "Threads"); a
+        // program that has none needs no thread for it.
+        const bool calls = s_->init != nullptr || s_->end != nullptr || s_->sharedInit != nullptr || s_->sharedEnd != nullptr;
+        if (calls && !deepstack::here())
+            return deepstack::run([&] { reset(sampleRate); });
         const fsdsp::ScopedFtz ftz;                  // init (and end) run in the mode the program is compiled for
         rate_ = sampleRate > 0.0f ? sampleRate : 48000.0f;
         perSample_ = budgetOf(1, rate_) / kBudgetFloor;

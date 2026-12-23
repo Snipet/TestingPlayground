@@ -48,9 +48,14 @@
 //              what is just within compiles
 //   DEEP       programs that a program wrote (a sum of 2,000 terms, 1,000 chained ?:, 1,000 chained else ifs) checked,
 //              compiled, frozen and given as IR from a thread of 512 KB, whose stack FMinus and LLVM would run past
-//              (DeepStack.h); deepstack::run() itself: work on another thread, nested work on the same one, an
-//              exception back on the caller's, the caller's floating-point mode and locale there, its CPU time lent to
-//              the caller's (probe::threadMs)
+//              (DeepStack.h). A program whose init and end hold an array of 1.6 MB runs them there too, whoever asks:
+//              offered at another rate than it was compiled for, prepared again, restarted and destroyed from such a
+//              thread, each init and end once and what init made read back; and run_function's call of a method as wide
+//              (Patch::call); one with neither has no thread started for it. deepstack::run() itself: work on
+//              another thread, nested work on the same one, an exception back on the caller's, the caller's
+//              floating-point mode and locale there, its CPU time lent to the caller's (probe::threadMs); and on Linux,
+//              in a child process that locks its memory (mlockall), the memory it touches alone, not its whole stack
+//              (skipped where RLIMIT_MEMLOCK refuses as much)
 #include "CommaLocale.h"
 #include "Probe.h"
 
@@ -81,6 +86,11 @@
 #else
 #include <pthread.h>
 #include <sys/resource.h>
+#endif
+#if defined(__linux__)
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #endif
 
 namespace pg = playground;
@@ -189,6 +199,61 @@ namespace
 #endif
 #endif
     }
+
+#if defined(__linux__)
+    // What the process holds of its memory now, MB.
+    double residentMb()
+    {
+        long total = 0, pages = 0;
+        if (std::FILE* f = std::fopen("/proc/self/statm", "r"); f != nullptr)
+        {
+            if (std::fscanf(f, "%ld %ld", &total, &pages) != 2)
+                pages = 0;
+            std::fclose(f);
+        }
+        return static_cast<double>(pages) * static_cast<double>(sysconf(_SC_PAGESIZE)) / (1024.0 * 1024.0);
+    }
+
+    // The memory a deepstack::run() adds to a process that locks its own (mlockall with MCL_FUTURE, in a child of this
+    // one), MB; -1 when it may not lock as much as the stack takes, 254 when the child ended otherwise.
+    int lockedRunMb()
+    {
+        constexpr int kRefused = 255, kFailed = 254;
+        std::fflush(stdout);
+        const pid_t child = fork();
+        if (child == 0)
+        {
+            rlimit most{};
+            if (getrlimit(RLIMIT_MEMLOCK, &most) == 0)
+            {
+                most.rlim_cur = most.rlim_max;
+                setrlimit(RLIMIT_MEMLOCK, &most);
+            }
+            int code = kRefused;
+            void* room = MAP_FAILED;
+            if (mlockall(MCL_FUTURE) == 0)
+                room = mmap(nullptr, pg::deepstack::kBytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (room != MAP_FAILED)
+            {
+                munmap(room, pg::deepstack::kBytes);
+                const std::thread::id me = std::this_thread::get_id();
+                const double before = residentMb();
+                double within = 0.0;
+                bool there = false;
+                pg::deepstack::run([&] {
+                    within = residentMb();
+                    there = std::this_thread::get_id() != me;
+                });
+                code = there && before > 0.0 ? static_cast<int>(std::clamp(within - before, 0.0, 253.0)) : kFailed;
+            }
+            _exit(code);
+        }
+        int status = 0;
+        if (child < 0 || waitpid(child, &status, 0) != child || !WIFEXITED(status))
+            return kFailed;
+        return WEXITSTATUS(status) == kRefused ? -1 : WEXITSTATUS(status);
+    }
+#endif
 }
 
 PROBE(fminus, contract)
@@ -607,6 +672,63 @@ PROBE(fminus, contract)
         });
         P.eq("deep.copies", copied ? 1 : 0, 1);
 
+        // Its own init and end, and a call by name: each needs more stack than the thread that asks has.
+        const std::string wide = "    float found;\n    float dig(float x)\n    {\n        float line[400000];\n"
+                                 "        for (int i = 0; i < 400000; ++i)\n            line[i] = x + i;\n"
+                                 "        return line[((int)x * 2927 + 17) % 400000];\n    }\n"
+                                 "    void init(float rate) { found = dig(1); }\n"
+                                 "    void end() { found = dig(found); }\n";
+        const std::string wideShared = "module Shared\n{\n" + wide + "};\n";
+        const std::string plays = process("            left[i] += found;\n");
+        const auto run = [](pg::Engine& e) {
+            std::array<float, 256> l{}, r{};
+            float* channels[2] = { l.data(), r.data() };
+            e.process(channels, 2, 256, {});
+        };
+        int asNew = 0;                                   // times each init and end ran (Shared's too) and init's value stood
+        const auto count = [&asNew](const pg::Patch* p) {
+            const int each = p->instances() + 1;
+            float found = 0.0f;
+            for (const pg::Patch::Field& f : p->fieldMap())
+                if (f.path == "found")
+                    found = static_cast<float>(p->read(f, 0));
+            asNew += p->initsCalled() == each && p->endsCalled() == each && found == 2945.0f ? 1 : 0;
+        };
+        std::string called;
+        const bool reached = onSmallStack([&] {
+            const std::string files = program(wideShared, "    Shared* shared;\n" + wide + plays);
+            pg::Patch::Result other = compile(files), one = compile(files);
+            if (other.patch == nullptr || one.patch == nullptr)
+                return;
+            pg::Patch::CallArg three;
+            three.number = 3.0;
+            const pg::Patch::CallOutcome c = one.patch->call(std::string(mod) + "::dig", { three });
+            called = c.returned ? c.value : c.error;
+            pg::Engine engine;
+            engine.prepare(44100.0, 256);
+            engine.offer(std::move(other.patch));        // compiled at 48 kHz: made again at the Engine's rate
+            run(engine);
+            const pg::Patch* p = engine.playingPatch();
+            count(p);
+            engine.prepare(44100.0, 256);                // the host's stop and start, once it has played
+            count(p);
+            run(engine);
+            engine.restart();
+            count(p);
+        });
+        P.eq("deep.inits_and_ends", reached ? asNew : -1, 3);
+        std::printf("deep: dig(3) gives %s\n", called.c_str());
+        P.eq("deep.called_by_name", called == "8801" ? 1 : 0, 1);
+        // Nothing of the program's to run: no thread is made for it (the time lent to this one stands still).
+        {
+            probe::Rig rig(48000.0, 256);
+            rig.load(program("", process("            left[i] *= 0.5f;\n")));
+            const double lent = pg::deepstack::lentMs();
+            rig.run(probe::Stereo(256), 256);
+            rig.engine().prepare(48000.0, 256);
+            P.near("deep.none_without_init", pg::deepstack::lentMs() - lent, 0.0, 0.0);
+        }
+
         // The helper itself.
         const std::thread::id me = std::this_thread::get_id();
         std::thread::id there, nested;
@@ -649,6 +771,14 @@ PROBE(fminus, contract)
         const double ms = probe::threadMs();
         (void)pg::Patch::compile(program("", process(sum)), 48000.0f);
         P.ge("deep.time_lent_ms", probe::threadMs() - ms, 5.0);
+#if defined(__linux__)
+        if (const int mb = lockedRunMb(); mb >= 0)
+            P.le("deep.locked_mb", mb, 16);
+        else
+            probe::skip(P, "deep.locked_mb", "a process may not lock as much memory as the stack takes (RLIMIT_MEMLOCK)");
+#else
+        probe::skip(P, "deep.locked_mb", "Linux alone reads all of a locked process's mapping in as it is made");
+#endif
     }
     return P.finish();
 }

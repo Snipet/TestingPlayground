@@ -1,11 +1,17 @@
-// Source/fminus/DeepStack.h: the stack a compile runs on (plain C++, the lowest layer; the platform's threads are in
-// DeepStack.cpp). FMinus and LLVM walk a program by recursion, some C++ frames for each level its text nests: a sum of a
-// thousand terms, a chain of ?: or of else ifs, loops in loops, as a program that a program wrote may have them. The
-// thread that asks for the compile has whatever stack its maker gave it (512 KB for a thread the plugin starts on macOS,
-// 1 MB for a Windows host's main thread), and a walk past its end is a signal, which ends the host: no exception that a
-// catch would turn into words (Failure.h). So what runs FMinus (Patch.h's compile(), check(), freeze(), ir() and
-// frozenIr(); the circuits' self-test, dsp/SelfTester.h) runs on a thread made for it, whose stack is kBytes, whoever
-// asks: about eight times the levels that Linux's 8 MB holds, and address space alone until it is used.
+// Source/fminus/DeepStack.h: the stack a compile runs on, and a program's init and end (plain C++, the lowest layer; the
+// platform's threads are in DeepStack.cpp). FMinus and LLVM walk a program by recursion, some C++ frames for each
+// level its text nests: a sum of a thousand terms, a chain of ?: or of else ifs, loops in loops, as a program that a
+// program wrote may have them. The thread that asks for the compile has whatever stack its maker gave it (512 KB for a
+// thread the plugin starts on macOS, 1 MB for a Windows host's main thread), and a walk past its end is a signal,
+// which ends the host: no exception that a catch would turn into words (Failure.h). So what runs FMinus (Patch.h's
+// compile(), check(), freeze(), ir() and frozenIr(); the circuits' self-test, dsp/SelfTester.h) runs on a thread made
+// for it, whose stack is kBytes, whoever asks: about eight times the levels that Linux's 8 MB holds, and address space
+// alone until it is used. So does what a program runs off the audio thread, its inits and ends and run_function's call
+// (Patch.h, "Threads"): a local array or a recursion of theirs has the same room wherever the program is made new.
+//
+// What it costs: about 0.1 ms for the thread, and the memory the work touches, given back as it ends. On Linux that
+// holds in a process that locks its memory too (mlockall with MCL_FUTURE, as real-time audio hosts call it), where a
+// stack made the usual way would be read in and locked whole each time: this one is mapped apart, outside the lock.
 //
 //   run(work)    `work` on such a thread, and returns once it has: an exception it throws is thrown again here. Asked
 //                from inside one's work (here()), it calls `work` where it is. With no thread to be had it calls `work`

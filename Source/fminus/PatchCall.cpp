@@ -5,6 +5,7 @@
 // none of its pointers would reach memory of the program that plays.
 #include "fminus/Patch.h"
 
+#include "fminus/DeepStack.h"
 #include "fminus/Numbers.h"
 
 #include "Product.h"
@@ -745,12 +746,12 @@ namespace playground
             before[k] = read(fields_[k], 0);
 
         fminus::Program::CallResult r;
-        {
+        deepstack::run([&] {                         // on a stack as deep as init's (Patch.h, "Threads")
             const fsdsp::ScopedFtz ftz;              // the mode the programs are compiled for (Patch.h)
             p.clearBoundsViolation();
             p.setLoopBudget(kInitBudget);
             r = p.call(*c, values);
-        }
+        });
         using Status = fminus::Program::CallResult::Status;
         out.ran = r.status == Status::Ok || r.status == Status::OutOfBudget || r.status == Status::OutOfBounds;
         out.stopped = r.status == Status::OutOfBudget || r.status == Status::OutOfBounds;
