@@ -11,12 +11,13 @@
 // only when this very call made it and then failed (a refused remote, a clone that is no project); the Git folder that
 // is a link, or a working folder that is one, is refused, never followed. One that is gone (tidied away) is made again by
 // the next Push, Pull or Check, a clone of the remote at the link's commit; when the remote has not that commit nothing is
-// made, and the words say what works. A write of the tree removes only what the
-// plugin's own last write of that project listed (Link::written), and nothing is written over a file of the project's that
-// was changed or made in the folder and not committed there: it is named, and the press refused (Link::uncommitted keeps
-// what the plugin wrote for a commit that failed, which is no such change). Every operation of a linked project's begins
-// with the folder on the link's branch, else it is refused with nothing changed; and with the commits made there since
-// the link's (an edit, a merge, a git pull): what they hold of the project that no version to commit has is saved as a
+// made, and the words say what works. A write of the tree removes only what the plugin's own last write of that project
+// listed (Link::written), and nothing is written over a file that was changed or made in the folder and not committed
+// there, the project's or the user's own, whatever the ignore rules say of it: it is named, and the press refused with no
+// version saved (Link::uncommitted keeps what the plugin wrote for a commit that failed, which is no such change; a
+// system's file, .DS_Store, stops nothing). Every operation of a linked project's begins with the folder on the link's
+// branch, else it is refused with nothing changed; and with the commits made there since the link's (an edit, a merge, a
+// git pull): what they hold of the project that no version to commit has is saved as a
 // version ("From the working folder, <sha7>: <subject>"), two sides found apart settled when the remote's commit is among
 // them, and of the versions saved here since the newest is saved again on top, the press then ending so that both are
 // looked at before a push.
@@ -104,11 +105,10 @@ namespace playground::gitprojects
     // a merge commit of your tree over both. takeTheirs: their side saved as the newest version ("Took theirs, <sha7>"),
     // yours staying the version before, and a merge commit of their tree. The tree is a side's for the project's files
     // alone: of the others in the repository (a licence, notes) each side's changes are in it, the kept side's where both
-    // changed one, and one of the user's in the folder that it would write over (or that has the name of a folder it
-    // brings) and that is not committed there is named, the press refused with nothing saved. Each saves first, then makes the commit in the
-    // object store and fast-forwards the folder to it: cut off between, the versions are saved and the link still says
-    // diverged, so pressing it again finishes it (the folder, never left half-merged, needs nothing cleared). theirsOf:
-    // their side read from the fetched commit, in memory, for COMPARE (nothing written).
+    // changed one. Each saves first, then makes the commit in the object store and fast-forwards the folder to it: cut off
+    // between, the versions are saved and the link still says diverged, so pressing it again finishes it (the folder, never
+    // left half-merged, needs nothing cleared). theirsOf: their side read from the fetched commit, in memory, for COMPARE
+    // (nothing written).
     Outcome keepMine(const Env& env, const std::string& project);
     Outcome takeTheirs(const Env& env, const std::string& project);
     int64_t commitTimeOf(const Env& env, const std::string& project, const std::string& sha);   // its date, ms (0: none)

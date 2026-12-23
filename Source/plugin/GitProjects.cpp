@@ -343,20 +343,47 @@ namespace playground::gitprojects
             return out;
         }
 
+        // Whether `bytes` are what version `v` has as its file `path` (its name case aside).
+        bool keepsFile(const projectstore::Project& p, const projectstore::Version& v, const std::string& path, const std::string& bytes)
+        {
+            std::vector<projecttree::File> files;
+            return projecttree::render(p, v, files) && std::any_of(files.begin(), files.end(), [&](const projecttree::File& f) {
+                return projectstore::sameName(f.path, path) && f.bytes == bytes;
+            });
+        }
+
+        // What stands in `folder` where `path` needs a folder ("samples" for samples/kick.wav): a file or a link, or "".
+        std::string fileOnWay(const std::string& folder, const std::string& path)
+        {
+            for (std::size_t slash = path.find('/'); slash != std::string::npos; slash = path.find('/', slash + 1))
+            {
+                std::error_code ec;
+                const fs::file_status there = fs::symlink_status(files::pathOf(folder) / files::pathOf(path.substr(0, slash)), ec);
+                if (!fs::is_directory(there))
+                    return fs::exists(there) ? path.substr(0, slash) : std::string();    // nothing there: nor below it
+            }
+            return {};
+        }
+
         // Whether the files these versions would write over or remove in the working folder hold no work of the user's:
         // none changed or made there since its last commit, but for what a version to commit has as it is (the folder may
         // be FolderSync's too), what the plugin wrote for a commit that failed, and, where the user's ignore rules cover it
-        // (a build before the adds by name wrote it and no commit took it), what a kept version has. Names are compared
-        // case aside with their bytes: a disk that ignores case gives the file of the new spelling for the old one. False
-        // with `why`, or git's failure.
+        // (a build before the adds by name wrote it and no commit took it), what a kept version has. Nor may a file of theirs
+        // stand where a version needs a folder. Names are compared case aside with their bytes: a disk that ignores case gives
+        // the file of the new spelling for the old one. False with `why`, or git's failure.
         bool folderIsOurs(const git::Context& c, const projectstore::Project& p, const projectstore::Link& link,
                           const std::vector<const projectstore::Version*>& todo, std::string& why, git::Outcome& failure)
         {
             std::vector<std::string> paths = link.written, differ, ignored, edited, foreign;
             for (const projectstore::Version* v : todo)
                 for (const std::string& path : projecttree::filesOf(*v))
+                {
                     if (std::find(paths.begin(), paths.end(), path) == paths.end())
                         paths.push_back(path);
+                    if (const std::string file = fileOnWay(c.folder, path);
+                        !file.empty() && std::find(foreign.begin(), foreign.end(), file) == foreign.end())
+                        foreign.push_back(file);
+                }
             failure = git::changed(c, paths, differ, &ignored);
             if (!failure.ok)
                 return false;
@@ -371,12 +398,7 @@ namespace playground::gitprojects
                 const std::optional<std::string> bytes = there(path, nullptr);
                 const std::string hash = bytes ? assets::hashOf(*bytes) : std::string();
                 const auto noted = [&](const projectstore::LinkFile& f) { return projectstore::sameName(f.path, path); };
-                const auto asIn = [&](const projectstore::Version& v) {
-                    std::vector<projecttree::File> files;
-                    return projecttree::render(p, v, files) && std::any_of(files.begin(), files.end(), [&](const projecttree::File& f) {
-                        return projectstore::sameName(f.path, path) && f.bytes == *bytes;
-                    });
-                };
+                const auto asIn = [&](const projectstore::Version& v) { return keepsFile(p, v, path, *bytes); };
                 std::string committed;
                 bool ours = bytes && std::any_of(link.uncommitted.begin(), link.uncommitted.end(),
                                                  [&](const projectstore::LinkFile& f) { return noted(f) && f.hash == hash; });
@@ -545,6 +567,82 @@ namespace playground::gitprojects
             return git::fastForwardTo(whole, commit);
         }
 
+        // Whether the working folder can be moved from HEAD to `to` (a commit or a tree) with no file of the user's lost, asked
+        // before anything is saved: git writes over a file its ignore rules cover with no word, and stops at any other only as
+        // it moves. In the way are the files changed or made there and not committed that `to` has otherwise (one of the
+        // project's too), one there of a name `to` brings (or below it), and one that has the name of a folder `to` brings.
+        // Not a system's file (.DS_Store: git's own rule for it holds), nor an ignored one that is what `to` or a kept version
+        // has (a build before the adds by name wrote it and no commit took it). False with `failure`, which names them.
+        bool folderMoves(const git::Context& c, const projectstore::Project& p, const std::string& to, git::Outcome& failure)
+        {
+            std::map<std::string, git::TreeFile> here, next;
+            for (auto* into : { &here, &next })
+            {
+                std::vector<git::TreeFile> list;
+                failure = git::treeFiles(c, into == &here ? std::string("HEAD") : to, list);
+                if (!failure.ok)
+                    return false;
+                for (git::TreeFile& f : list)
+                    into->emplace(f.path, std::move(f));
+            }
+            std::vector<std::string> moves, listedThere, inTheWay;
+            for (const auto* side : { &here, &next })
+                for (const auto& [path, file] : *side)
+                {
+                    const auto& other = side == &here ? next : here;
+                    const auto it = other.find(path);
+                    if (!git::systemFile(path) && (it == other.end() || (side == &here && !(it->second == file))))
+                        moves.push_back(path);
+                }
+            const projecttree::Getter there = projecttree::folderGetter(c.folder);
+            for (std::size_t from = 0; from < moves.size(); from += 100)      // so many a run, as treeWith's
+            {
+                std::vector<std::string> some, found, ignored;
+                for (std::size_t i = from; i < std::min(from + 100, moves.size()); ++i)
+                    some.push_back(":(literal)" + moves[i]);
+                failure = git::changed(c, some, found, &ignored);
+                if (!failure.ok)
+                    return false;
+                listedThere.insert(listedThere.end(), found.begin(), found.end());
+                for (const std::string& path : found)
+                {
+                    if (git::systemFile(path) || !present(files::pathOf(c.folder) / files::pathOf(path)))
+                        continue;                        // gone: nothing to lose
+                    std::string bytes;
+                    const std::optional<std::string> mine =
+                        std::find(ignored.begin(), ignored.end(), path) != ignored.end() ? there(path, nullptr) : std::nullopt;
+                    if (!mine || !((git::show(c, to, path, bytes).ok && bytes == *mine)
+                                   || std::any_of(p.versions.rbegin(), p.versions.rend(),
+                                                  [&](const projectstore::Version& v) { return keepsFile(p, v, path, *mine); })))
+                        inTheWay.push_back(path);
+                }
+            }
+            const auto tracked = [&](const std::string& path) {
+                return std::any_of(here.begin(), here.end(), [&](const auto& f) { return projectstore::sameName(f.first, path); });
+            };
+            for (const auto& [path, file] : next)
+            {
+                if (here.count(path) != 0 || git::systemFile(path))
+                    continue;
+                if (const std::string on = fileOnWay(c.folder, path); !on.empty() && !tracked(on))
+                    inTheWay.push_back(on);
+                // One there under the name in another case, which git did not list: a disk that ignores case has it here.
+                std::error_code ec;
+                const fs::file_status at = fs::symlink_status(files::pathOf(c.folder) / files::pathOf(path), ec);
+                if (fs::exists(at) && !fs::is_directory(at) && !tracked(path)
+                    && std::find(listedThere.begin(), listedThere.end(), path) == listedThere.end())
+                    inTheWay.push_back(path);
+            }
+            std::sort(inTheWay.begin(), inTheWay.end());
+            inTheWay.erase(std::unique(inTheWay.begin(), inTheWay.end()), inTheWay.end());
+            if (inTheWay.empty())
+                return true;
+            failure.ok = false;
+            failure.why = listed(inTheWay) + " in the working folder would be written over, and " + (inTheWay.size() == 1 ? "is" : "are")
+                        + " not committed there: commit or move " + (inTheWay.size() == 1 ? "it" : "them") + " first.";
+            return false;
+        }
+
         // What of the files it read the editor does not hold (Tree::held), as a sentence after an outcome's, or "".
         std::string heldWords(const projecttree::Tree& tree)
         {
@@ -650,10 +748,8 @@ namespace playground::gitprojects
         // The tree Keep mine and Take theirs make: `kept`, one side, whole, over the other, `left`; but the files in the
         // repository that are no project's (a licence, the user's notes in the folder) are neither side's to give up, so of
         // those what `left` made, changed or took away since `base` (the commit both came from; "" none) comes too, where
-        // `kept` has it as `base` does. `projects`: the paths that are a project's, on either side or in `base`. Refused when
-        // one of those files in the folder would be written over and is not committed there, or when one there has the name of
-        // a folder this tree brings: git writes over one its ignore rules cover with no word, and stops at another only once
-        // both sides are saved. "" with `failure`.
+        // `kept` has it as `base` does. `projects`: the paths that are a project's, on either side or in `base`. "" with
+        // `failure`.
         std::string sideWhole(const git::Context& c, const std::string& kept, const std::string& left, const std::string& base,
                               const std::vector<std::string>& projects, git::Outcome& failure)
         {
@@ -710,50 +806,6 @@ namespace playground::gitprojects
                     put.push_back(*other);
                     whole[path] = *other;
                 }
-            // Those the folder's own commit has otherwise are written there next.
-            std::vector<std::string> moves, differ;
-            const Files& here = kept == "HEAD" ? k : l;
-            for (const Files* side : std::initializer_list<const Files*>{ &whole, &here })
-                for (const auto& [path, file] : *side)
-                    if (!same(at(whole, path), at(here, path)) && beside(path) && (side == &whole || at(whole, path) == nullptr))
-                        moves.push_back(":(literal)" + path);
-            for (std::size_t from = 0; from < moves.size(); from += 100)      // so many a run, as treeWith's
-            {
-                const auto first = moves.begin() + static_cast<std::ptrdiff_t>(from);
-                std::vector<std::string> some(first, first + static_cast<std::ptrdiff_t>(std::min<std::size_t>(100, moves.size() - from))), found;
-                failure = git::changed(c, some, found);
-                if (!failure.ok)
-                    return {};
-                for (const std::string& path : found)
-                    if (present(files::pathOf(c.folder) / files::pathOf(path)))      // gone: nothing to lose
-                        differ.push_back(path);
-            }
-            for (const auto& [path, file] : whole)
-            {
-                if (at(here, path) != nullptr)
-                    continue;
-                for (std::size_t slash = path.find('/'); slash != std::string::npos; slash = path.find('/', slash + 1))
-                {
-                    const std::string folder = path.substr(0, slash);
-                    std::error_code ec;
-                    const fs::file_status there = fs::symlink_status(files::pathOf(c.folder) / files::pathOf(folder), ec);
-                    if (fs::is_directory(there))
-                        continue;
-                    if (fs::exists(there)                // else nothing is there, nor below it
-                        && std::none_of(here.begin(), here.end(), [&](const auto& f) { return projectstore::sameName(f.first, folder); }))
-                        differ.push_back(folder);
-                    break;
-                }
-            }
-            std::sort(differ.begin(), differ.end());
-            differ.erase(std::unique(differ.begin(), differ.end()), differ.end());
-            if (!differ.empty())
-            {
-                failure.ok = false;
-                failure.why = listed(differ) + " in the working folder would be written over, and " + (differ.size() == 1 ? "is" : "are")
-                            + " not committed there: commit or move " + (differ.size() == 1 ? "it" : "them") + " first.";
-                return {};
-            }
             if (gone.empty() && put.empty())
             {
                 const std::string tree = git::treeOf(c, kept);
@@ -1077,6 +1129,8 @@ namespace playground::gitprojects
                                       "sides stay, as versions.";
                 return o;
             }
+            if (git::Outcome f; !folderMoves(c, k.project, m.tree, f))
+                return gitFailed(env, f, "Not merged:");
             say(env, "Saving the merge as a version...");
             const std::string lead = "Merged with " + sha7(theirs);
             const Brought in = bringIn(k.project, *tree, base, Bring::merge);
@@ -1380,6 +1434,8 @@ namespace playground::gitprojects
                 return mergeSides(env, c, k, theirs);   // a version saved while git read: both sides moved after all
             if (cancelled(env))
                 return stopped();
+            if (git::Outcome f; !folderMoves(c, k.project, theirs, f))
+                return gitFailed(env, f, "Not pulled:");
             say(env, "Moving the folder to " + sha7(theirs) + "...");
             if (git::Outcome f = moveFolder(c, theirs); !f.ok)
                 return gitFailed(env, f, "Not pulled:");
@@ -1480,7 +1536,7 @@ namespace playground::gitprojects
             failure = stopped();
         else if (!mine && g.ok && !out.theirs)
             failure = failed("Their side is not a project to open here: " + out.why + ". Keep mine keeps yours.");
-        else if (out.whole.empty())
+        else if (out.whole.empty() || !folderMoves(c, k.project, out.whole, g))
             failure = gitFailed(env, g, "Not settled:");
         else
             return true;

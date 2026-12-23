@@ -1236,11 +1236,11 @@ To add one, add a file there whose first line is `// <Title>: what it is`.
   `README.md` and `.gitattributes`. The plugin removes from it only files its own last write there listed, and a
   Connect or an Add that fails removes only the folder it made itself. A file of the project's that you changed in the
   folder and did not commit there is never written over: the card names it, and you commit or undo it first. Nor is an
-  uncommitted file of your own there that has the name of one a version brings, ignored by git or not: you move or
-  rename it. The folder stays on the linked branch: with another checked out, the card says so and does nothing. One
-  you deleted is made again from the repository by the next Push, Pull or Check, unless a commit that never reached the
-  repository went with it: then the card says so, and that Disconnect, then Connect to an empty repository, starts it
-  again with every version. Your
+  uncommitted file of your own there that has the name of a file or folder a version or a pull brings, ignored by git or
+  not: you move or rename it. The folder stays on the linked branch: with another checked out, the card says so and does
+  nothing. One you deleted is made again from the repository by the next Push, Pull or Check, unless a commit that never
+  reached the repository went with it: then the card says so, and that Disconnect, then Connect to an empty repository,
+  starts it again with every version. Your
   own git ignore rules leave none of the project's files out, and what the system leaves in a folder it shows
   (`.DS_Store`, `Thumbs.db`, `desktop.ini`) is never committed. Two files whose names differ only in case are refused,
   as a Mac's or a Windows disk keeps one of them. The links are kept in `.git-links.json` in the

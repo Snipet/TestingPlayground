@@ -79,7 +79,10 @@
 //            here with no version since stay, what only the other side changed comes, and of a preset both changed yours
 //            keeps the name, theirs beside it; Cancel while the folder moves waits for it; a .DS_Store in both folders
 //            stops no pull and no merge, and is committed by none; a git pull --rebase the user made in the folder is taken
-//            in as a version, and reaches the remote
+//            in as a version, and reaches the remote; a file of the user's in the folder that has the name of one the remote
+//            brings, ignored by git or not, or of a folder it brings, and one of the project's changed there: refused,
+//            naming it, no version saved, the file left, a .DS_Store beside it no matter; one that is what the remote
+//            brings stops nothing
 //   MERGE    (part 3) two machines on one remote: changes to different files merged clean into a new version
 //            ("Merged with ..."), pushed, pulled by the other; the same line changed on both: no merge, the link keeps
 //            their commit, the folder, the project and git's state as they were (no merge left under way), a push
@@ -95,7 +98,9 @@
 //            a README edited, one taken away there; notes and a guide edited here): both sides' changes in what each way
 //            makes, at the remote and in the folder, the kept side's of one both made, none of the other side's project
 //            files; one in the folder that is not committed in the way, a file named as one of their folders too, ignored by git
-//            or not: refused, nothing saved, the file left; over a side that reads as no project, none of its program files
+//            or not: refused, nothing saved, the file left; over a side that reads as no project, none of its program
+//            files; one of the user's there, ignored by git, that has the name of a file of the project's a clean merge or
+//            Take theirs brings, and a file of the project's changed there: the same
 //   HELD     a colleague's commit (its .gitattributes changing no line end) with CR LF in program.fm, CR LF and a
 //            comment outside ASCII in lib.fm and a netlist in Latin-1 (a value's micro sign, one byte): pulled as the
 //            editor holds them, the words naming each; a version that changes program.fm alone notes that file alone and
@@ -644,6 +649,105 @@ namespace
             std::printf("kept: Finder's file: left out %d, pulled %d, merged \"%s\", gone %d, back \"%s\"\n", left ? 1 : 0, pulled ? 1 : 0,
                         merged.words.c_str(), gone ? 1 : 0, back.words.c_str());
             P.eq("project_pull.system_files", left && pulled && merged.ok && pushed && gone && back.ok && latest("Finder").files[0].text == "// three\n" ? 1 : 0, 1);
+        }
+
+        // PROJECT_PULL, PROJECT_PUSH and MERGE: a file of the user's in the folder is in the way of what a press writes there,
+        // whatever git's ignore rules say of it: named, nothing saved, the file left. A .DS_Store there is not.
+        {
+            const std::string d = pair("InTheWay");
+            const auto withSamples = [&](const std::string& project, const std::string& lib, const std::vector<std::string>& names) {
+                ps::Version v;
+                v.files = { { "program.fm", "// one\n// two\n// three\n" }, { "lib.fm", lib } };
+                v.dials = dials;
+                std::vector<ps::SampleFile> files;
+                for (const std::string& n : names)
+                {
+                    const std::string bytes = "the sound of " + n;
+                    v.samples.push_back({ n, pg::assets::hashOf(bytes) });
+                    files.push_back({ pg::assets::hashOf(bytes), bytes });
+                }
+                return ps::addVersion(project, v, files, 0, "", {}, nullptr).has_value();
+            };
+            use(storeC);
+            const fs::path c = folderOf("InTheWay");
+            use(storeD);
+            const fs::path folder = folderOf(d), samples = folder / "samples", rules = folder / ".git" / "info" / "exclude";
+            writeFile(rules, readFile(rules) + "*.wav\nsamples\n");
+            // `act` refused for `file`, whose text is `text`, with no version saved.
+            const auto kept = [&](const char* what, const fs::path& at, const std::string& text, const std::string& file, const auto& act) {
+                writeFile(at, text);
+                const int was = latest(d).number;
+                const gp::Outcome o = act();
+                const bool ok = !o.ok && !o.diverged && o.words.find(file + " in the working folder") != std::string::npos
+                             && latest(d).number == was && readFile(at) == text;
+                std::printf("in the way: %s: \"%s\"\n", what, o.words.c_str());
+                fs::remove(at, ec);
+                return ok;
+            };
+            const auto pull = [&] { return gp::pull(env, d); };
+            use(storeC);
+            withSamples("InTheWay", "// lib 2\n", { "kick.wav", "snare.wav" });
+            writeFile(c / "samples" / ".DS_Store", "C's\n");
+            writeFile(c / "notes.txt", "C's\n");
+            gp::push(env, "InTheWay");
+            pg::git::call(context(c), { "add", "-f", "samples/.DS_Store" });
+            pg::git::call(context(c), { "commit", "-q", "-m", "Taken" });
+            pg::git::push(context(c), "origin", "main");
+            use(storeD);
+            const bool folderKept = kept("a file named as a folder", samples, "D's own", "samples", pull);
+            writeFile(samples / ".DS_Store", "D's\n");
+            const bool ignored = kept("ignored", samples / "kick.wav", "D's own", "samples/kick.wav", pull);
+            const bool untracked = kept("not ignored", folder / "notes.txt", "D's own", "notes.txt", pull);
+            const std::string lib = readFile(folder / "lib.fm");
+            const bool edited = kept("the project's, changed", folder / "lib.fm", "// D's edit\n", "lib.fm", pull);
+            writeFile(folder / "lib.fm", lib);
+            writeFile(samples / "kick.wav", "the sound of kick.wav");         // what the remote brings
+            const gp::Outcome pulled = pull();
+            std::printf("in the way: then \"%s\"\n", pulled.words.c_str());
+            P.eq("project_pull.in_the_way_kept", folderKept && ignored && untracked && edited ? 1 : 0, 1);
+            P.eq("project_pull.system_files_not_in_the_way", pulled.ok && latest(d).samples.size() == 2 && readFile(folder / "notes.txt") == "C's\n" ? 1 : 0, 1);
+
+            // A clean merge, then Take theirs, a sample more each time.
+            use(storeC);
+            withSamples("InTheWay", "// lib 2\n", { "kick.wav", "snare.wav", "hat.wav" });
+            gp::push(env, "InTheWay");
+            use(storeD);
+            withSamples(d, "// lib 2\n// D's line\n", { "kick.wav", "snare.wav" });
+            const bool merge = kept("a merge's", samples / "hat.wav", "D's own", "samples/hat.wav", pull);
+            const gp::Outcome merged = pull();
+            const bool sent = gp::push(env, d).ok;
+            std::printf("in the way: then \"%s\"\n", merged.words.c_str());
+            P.eq("merge.clean_in_the_way", merge && merged.ok && merged.version > 0 && sent ? 1 : 0, 1);
+            use(storeC);
+            gp::pull(env, "InTheWay");
+            withSamples("InTheWay", "// C's lib\n", { "kick.wav", "snare.wav", "hat.wav", "clap.wav" });
+            gp::push(env, "InTheWay");
+            use(storeD);
+            withSamples(d, "// D's lib\n", { "kick.wav", "snare.wav", "hat.wav" });
+            const bool diverged = pull().diverged;
+            const auto take = [&] { return gp::takeTheirs(env, d); };
+            const bool theirs = kept("Take theirs's", samples / "clap.wav", "D's own", "samples/clap.wav", take);
+            const std::string mine = readFile(folder / "lib.fm");
+            const bool theirEdited = kept("Take theirs's, changed", folder / "lib.fm", "// D's edit\n", "lib.fm", take);
+            writeFile(folder / "lib.fm", mine);
+            const gp::Outcome took = take();
+            std::printf("in the way: then \"%s\"\n", took.words.c_str());
+            P.eq("merge.take_theirs_in_the_way", diverged && theirs && theirEdited && took.ok && latest(d).files[1].text == "// C's lib\n"
+                                                     && readFile(samples / "clap.wav") == "the sound of clap.wav" ? 1 : 0, 1);
+
+            // Push, a file where the version needs a folder.
+            use(storeC);
+            save("NoFolder", "// one\n");
+            gp::connect(env, "NoFolder", urlOf("NoFolder"), "main");
+            withSamples("NoFolder", "// lib 2\n", { "kick.wav" });
+            const fs::path there = folderOf("NoFolder") / "samples";
+            writeFile(there, "the user's own");
+            const gp::Outcome refused = gp::push(env, "NoFolder");
+            const bool stays = readFile(there) == "the user's own" && readFile(there.parent_path() / "lib.fm") == "// lib\n";
+            fs::remove(there, ec);
+            std::printf("in the way: Push \"%s\"\n", refused.words.c_str());
+            P.eq("project_push.folder_in_the_way", !refused.ok && refused.words.find("samples is in the working folder already") != std::string::npos && stays
+                                                       && gp::push(env, "NoFolder").ok ? 1 : 0, 1);
         }
 
         // MERGE: a version saved once the two sides were found apart, and a preset both changed, with each way.

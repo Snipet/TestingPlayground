@@ -2596,11 +2596,13 @@ place (its `products/<key>.cmake`, and its names in the docs).
   say; never a system's file (`git::systemFiles`), which `ignoreSystemFiles` names in the folder's `.git/info/exclude`.
 - **The folder is the user's too:** every operation is refused while the folder is on another branch than the link's,
   and `commitNew` while a file it would write or remove differs from HEAD, or is there ignored, and is no write of the
-  plugin's (`folderIsOurs`; `Link::uncommitted` notes what a failed commit left). Every press first takes in the commits
-  made there since `Link::commit` (`takeCommits`), before anything is committed over them: saved as a version unless a
-  version to commit has them already (a program file by its text as the editor holds it, `leftAs`, as
-  `projecttree::write` leaves such a file), the newest version saved since again on top and the press ended there; a
-  commit the plugin adds to HEAD keeps `Link::commit` with it, or the next press takes it for the user's.
+  plugin's (`folderIsOurs`; `Link::uncommitted` notes what a failed commit left); a pull, a merge, Keep mine and Take
+  theirs while one there is in the way of what they bring (`folderMoves`, asked before any version is saved, since git
+  writes over an ignored file with no word; never a system's file, or a `.DS_Store` would stop a pull). Every press
+  first takes in the commits made there since `Link::commit` (`takeCommits`), before anything is committed over them:
+  saved as a version unless a version to commit has them already (a program file by its text as the editor holds it,
+  `leftAs`, as `projecttree::write` leaves such a file), the newest version saved since again on top and the press ended
+  there; a commit the plugin adds to HEAD keeps `Link::commit` with it, or the next press takes it for the user's.
 - **Whose link:** a press finds its project's link by `projectstore::idOf`, never by the id as the file has it (a copy
   made in the file manager has the original's until it gets its own), and at its end writes it with `updateLink`, only
   over the link it began with, so a Disconnect meanwhile stands; `setLink` is Connect's and Add's.
