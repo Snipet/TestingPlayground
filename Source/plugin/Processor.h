@@ -298,10 +298,11 @@ namespace playground
         // Whether a RUN now may be a panel's edit (Compiler.h, "A panel's edit"): not while an A/B is on. Any thread.
         bool panelEdits() const;
         // What applying `s` does to the dials: the carry of `s` (or `given`) where it moves one (`slots`), a slot whose
-        // value the host or the user moved since the carry was made left as it is; `norms` every slot's value once it is
-        // done. A carry writes once: `s` applied again (a new revision, the same program) writes only `given`. Not `mine`:
-        // a later carry writes instead. writeDials writes them as host gestures, then the values' meaning is `s`'s
-        // program.
+        // value the host or the user moved since the carry was made left as it is, unless the panel or a MIDI control
+        // moved it (GesturePort::put) and it holds another dial now: they moved the one before; `norms` every slot's
+        // value once it is done. A carry writes once: `s` applied again (a new revision, the same program) writes only
+        // `given`. Not `mine`: a later carry writes instead. writeDials writes them as host gestures, then the values'
+        // meaning is `s`'s program.
         struct DialWrites
         {
             bool mine = false;
@@ -568,7 +569,7 @@ namespace playground
         // What the session keeps of them (<ASSETS>), and the set a state's or a version's make (each file decoded, but
         // one `reuse` holds already, which it shares; one that cannot be is left out, `refused` saying why; a second of
         // a name in place of the first).
-        juce::ValueTree assetsState() const;
+        juce::ValueTree assetsState(const Assets& set) const;
         static Assets assetsOfState(const juce::ValueTree& state, Sources& run, Sources& draft, std::vector<std::string>& refused);
         static Assets assetsOfVersion(const projectstore::Project& p, const projectstore::Version& v,
                                       const Assets& reuse, std::vector<std::string>& refused);
@@ -578,6 +579,10 @@ namespace playground
         // the Compiler's mutex, which a change of the samples takes under assetsMutex_: so whoever holds it neither calls
         // the Compiler nor takes assetsMutex_ (assetsNow() comes before it).
         mutable std::mutex programMutex_;
+        // What a project version, a preset or a session keeps is of one state: a state load puts its files, its samples and
+        // its MIDI learn's mappings in under this one (and an opened version its own), and a save takes them under it, with
+        // the dials. Taken before every other of the processor's; the host is never called with it held.
+        mutable std::mutex wholeMutex_;
         Sources running_;
         Sources previous_;                                       // what played before running_ (chatPrevious): a run's
         Assets runningAssets_, previousAssets_;                  // the samples each compiled with (CompileStatus::
@@ -630,13 +635,26 @@ namespace playground
         // to find the project renamed in the Finder since), and this instance's own (its chats while no project is open;
         // kept in the session, <CHAT instance>; no two live processors of this process hold one: Processor.cpp's
         // heldIds). chatOwnerNow: the owner the chat shown belongs to now (the project's id, made when it has none;
-        // `opened`: the project read already), projectId_ followed; syncChatOwner tells the agent (open: the owner's
-        // newest chat shows; carry: the chat goes along; move, in carry's place, from a project whose file is gone);
-        // loadChat: the chat a state's <CHAT> names (setStateInformation), the instance's id with it.
+        // `opened`: the project read already), projectId_ followed, with the project open and the instance it was found
+        // for (ChatOf; stands: they are so still, programMutex_ held); syncChatOwner tells the agent (open: the owner's
+        // newest chat shows; carry: the chat goes along, to the project open since `opens` (projectOpens_) alone; move, in
+        // carry's place, from a project whose file is gone); loadChat: the chat a state's <CHAT> names
+        // (setStateInformation), the instance's id with it. savedChat: a save's change (programMutex_ held): the chat
+        // goes along when it is the project open's (chatOpens_, projectOpens_ when the agent was told last), not while a
+        // state loading on another thread still shows the one before.
         std::string projectId_, projectIdName_;                   // the id, and the name it was found for
         std::string instanceId_ = chatstore::newId();
-        void chatOwnerNow(std::string& owner, std::string& label, const projectstore::Project* opened = nullptr);
-        void syncChatOwner(ChatAgent::OwnerChange how, const projectstore::Project* opened = nullptr);
+        uint64_t chatOpens_ = 0;
+        struct ChatOf
+        {
+            std::string owner, label;                             // the agent's (ChatAgent::setOwner)
+            uint64_t opens = 0;                                   // projectOpens_, projectName_, projectId_,
+            std::string name, id, idName, instance;               // projectIdName_ and instanceId_
+        };
+        ChatOf chatOwnerNow(const projectstore::Project* opened = nullptr);
+        bool stands(const ChatOf& of) const;
+        ChatAgent::OwnerChange savedChat() const;
+        void syncChatOwner(ChatAgent::OwnerChange how, uint64_t opens = 0, const projectstore::Project* opened = nullptr);
         void loadChat(const juce::ValueTree& chat);
         // The store's Reader (the process's): the files the explorer's poll could not list from the cache, read on its
         // thread (projectsPolled). The listing's entries as the port gives them, projectLatest_ followed.
@@ -906,8 +924,20 @@ namespace playground
             uint64_t request = 0;
             Sources run;
             std::array<float, kMaxControls> norms{};             // normalised; a NaN: its default
+            uint64_t opens = 0;                                  // coming_'s: projectOpens_ as what set it left it
         };
         Kept unloaded_;
+        // The dials of the editor's files, by name, while those in place are another program's (programMutex_): a version's
+        // opened, or kept by an A/B, a fresh start's (none: its defaults), a state's. Their own program has not compiled
+        // yet, or does not compile here, and a save keeps these (dialsDue); a program of `request` or a later one that runs
+        // ends it. A preset applied goes over them.
+        struct Unplayed
+        {
+            bool on = false;
+            uint64_t request = 0;
+            std::vector<projectstore::Dial> dials;
+        };
+        Unplayed unplayed_;
         // What is on its way in the program's place, which a session saved meanwhile keeps already (programMutex_): a
         // version's or a fresh start's program from the moment it is the draft until poll() has applied it, a state's
         // from the moment its files are the draft until its dials are in. comingOf: `files`' and its dials' (`dials` by
@@ -915,8 +945,12 @@ namespace playground
         Kept coming_;
         Kept comingOf(const Sources& files, const std::vector<projectstore::Dial>* dials, Controls* declared = nullptr,
                       DialOptions* named = nullptr) const;       // (its controls and options as read, when asked for)
-        void comesWith(uint64_t request);                        // its compile's request, once asked for
+        void comesWith(uint64_t request, uint64_t opens);        // its compile's request, once asked for (`opens`: its
+                                                                 // own; another's come in its place since stays as it is)
         void comesAt(const std::vector<projectstore::Dial>& dials);   // its dials changed meanwhile (a preset applied)
+        // Normalised values by their dials' names (a NaN: the default), as `controls` and `options` have them.
+        static std::vector<projectstore::Dial> dialsOf(const std::array<float, kMaxControls>& norms, const Controls& controls,
+                                                       const DialOptions& options);
         // And, from the moment apply() has made a program running_ until its dials are written, their values (so that no
         // session pairs it with the values of the program before).
         std::optional<std::array<float, kMaxControls>> landing_;
@@ -951,7 +985,9 @@ namespace playground
         void abMatched();                                        // poll(): the loudness measured, when it is
         void abSessionLoaded();                                  // poll(), each A/B call, a save, a preset applied: a
                                                                  // session loaded ends it, and drops the dials of a
-                                                                 // version or a fresh start asked for before it
+                                                                 // version or a fresh start asked for before it; one
+                                                                 // opened once its files were in, which its compile
+                                                                 // played over, is asked for again
         void abFollowDials();                                    // poll(): dials moved and at rest measured again
         AbRun::Measured abMeasureDials() const;                  // each side's dials as a measure now would take them
         void abMeasure();                                        // the loudness asked for again (both sides' as they play)
@@ -968,7 +1004,8 @@ namespace playground
         // fresh start's defaults); none while no such compile is.
         std::optional<std::vector<projectstore::Dial>> dialsWaiting() const;
         // The dials of `files`, the editor's, as a save keeps them: those as they are now, or, while the compile that
-        // sets them is on its way, the ones it will have.
+        // sets them is on its way, the ones it will have; a state's own while it loads on another thread (coming_), and
+        // its own or the version's while their program does not compile here (unplayed_).
         std::vector<projectstore::Dial> dialsDue(const Sources& files) const;
         // `over`'s dials, then `dials` over them, by name.
         static std::vector<projectstore::Dial> overlay(std::vector<projectstore::Dial> over,
@@ -976,9 +1013,9 @@ namespace playground
         void setDialsByName(const Controls& cs, const std::array<std::vector<std::string>, kMaxControls>& options,
                             const std::vector<projectstore::Dial>& dials, uint64_t loads);
         // `how`: the chat's change of owner (open: the project's own chats show; the plugin's own chat's open, carry:
-        // the conversation goes on with the project it asked for, as a save's does).
+        // the conversation goes on with the project it asked for, as a save's does); `preset`: applied with it.
         bool openVersion(const projectstore::Project& p, const projectstore::Version& v, std::string& why,
-                         ChatAgent::OwnerChange how = ChatAgent::OwnerChange::open);
+                         ChatAgent::OwnerChange how = ChatAgent::OwnerChange::open, const projectstore::Preset* preset = nullptr);
         // A state load's: the project's file read whole (the store's cache then has its presets), its version's files
         // and samples kept as projectFiles_ and projectAssets_ (what `edited` and `changed` compare), and the dials it
         // and the preset applied set as baseDials_ (what dialsEdited and the presets' `edited` compare).
@@ -987,8 +1024,9 @@ namespace playground
         bool saveCopy(const std::string& from, const std::string& as, const Sources& files, int active,
                       const std::vector<projectstore::Dial>& dials, const std::vector<projectstore::Answer>& answers,
                       const std::vector<midilearn::Mapping>& midi, const Assets& samples, const std::string& lead,
-                      std::optional<Journal::Who> who, SavedVersion& saved,
-                      std::string& why);                         // a factory project's: the user's own copy
+                      std::optional<Journal::Who> who, uint64_t opens, SavedVersion& saved,
+                      std::string& why);                         // a factory project's: the user's own copy, the project
+                                                                 // open unless another was opened since (`opens`)
         // Claude's projects tool (ProcessorSaves.cpp; ChatHost::chatProjects). Its saves, opens and presets run on the
         // message thread, as the editor's PROJECTS runs them: the caller's worker hands a job to poll() (after the dials
         // Claude set, so a save keeps them) and waits for it (onMessageThread: at once on the message thread itself; a

@@ -33,6 +33,7 @@
 
 #include <cstdint>
 #include <deque>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -132,6 +133,8 @@ namespace playground
 
         // The editor moved it since the last call, or moves it now.
         bool takeMoved() noexcept;
+        // Whether `v` is where the editor (or a MIDI control learned) put it last.
+        bool put(float v) const noexcept { return v == put_; }
 
         // A gesture of the processor's own (Processor::writeDial: Claude's set_dial, the dials' carry, a version's or
         // an example's dials), nested in any open one as beginGesture's is (the editor's drag, a MIDI touch: the host
@@ -143,5 +146,6 @@ namespace playground
         std::unique_ptr<funkgui::ParamPort> inner_;
         int gestures_ = 0;
         bool moved_ = false;
+        float put_ = std::numeric_limits<float>::quiet_NaN();
     };
 }

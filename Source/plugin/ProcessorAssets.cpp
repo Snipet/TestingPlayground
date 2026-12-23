@@ -173,14 +173,14 @@ namespace playground
     }
 
     // ---- the session and the projects -------------------------------------------------------------------------------
-    juce::ValueTree Processor::assetsState() const
+    juce::ValueTree Processor::assetsState(const Assets& set) const
     {
         juce::ValueTree tree{ kAssetsTag };
-        const std::lock_guard<std::mutex> lock(assetsMutex_);
-        if (assets_ == nullptr)
+        const std::lock_guard<std::mutex> lock(assetsMutex_);    // base64_'s
+        if (set == nullptr)
             return tree;
         std::map<std::string, std::string> kept;          // each file encoded once, while the set holds it
-        for (const std::shared_ptr<const assets::Asset>& a : assets_->items)
+        for (const std::shared_ptr<const assets::Asset>& a : set->items)
         {
             auto it = base64_.find(a->hash());
             std::string text = it != base64_.end() ? it->second : assetfiles::toBase64(a->bytes());

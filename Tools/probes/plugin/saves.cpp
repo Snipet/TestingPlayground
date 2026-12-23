@@ -23,7 +23,8 @@
 //   OPEN     open of another project with nothing unsaved: its files the editor's, its dials once it compiled (the
 //            next tool measures them); the editor's file changed: open refused (unsaved files); the files as the
 //            version has them and a sample added: refused, naming the samples alone; with discard: Name@N opened
-//            (that version's files and dials); a version not kept refused, naming those kept
+//            (that version's files and dials); a version not kept refused, naming those kept; one that does not compile
+//            opened over another program: nothing new to save, and the next open not refused for that one's dials
 //   FACTORY  a factory project opened (read-only, said); save_preset refused (save_version first); save_version: the
 //            user's own copy (a new project, its presets with it), the factory's as it was
 //   AB       while an A/B is on, save_version, save_preset and apply_preset refused (the user compares A and B: Keep or
@@ -461,6 +462,18 @@ PROBE(plugin, saves)
         P.near("open.version_dial", static_cast<double>(dial(a, 0)), 0.3, 1e-4);
         const pg::ChatAgent::McpResult gone = projects(a, { { "action", "open" }, { "name", "@7" } });
         P.eq("open.not_kept", gone.isError && has(textOf(gone), "keeps no version 7. It keeps 1, 2") ? 1 : 0, 1);
+        // A version whose program does not compile here leaves another's dials in place, which are no change of its own:
+        // nothing new to save, and nothing unsaved for the next open to lose.
+        pg::Sources broken = program("Broken");
+        broken[0].text += "nonsense;\n";
+        P.eq("open.broken_made", ps::saveVersion("Broken Song", broken, 0, { { "level", 0.9f } }).has_value() ? 1 : 0, 1);
+        const pg::ChatAgent::McpResult b = projects(a, { { "action", "open" }, { "name", "Broken Song" } });
+        const pg::ChatAgent::McpResult same = projects(a, { { "action", "save_version" } });
+        std::printf("open and save (does not compile): %s\n%s\n", textOf(b).c_str(), textOf(same).c_str());
+        P.eq("open.broken_nothing_new", !b.isError && has(textOf(b), "It did not compile") && !same.isError
+                                            && has(textOf(same), "Nothing new to save") ? 1 : 0, 1);
+        const pg::ChatAgent::McpResult back = projects(a, { { "action", "open" }, { "name", "Glass Song@1" } });
+        P.eq("open.broken_left", !back.isError && pa.project().name == "Glass Song" ? 1 : 0, 1);
     }
 
     // ---- FACTORY -------------------------------------------------------------------------------------------------------

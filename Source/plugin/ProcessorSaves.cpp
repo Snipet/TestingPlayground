@@ -191,8 +191,12 @@ namespace playground
         if (call.action == ProjectCall::Action::list)
             return { true, claudeProjectList(call), call.name.empty() ? "looked at the projects" : "looked at " + inQuotes(call.name), false };
         ProjectAnswer out;
-        uint64_t compile = 0;
-        if (!onMessageThread([&] { out = claudeProjectAction(call, compile); }))
+        uint64_t compile = 0, opens = 0;
+        if (!onMessageThread([&] {
+                out = claudeProjectAction(call, compile);
+                const std::lock_guard<std::mutex> lock(programMutex_);
+                opens = compile != 0 && coming_.request == compile ? coming_.opens : 0;   // (0: a state is over it already)
+            }))
             return { false, chat_.stopping() ? "Stopped before the plugin got to it: nothing was done."
                                              : "The plugin did not get to it in time (its host may be busy): nothing was done. Try again.",
                      {}, false };
@@ -202,7 +206,32 @@ namespace playground
             // measures is the version as it was saved. A poll() under way as the compile ended may take the job before
             // it has seen the compile: asked again until one has (dialsRequest_ cleared), a few times at most, and no
             // longer once the chat stops (onMessageThread gives up then: the message thread may be joining the turn).
-            const CompileStatus s = compiler_.answer(compile);
+            CompileStatus s = compiler_.answer(compile);
+            if (s.request == 0)
+            {
+                // A state loaded beside it. A project opened once the state's files were in stays open, and is compiled
+                // again when the load has ended (abSessionLoaded; that compile may have landed by now).
+                while (loading_.load() != 0 && !chat_.stopping())
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                uint64_t again = 0;
+                const bool asked = onMessageThread([&] {
+                    abSessionLoaded();
+                    again = dialsRequest_;
+                });
+                bool stays = false;
+                {
+                    const std::lock_guard<std::mutex> lock(programMutex_);
+                    stays = opens != 0 && projectOpens_ == opens;
+                }
+                if (stays && !asked)                             // (the load's chat ends this call, as any change of chat)
+                {
+                    out.text += "\nThe host loaded a saved state as it opened: the project stays open, and is compiled again. "
+                                "get_status says whether it plays.";
+                    return out;
+                }
+                if (stays)
+                    s = again > compile ? compiler_.answer(compile = again) : compiler_.status();
+            }
             if (s.request == 0)
                 return { false, "The project does not stay open: the host loaded a saved state (a session, a preset, an undo) over "
                                 "it, so the project open, the editor's files and the dials are that state's now. Open it again "
@@ -253,12 +282,21 @@ namespace playground
         Controls cs;
         std::array<std::vector<std::string>, kMaxControls> options;
         std::vector<projectstore::Dial> base;
+        std::array<float, kMaxControls> norms{};
+        for (std::size_t c = 0; c < norms.size(); ++c)
+            norms[c] = normNow(c);
+        Unplayed own;
+        Sources edited;
         {
             const std::lock_guard<std::mutex> lock(programMutex_);
             cs = controls_;
             options = panel_.options;
             base = baseDials_;
+            own = unplayed_;
+            edited = draft_.files;
         }
+        if (own.on)                                              // the editor's files' own, not another program's in place
+            norms = comingOf(edited, &own.dials, &cs, &options).norms;
         // What the editor holds that no version or preset has: the files changed since they were opened, saved or loaded,
         // the dials moved from what the version or the preset set (none open: from their defaults).
         const auto unsaved = [&](bool files) {
@@ -277,7 +315,7 @@ namespace playground
                             continue;
                         saved = projectstore::valueOf(*it, k, options[static_cast<std::size_t>(c)]);
                     }
-                    const float plain = plainOf(k, normNow(static_cast<std::size_t>(c)));
+                    const float plain = plainOf(k, norms[static_cast<std::size_t>(c)]);
                     if (std::fabs(plain - saved) > 1.0e-4f * std::max(1.0e-6f, std::fabs(k.max - k.min)))
                         moved.push_back(k.name);
                 }

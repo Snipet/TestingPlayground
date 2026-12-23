@@ -80,7 +80,9 @@
 //            sample (the effect's impulse at 0); at without seconds, past 20 s, with try_edits and values not an object
 //            refused with no picture (plugin.chat.view_panel.at.png); at's dials_from as view_sound's: the gain moved
 //            (G 0.90), then the defaults (G 0.50, the text's first line saying so); a snapshot, a window and base_hz
-//            refused
+//            refused; a picture asked for right after a set_dial, and after a run_program that gives a dial another
+//            range and adds one, with no poll of the message thread between: the picture asked for again once they
+//            are in, to the byte; a dial a host wrote a NaN to at its last good value, in get_status and in at's
 //   CIRCUIT  edit_circuit through the agent, on the Tube Screamer's netlist (screamer.cir, as pedal.cir) shown in an
 //            editor's Schematic view: each command (add with and without at, place, connect, disconnect, set, rename, delete,
 //            layout) gives apply's exact text, merged into the tab as one undo step, and the parts it changed flash; a
@@ -1954,6 +1956,58 @@ PROBE(plugin, chat)
         P.eq("panelstate.at_no_window", error && png.empty() && has(windowed, "at takes no from_seconds, to_seconds or window") ? 1 : 0, 1);
         const std::string based = look(input({ { "at", input({ { "seconds", 0.5 }, { "base_hz", 110 } }) } }), png, error);
         P.eq("panelstate.at_no_base_hz", error && png.empty() && has(based, "at takes no base_hz") ? 1 : 0, 1);
+        // The tools of one reply run back to back: `first`, then view_panel, before the message thread has polled.
+        const auto lookAfter = [&](const std::function<void()>& before, std::string& picture) {
+            pg::ChatAgent::McpResult r;
+            std::atomic<bool> asked{ false }, done{ false };
+            std::thread desktop([&] {
+                before();
+                asked.store(true);
+                r = sa.mcpCall("view_panel", input({}));
+                done.store(true);
+            });
+            while (!asked.load())
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));   // the picture is asked for
+            for (int k = 0; k < 6000 && !done.load(); ++k)
+            {
+                sp.poll();
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+            desktop.join();
+            picture.clear();
+            for (const juce::var& b : arr(r.content))
+                if (str(b, "type") == "image")
+                    picture = str(b, "data");
+        };
+        std::string right, again;
+        look(input({}), plain, error);
+        lookAfter([&] { (void)sa.mcpCall("set_dial", input({ { "name", "gain" }, { "value", 0.1 } })); }, right);
+        look(input({}), again, error);
+        P.eq("panelstate.after_set_dial", !right.empty() && right == again && right != plain ? 1 : 0, 1);
+        pg::Sources wider = clockProgram();
+        const std::string gainLine = "    param float gain [[fminus::range(0, 1)]] [[fminus::default(0.5)]];\n";
+        wider[0].text.replace(wider[0].text.find(gainLine), gainLine.size(),
+                              "    param float gain [[fminus::range(0, 4)]] [[fminus::default(0.5)]];\n"
+                              "    param float air [[fminus::range(0, 1)]] [[fminus::default(0.9)]];\n");
+        wider[1].text.replace(wider[1].text.find("knob gain\n"), 10, "knob gain\n        knob air\n");
+        plain = again;
+        lookAfter([&] {
+            pg::Draft d;
+            d.files = wider;
+            sp.editorPort().setDraft(d);
+            (void)sa.mcpCall("run_program", input({}));
+        }, right);
+        look(input({}), again, error);
+        P.eq("panelstate.after_run_program", sp.editorPort().running() == wider && !right.empty() && right == again && right != plain ? 1 : 0, 1);
+        // A host's NaN on the dial: the last good value plays, and is what the tools say and render with.
+        sp.getParameters()[0]->setValueNotifyingHost(pg::normOf(sp.control(0), 0.25f));
+        sp.poll();
+        sp.getParameters()[0]->setValueNotifyingHost(std::numeric_limits<float>::quiet_NaN());
+        sp.poll();
+        const std::string nan = toolText(sa.mcpCall("get_status", input({})));
+        const std::string nanAt = look(input({ { "at", input({ { "seconds", 0.5 } }) } }), png, error);
+        P.eq("panelstate.nan_last_good", has(nan, "now 0.25") && !error && has(nanAt, "G 0.25") ? 1 : 0, 1);
     }
 
     // ---- CIRCUIT ---------------------------------------------------------------------------------------------------------
