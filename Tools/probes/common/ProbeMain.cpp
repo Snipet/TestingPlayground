@@ -17,6 +17,8 @@
 // functions and lines from the probe's PDB, on stderr. The process then ends as it would have.
 #include "Probe.h"
 
+#include "fminus/DeepStack.h"                        // lentMs: inline, so the installer's probes link nothing for it
+
 #include <funkgui/core/Config.h>
 
 #include <algorithm>
@@ -134,11 +136,11 @@ namespace probe
         }();
         ULONG64 cycles = 0;
         QueryThreadCycleTime(GetCurrentThread(), &cycles);
-        return static_cast<double>(cycles) / tscPerMs;
+        return static_cast<double>(cycles) / tscPerMs + playground::deepstack::lentMs();
 #else
         timespec ts{};
         clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
-        return static_cast<double>(ts.tv_sec) * 1000.0 + static_cast<double>(ts.tv_nsec) / 1.0e6;
+        return static_cast<double>(ts.tv_sec) * 1000.0 + static_cast<double>(ts.tv_nsec) / 1.0e6 + playground::deepstack::lentMs();
 #endif
     }
 

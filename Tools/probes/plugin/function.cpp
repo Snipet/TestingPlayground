@@ -7,7 +7,9 @@
 //            bool); arrays: one written in place and given back, a buffer of {extent} filled (a double's elements in
 //            17 digits, an int's whole), a const one read, one
 //            written past what it was given (said so), one of a single element written at the length given beside it
-//            (its buffer that long: the write landed in it, said so); a method on a fresh instance of the editor's
+//            (its buffer that long: the write landed in it, said so), one written before its first element (x[n - 1] at
+//            n = 0 and at n = -3: into the zeros there, said so, the array as it was) and one read there (0); a method
+//            on a fresh instance of the editor's
 //            files (init run at the host's rate, the dials as they are: an int dial set to 5 reads 5), a field's method
 //            by its path (and an array's element), the fields it changed (counter.n: 0 -> 1), another module's on an
 //            instance of its own; the processor's program untouched (its state counts on); an instrument's Shared
@@ -18,7 +20,8 @@
 //            float), a name the program lacks, a method named as a function (its module named), the plugin's own
 //            playground_process, a path through a field that is no module, an index past an array of modules, a
 //            pointer to a module, args that are no list, on that is neither word, a length past what an array holds
-//            beside an array: nothing called; editor files that do not compile: their errors; the program's own end and
+//            beside an array, below 0 as above it, a module of more memory than a program's instances may take on an
+//            instance of its own: nothing called; editor files that do not compile: their errors; the program's own end and
 //            Shared's (by either name), which free what init allocated and which the plugin calls as the program goes;
 //            a method of a module that holds a pointer, on an instance of its own, where nothing has allocated for it
 //            (by its field's path it runs)
@@ -124,6 +127,8 @@ namespace
                "void spill(float* x) { for (int i = 0; i < 6; ++i) x[i] = 1; }\n"
                "float sum(const float* x, int n) { float s = 0; for (int i = 0; i < n; ++i) s = s + x[i]; return s; }\n"
                "void last(float* x, int n) { x[n - 1] = 1; }\n"
+               "float before(const float* x, int i) { return x[i - 1]; }\n"
+               "module Huge\n{\n    float line[300000000];\n    float first() { return line[0]; }\n};\n"
                "void fine(double* c, int n) { for (int i = 0; i < n; ++i) { double k = i; c[i] = 1.0 - 1e-12 * k; } }\n"
                "void big(int* x, int n) { for (int i = 0; i < n; ++i) x[i] = 2000000000 + i; }\n\n"
              + mainModule("    param int steps [[fminus::range(0, 8)]] [[fminus::default(3)]];\n"
@@ -336,7 +341,18 @@ PROBE(plugin, function)
         // the 1,024 zeros after the one element.
         t = call(object({ { "name", "last" }, { "args", list({ list({ 0 }), 5000 }) } }), &error);
         P.eq("call.length_covered", !error && has(t, "x (float *), after the call: [0]") && has(t, "It wrote past the 1 elements given")
-                                        ? 1 : 0, 1);
+                                        && !has(t, "wrote before") ? 1 : 0, 1);
+        // Below the array: n = 0 is one element before it, n = -3 four, both inside the call's own zeros.
+        int below = 0;
+        for (const int n : { 0, -3, -5000 })
+        {
+            t = call(object({ { "name", "last" }, { "args", list({ list({ 0.25, 0.5 }), n }) } }), &error);
+            below += !error && has(t, "x (float *), after the call: [0.25, 0.5]") && has(t, "It wrote before the 2 elements given")
+                             && !has(t, "wrote past") ? 1 : 0;
+        }
+        P.eq("call.before_written", below, 3);
+        t = call(object({ { "name", "before" }, { "args", list({ list({ 0.25, 0.5 }), 0 }) } }), &error);
+        P.eq("call.before_read", !error && has(t, "Returned 0.") && !has(t, "wrote before") ? 1 : 0, 1);
 
         t = call(object({ { "name", kMain + "::getRate" } }));
         P.eq("call.method_fresh", returned(t) == kFs && has(t, "on a fresh " + kWord + " of the editor's files") && has(t, "init(48000) run")
@@ -391,6 +407,9 @@ PROBE(plugin, function)
         refused("refuse.index_past", object({ { "name", "many[3].bump" } }), "index 3 is past 'many'");
         refused("refuse.length_past", object({ { "name", "ramp" }, { "args", list({ list({ 0 }), 2000000 }) } }),
                 "an int argument of 2000000 beside it is past the 1048576 elements");
+        refused("refuse.length_far_below", object({ { "name", "last" }, { "args", list({ list({ 0 }), -2147483647 - 1 }) } }),
+                "an int argument of -2147483648 beside it is past the 1048576 elements");
+        refused("refuse.own_too_large", object({ { "name", "Huge::first" } }), "an instance of Huge takes more memory than the plugin gives");
         bool error = false;
         std::string t = call(object({ { "name", "shape" }, { "args", 0.5 } }), &error);
         P.eq("refuse.args_not_list", error && has(t, "args is a list") ? 1 : 0, 1);

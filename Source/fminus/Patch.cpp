@@ -11,6 +11,7 @@
 // generates it when the first pass's #include first reaches it, and the second pass reads it again.
 #include "fminus/Patch.h"
 
+#include "fminus/DeepStack.h"
 #include "fminus/GuiSpec.h"
 #include "fminus/Numbers.h"
 
@@ -532,6 +533,126 @@ namespace playground
             return fminus::Program::compile(source, errors, options);
         }
 
+        // ---- the instances' memory (Patch.h, "Memory") -----------------------------------------------------------------
+        // Byte counts added and multiplied, the most a size holds where they would pass it: a program's arrays of
+        // modules of arrays may ask for more than any size says, where FMinus's own sizes wrap.
+        std::size_t addBytes(std::size_t a, std::size_t b) noexcept
+        {
+            return a > SIZE_MAX - b ? SIZE_MAX : a + b;
+        }
+        std::size_t timesBytes(std::size_t a, std::size_t b) noexcept
+        {
+            return b != 0 && a > SIZE_MAX / b ? SIZE_MAX : a * b;
+        }
+
+        // The module field `f` holds by value and how many of it (null, a scalar's or an array's of numbers).
+        const fminus::Program::Module* heldBy(const fminus::Program& p, const fminus::Program::Module::Field& f, std::size_t& count)
+        {
+            std::string base;
+            return heldModule(f.type, base, count) ? p.module(base) : nullptr;
+        }
+
+        // The bytes an instance of `m` takes: FMinus's size, or its fields' sum where that is more (a size that wrapped).
+        // `known`: the modules counted so far.
+        std::size_t bytesOf(const fminus::Program& p, const fminus::Program::Module& m, std::map<std::string, std::size_t>& known)
+        {
+            if (const auto k = known.find(m.name); k != known.end())
+                return k->second;
+            std::size_t sum = 0;
+            for (const fminus::Program::Module::Field& f : m.fields)
+            {
+                std::size_t count = 0;
+                const fminus::Program::Module* held = heldBy(p, f, count);
+                sum = addBytes(sum, held != nullptr ? timesBytes(bytesOf(p, *held, known), count) : f.size);
+            }
+            return known[m.name] = std::max(sum, m.size);
+        }
+
+        // "58 MB", "1.8 GB" (rounded up, so that what is past a limit never reads as the limit), "over 1000 GB".
+        std::string bytesText(std::size_t bytes)
+        {
+            constexpr double kMega = 1024.0 * 1024.0, kGiga = 1024.0 * kMega;
+            const double b = static_cast<double>(bytes);
+            if (b >= 1000.0 * kGiga)
+                return "over 1000 GB";
+            if (b < kGiga)
+                return std::to_string(static_cast<int>(std::ceil(b / kMega))) + " MB";
+            const int tenths = static_cast<int>(std::ceil(10.0 * b / kGiga));
+            return std::to_string(tenths / 10) + (tenths % 10 != 0 ? "." + std::to_string(tenths % 10) : std::string()) + " GB";
+        }
+
+        // Why the plugin makes no instances of `program` (compiled from `files`): they and Shared would take more than
+        // Patch::kMaxMemory. An error line where the program declares the largest field, or its file when Lang does not
+        // find it; "" when they fit.
+        std::string tooLarge(const fminus::Program& program, const Sources& files)
+        {
+            const fminus::Program::Module* main = program.module(kModule);
+            const fminus::Program::Module* shared = program.module(kSharedModule);
+            constexpr std::size_t kCount = kInstrument ? Patch::kInstances : 1;
+            std::map<std::string, std::size_t> known;
+            const std::size_t one = main != nullptr ? bytesOf(program, *main, known) : 0;
+            const std::size_t mains = timesBytes(one, kCount);
+            const std::size_t shareds = shared != nullptr ? bytesOf(program, *shared, known) : 0;
+            const std::size_t total = addBytes(mains, shareds);
+            if (total <= Patch::kMaxMemory)
+                return {};
+            // The largest field of the module that takes the most, down through the modules it holds.
+            const bool byMain = mains >= shareds;
+            const fminus::Program::Module* m = byMain ? main : shared;
+            std::string module, field;
+            std::size_t largest = 0;
+            while (m != nullptr && !m->fields.empty())
+            {
+                const fminus::Program::Module* next = nullptr;
+                const fminus::Program::Module::Field* most = nullptr;
+                largest = 0;
+                for (const fminus::Program::Module::Field& f : m->fields)
+                {
+                    std::size_t count = 0;
+                    const fminus::Program::Module* held = heldBy(program, f, count);
+                    const std::size_t bytes = held != nullptr ? timesBytes(bytesOf(program, *held, known), count) : f.size;
+                    if (most == nullptr || bytes > largest)
+                    {
+                        most = &f;
+                        largest = bytes;
+                        next = held;
+                    }
+                }
+                module = m->name;
+                field = most->name;
+                m = next;
+            }
+            std::string at = files.front().name;
+            Sources read;
+            for (const SourceFile& f : files)
+                if (!isGuiFile(f.name))
+                    read.push_back(f);
+            lang::Service service;
+            lang::Options o;
+            o.instrument = kInstrument;
+            service.setOptions(o);
+            service.setFiles(read);
+            for (const lang::Symbol& s : service.symbols())
+                if (s.kind == lang::Kind::field && s.name == field && s.container == module && s.file >= 0
+                    && s.file < static_cast<int>(service.files().size()) && !isCircuitFile(service.files()[static_cast<std::size_t>(s.file)].name))
+                {
+                    at = service.files()[static_cast<std::size_t>(s.file)].name + ":" + std::to_string(s.at.line + 1) + ":"
+                       + std::to_string(s.at.col + 1);
+                    break;
+                }
+            const char* which = byMain ? kModule : kSharedModule;
+            const bool many = byMain && kCount > 1;
+            std::string out = at + ": error: " + which + " takes " + bytesText(byMain ? one : shareds);
+            if (!field.empty())
+                out += " (" + (module == which ? field : module + "::" + field) + ": " + bytesText(largest) + ")";
+            if (many)
+                out += ", and the plugin makes " + std::to_string(kCount) + " of them: " + bytesText(mains);
+            if (const std::size_t rest = byMain ? shareds : mains; rest >= std::size_t{ 1 } << 20)
+                out += std::string(", with ") + (byMain ? kSharedModule : kModule) + "'s " + bytesText(rest) + " " + bytesText(total);
+            return out + ", past the " + bytesText(Patch::kMaxMemory) + " a program's instances may take together. "
+                 + (many ? "Keep a long buffer once, in the module Shared, or make it smaller\n" : "Make it smaller\n");
+        }
+
         // The plugin's macros (Lang.h's kDefines), as every compile here defines them (Patch.h, "Conditionals and
         // warnings").
         std::map<std::string, std::string> defines()
@@ -713,6 +834,8 @@ namespace playground
     Patch::Result Patch::compile(const Sources& files, float sampleRate, bool keepIr, const CircuitPins* pins, bool loopBudget,
                                  bool boundsCheck, const Assets& assets)
     {
+        if (!deepstack::here())
+            return deepstack::call([&] { return compile(files, sampleRate, keepIr, pins, loopBudget, boundsCheck, assets); });
         const auto t0 = std::chrono::steady_clock::now();
         Result r;
         if (files.empty())
@@ -844,6 +967,7 @@ namespace playground
                 }
             }
         }
+        r.errors += tooLarge(*first, files);             // before the second pass, and before anything is allocated
         if (!r.errors.empty())
         {
             r.notes += warnings;
@@ -1563,6 +1687,13 @@ namespace playground
         return t;
     }
 
+    std::size_t Patch::instanceBytes(const fminus::Program& program, std::string_view module)
+    {
+        const fminus::Program::Module* m = program.module(module);
+        std::map<std::string, std::size_t> known;
+        return m != nullptr ? bytesOf(program, *m, known) : 0;
+    }
+
     void Patch::setDefaults(void* instance, std::string_view moduleName, int depth) const
     {
         const fminus::Program::Module* m = s_->program->module(moduleName);
@@ -2032,6 +2163,8 @@ namespace playground
     std::unique_ptr<Patch::Frozen> Patch::freeze(const Recipe& r, const std::array<float, kMaxControls>& plain,
                                                  std::string& why, bool exactMath, std::string* ir)
     {
+        if (!deepstack::here())
+            return deepstack::call([&] { return freeze(r, plain, why, exactMath, ir); });
         const auto t0 = std::chrono::steady_clock::now();
         if (r.files.empty() || r.source.empty())
         {
@@ -2101,6 +2234,8 @@ namespace playground
     // ---- the IR alone ---------------------------------------------------------------------------------------------------
     bool Patch::ir(const Recipe& r, Ir& out, std::string& why)
     {
+        if (!deepstack::here())
+            return deepstack::call([&] { return ir(r, out, why); });
         if (r.files.empty() || r.source.empty())
         {
             why = "no program";
@@ -2124,6 +2259,8 @@ namespace playground
 
     bool Patch::frozenIr(const Recipe& r, const std::array<float, kMaxControls>& plain, std::string& out, std::string& why)
     {
+        if (!deepstack::here())
+            return deepstack::call([&] { return frozenIr(r, plain, out, why); });
         if (r.files.empty() || r.source.empty())
         {
             why = "no program";
@@ -2501,6 +2638,8 @@ namespace playground
     // warnings join the messages. No job: the self-test waits for a RUN.
     Patch::Result Patch::check(const Sources& files)
     {
+        if (!deepstack::here())
+            return deepstack::call([&] { return check(files); });
         const auto t0 = std::chrono::steady_clock::now();
         Result r;
         if (files.empty())
@@ -2551,6 +2690,7 @@ namespace playground
                         r.errors += file + ": error: " + kModule + " needs a method `" + c.declaration + "`" +
                                     (audioThread(c) ? ", which the plugin calls on the audio thread" : "") + "\n";
                 }
+            r.errors += tooLarge(*first, files);
         }
         r.compileMs = msSince(t0);
         return r;

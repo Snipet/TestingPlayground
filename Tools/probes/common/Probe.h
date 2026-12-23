@@ -72,8 +72,9 @@ namespace probe
     // one are skipped there (skip); the rest of the probe runs.
     std::string noDisplay();
 
-    // The calling thread's CPU time, ms (Windows: its cycles, QueryThreadCycleTime, over the time-stamp counter's rate):
-    // what a cost row times, so that the time a busy machine keeps the thread waiting for a core is not counted.
+    // The calling thread's CPU time, ms (Windows: its cycles, QueryThreadCycleTime, over the time-stamp counter's rate),
+    // with that of the threads its compiles ran on (fminus/DeepStack.h): what a cost row times, so that the time a busy
+    // machine keeps the thread waiting for a core is not counted.
     double threadMs();
 
     // A probe's stand-in audio thread kept from a core this long between two blocks (ms) has been starved: under the 20
