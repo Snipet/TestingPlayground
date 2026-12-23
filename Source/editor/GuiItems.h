@@ -208,7 +208,6 @@ namespace playground::ui
             vy_ = y;
         }
         bool writes(const GuiValue& v) const noexcept { return &v == vx_ || &v == vy_; }
-        bool dragging() const noexcept { return dragging_; }
         void letGo() noexcept { dragging_ = false; }
         void place(const GuiNode& node, const funkgui::Rect& cell, const funkgui::Rect& area, bool shown,
                    const std::string& color);
@@ -403,9 +402,8 @@ namespace playground::ui
         void press(const funkgui::PointerEvent& e, funkgui::GestureController& g);
         void drag(const funkgui::PointerEvent& e, funkgui::GestureController& g);
         void release();                                  // the gesture ends (a release, the element hidden)
-        // The slots whose gesture is open (slotBit); and those of `slots` other dials' now (a program landed): their
-        // gestures end with nothing written there, and what else is pressed ends as at a release.
-        uint64_t held() const noexcept;
+        // `slots` (slotBit) are other dials' now (a program landed): their gestures end with nothing written there, and
+        // what else is pressed ends as at a release.
         void letGo(uint64_t slots);
         void leave();                                    // the editor going: the gesture ends, and hover= goes low
         void doubleClick(funkgui::GestureController& g);

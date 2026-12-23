@@ -100,7 +100,7 @@ namespace playground::ui
         // The program's dials. What is held on a slot is its dial's, by name: with another dial there, a drag, a pad's or
         // a pointer element's press ends, and nothing more is written there (the owner ends its GestureController's).
         void setControls(const Controls& controls, const PanelSpec& spec);
-        uint64_t held() const;                             // the slots a pad's or a pointer element's press writes (slotBit)
+        uint64_t writes(int item) const;                   // the slots the input of an item of its own writes (slotBit)
         int menuSlot() const;                              // the slot whose dropdown's list is open, -1 for none
         // MIDI learn's on slot's control (GuiControlItem::setMidi).
         void setMidi(int slot, bool mapped, bool learning, std::string spec);
@@ -163,7 +163,7 @@ namespace playground::ui
         GuiControlItem& control(int slot);
         const GuiControlItem& control(int slot) const;
         std::array<GuiValue*, 5> pointerValues(const PanelPointer& p);   // x, y, down, wheel, hover's values
-        uint64_t padSlots(const GuiXyItem& pad) const;     // the slots a pad's press writes, 0 with none on it
+        uint64_t padSlots(const GuiXyItem& pad) const;     // the slots a pad's press writes
         void scrolled();                                   // gui_ from content_, moved by the scroll
 
         Items& items_;

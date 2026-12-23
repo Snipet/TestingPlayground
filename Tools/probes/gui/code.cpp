@@ -126,8 +126,10 @@
 //             Cmd-Z gives the text, the caret and a selection back, and the next key adds itself alone
 //   TYPING    a write that shows another file (as edit_file's does) between two words typed in program.fm: both words are
 //             there, the other file is the write's text, and program.fm stays shown until 2 s after the last key, when
-//             the write's file shows; a write 3 s after the last key shows its file at once; a tab the user went to
-//             meanwhile stays, and so does one whose name is being typed
+//             the write's file shows; a click in the text, the wheel over it and a shortcut 1.5 s after the last key are
+//             no pause (the next word, 0.7 s later, is in program.fm still), nor is a selection dragged for longer than
+//             that, which is whole at its release; a click alone starts no hold; a write 3 s after the last key shows
+//             its file at once; a tab the user went to meanwhile stays, and so does one whose name is being typed
 //   CROSS     text typed and a write of the same file before a frame gave it: changes in other lines both stay (a line
 //             the write puts in just above the one typed in too), the caret in its line, the processor has both, and
 //             Cmd-Z takes the write's back; in the same line the write's shows, the status saying so; which changes of
@@ -2274,6 +2276,55 @@ PROBE(gui, code)
             const bool still = panel.activeFile() == 0;
             host.tick(15);
             P.eq("typing.shown_at_the_pause", still && panel.activeFile() == 1 && port.draft().active == 1 ? 1 : 0, 1);
+
+            // What the hand does in the text between two words: the second is in the file of the first.
+            const funkgui::Rect text = panel.editor().textArea();
+            const auto begun = [&] {                     // a pause; a word typed in program.fm, then util.fm written
+                host.tick(130);
+                setFiles({ { "program.fm", osc }, { "util.fm", util }, { "third.fm", "// third\n" } });
+                caretAtEnd();
+                type(panel, host, " hello");
+                return claude(1, more);
+            };
+            struct Work { const char* row; std::function<void()> act; };
+            const Work works[] = {
+                { "typing.click_is_no_pause", [&] { host.click(text.x + 60.0f, text.y + 30.0f); } },
+                { "typing.wheel_is_no_pause", [&] { host.wheel(text.x + 60.0f, text.y + 30.0f, -0.2f); } },
+                { "typing.shortcut_is_no_pause", [&] { host.keys("cmd+j"); host.keys("cmd+j"); } },
+            };
+            for (const Work& w : works)
+            {
+                const bool written = begun();
+                host.tick(90);
+                w.act();
+                host.tick(42);
+                const bool stays = panel.activeFile() == 0;
+                type(panel, host, "NEXT");
+                std::printf("%s: shown %s; util.fm \"%s\"\n", w.row, panel.fileName(panel.activeFile()).c_str(),
+                            panel.fileEditor(1).line(0).c_str());
+                P.eq(w.row, written && stays && panel.fileEditor(0).text().find("NEXT") != std::string::npos
+                                && panel.fileEditor(1).text() == more ? 1 : 0, 1);
+            }
+            {
+                const bool written = begun();
+                host.tick(60);
+                host.press(text.x + 60.0f, text.y + 30.0f);
+                host.moveTo(text.x + 120.0f, text.y + 60.0f, 4);
+                host.tick(150);
+                const bool held = panel.activeFile() == 0;
+                host.moveTo(text.x + 200.0f, text.y + 90.0f, 4);
+                host.release();
+                host.tick(110);
+                const bool stays = panel.activeFile() == 0 && !panel.fileEditor(0).selectedText().empty();
+                host.tick(15);
+                P.eq("typing.drag_is_no_pause", written && held && stays && panel.activeFile() == 1 ? 1 : 0, 1);
+            }
+            setFiles({ { "program.fm", osc }, { "util.fm", util }, { "third.fm", "// third\n" } });
+            host.tick(180);
+            host.click(text.x + 60.0f, text.y + 30.0f);
+            (void)claude(1, more);
+            host.tick(1);
+            P.eq("typing.click_alone_holds_nothing", panel.activeFile(), 1);
 
             setFiles({ { "program.fm", osc }, { "util.fm", util }, { "third.fm", "// third\n" } });
             caretAtEnd();

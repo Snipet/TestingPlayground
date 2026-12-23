@@ -4542,29 +4542,61 @@ namespace playground::ui
         return item >= 0 ? static_cast<DialItem&>(*items_[static_cast<std::size_t>(item)]).model().port() : nullptr;
     }
 
-    uint64_t Panel::heldSlots() const
+    Panel::Hand::Hand(Panel& p) : panel(p)
     {
-        uint64_t slots = guiView_->held();
-        if (gestures_ && (gestures_->dragging() || gestures_->wheeling()))
-            for (int c = 0; c < kMaxControls; ++c)
-                if (const funkgui::ParamPort* p = portOf(c);
-                    p != nullptr && (p == gestures_->dragParam() || p == gestures_->wheelParam()))
-                    slots |= slotBit(c);
-        return slots;
+        for (int c = 0; c < kMaxControls; ++c)
+            if (const funkgui::ParamPort* port = panel.portOf(c))
+                was[static_cast<std::size_t>(c)] = port->value01();
     }
 
-    void Panel::noteHeld()
+    Panel::Hand::~Hand()
     {
-        const uint64_t held = heldSlots();
-        for (int c = 0; c < kMaxControls && held != 0; ++c)
-            if ((held & slotBit(c)) != 0)
-                handed_[static_cast<std::size_t>(c)] = portOf(c)->value01();
+        for (int c = 0; c < kMaxControls; ++c)
+            if (const funkgui::ParamPort* port = panel.portOf(c))
+                if (const float now = port->value01(); now != was[static_cast<std::size_t>(c)])
+                {
+                    panel.handed_[static_cast<std::size_t>(c)] = now;
+                    panel.handedSlots_ |= slotBit(c);
+                }
     }
 
     void Panel::takeLanded()
     {
         if (host_ != nullptr && port_.statusRevision() != seenStatus_)
             refresh(host_->nowSeconds());
+    }
+
+    bool Panel::takeLandedAt(funkgui::Point at)
+    {
+        if (port_.statusRevision() == seenStatus_)
+            return true;
+        const std::string drawn = dialsOf(itemAt(at));
+        takeLanded();
+        return dialsOf(itemAt(at)) == drawn;
+    }
+
+    std::string Panel::dialsOf(int item) const
+    {
+        uint64_t slots = guiView_->writes(item);
+        for (int c = 0; c < kMaxControls && item >= 0; ++c)
+            if (itemOfSlot_[static_cast<std::size_t>(c)] == item)
+                slots |= slotBit(c);
+        std::string names;
+        for (int c = 0; c < kMaxControls; ++c)
+            if (const Control& k = controls_[static_cast<std::size_t>(c)]; (slots & slotBit(c)) != 0 && k.used)
+                names.append(k.name).append(1, ' ');
+        return names;
+    }
+
+    void Panel::followFocus(const std::string& dials)
+    {
+        for (std::size_t i = 0; i < items_.size(); ++i)
+            if (items_[i]->shown() && items_[i]->focusable() && dialsOf(static_cast<int>(i)) == dials)
+            {
+                setFocus(static_cast<int>(i));
+                return;
+            }
+        setFocus(-1);
     }
 
     void Panel::letGo(const Controls& next, const DialCarry& carry)
@@ -4578,12 +4610,13 @@ namespace playground::ui
         }
         if (others == 0)
             return;
-        // Inside the gesture still open, so the host sees one begin and one end (a port's gestures nest).
-        const uint64_t held = heldSlots() & others & carry.slots;
-        for (int c = 0; c < kMaxControls && held != 0; ++c)
+        // A drag's, a burst's or a press's inside its gesture, still open, so the host sees one begin and one end (a
+        // port's gestures nest).
+        const uint64_t hands = std::exchange(handedSlots_, 0) & others & carry.slots;
+        for (int c = 0; c < kMaxControls && hands != 0; ++c)
         {
             const auto i = static_cast<std::size_t>(c);
-            funkgui::ParamPort* p = (held & slotBit(c)) != 0 ? portOf(c) : nullptr;
+            funkgui::ParamPort* p = (hands & slotBit(c)) != 0 ? portOf(c) : nullptr;
             if (p == nullptr || p->value01() != handed_[i] || p->value01() == carry.fromNorm[i])
                 continue;                                // not the hand's, or the carry writes it (or has)
             p->beginGesture();
@@ -6142,7 +6175,14 @@ namespace playground::ui
     bool Panel::typing() const
     {
         return host_ != nullptr && !out_ && focus_ == editorItem_ && !files().irShown()
-            && (host_->nowSeconds() - typedAt_ < kTypingHold || files().renaming() || files().schematic().editing());
+            && (host_->nowSeconds() - typedAt_ < kTypingHold || pressed_ == editorItem_ || files().renaming()
+                || files().schematic().editing());
+    }
+
+    void Panel::keepTyping()
+    {
+        if (typing())
+            typedAt_ = host_->nowSeconds();
     }
 
     // The file a draft showed while the user typed in another, once they pause (Panel.h, "Typing stays").
@@ -6485,6 +6525,7 @@ namespace playground::ui
             if (!own && s.refined)
                 spec.tapTable = 0;                       // the refine reads the panel's fields by its own taps
             ++controlsRevision_;
+            const std::string focused = dialsOf(focus_);
             letGo(cs, own ? s.carry : DialCarry{});      // held on a slot that has another dial now
             for (int c = 0; c < kMaxControls; ++c)
                 if (const int i = itemOfSlot_[static_cast<std::size_t>(c)]; i >= 0)
@@ -6520,6 +6561,8 @@ namespace playground::ui
             panelProgram_ = s.program != 0 ? s.program : port_.program();   // what plays (a refine's too)
             if (!sameDials)
                 layout();
+            if (!focused.empty() && dialsOf(focus_) != focused)
+                followFocus(focused);
             statusChanged = true;
             dirty_ = true;                               // its messages, its dials, its interface
         }
@@ -10106,6 +10149,7 @@ namespace playground::ui
         hasPointer_ = true;
         windowPress_ = false;
         guiBarClick_ = false;
+        typingPress_ = typing();
         // The middle button (FunkGui F1) reaches only an item that takes it (Item::takesButtons: the Schematic view's
         // canvas pans or zooms with it), its drag and release with it; anywhere else, a card included, it does nothing.
         if (e.button == funkgui::Button::middle)
@@ -10196,6 +10240,12 @@ namespace playground::ui
             ++layoutRevision_;                           // the interface's accessibility items moved
             return;
         }
+        if (!takeLandedAt(pointer_))
+        {
+            pressed_ = -1;
+            closingPress_ = true;                        // its double-click ends here too
+            return;
+        }
         pressed_ = itemAt(pointer_);
         // Send (or Stop) clicked leaves the caret in the message box: the button with the focus and no ring would take
         // the next Space or Return as a press (a stop), and the next letters would go to the host. Tabbed to, it keeps
@@ -10213,8 +10263,10 @@ namespace playground::ui
             touched_ = pressed_;
             const uint32_t sent = sends_;
             const bool overlay = pressed_ == editorItem_ && files().overlayAt(pointer_);
-            items_[static_cast<std::size_t>(pressed_)]->pointerDown(e, *gestures_, *host_);
-            noteHeld();
+            {
+                const Hand hand(*this);
+                items_[static_cast<std::size_t>(pressed_)]->pointerDown(e, *gestures_, *host_);
+            }
             if (pressed_ == chatViewItem_)
                 reshowChat();                            // a thinking row opened or closed
             // The press that sent made the button Stop under the pointer: the rest of its click (a double-click's
@@ -10298,8 +10350,8 @@ namespace playground::ui
         takeLanded();
         if (pressed_ >= 0 && gestures_)
         {
+            const Hand hand(*this);
             items_[static_cast<std::size_t>(pressed_)]->pointerDrag(e, *gestures_);
-            noteHeld();
         }
         dirty_ = true;
     }
@@ -10328,7 +10380,12 @@ namespace playground::ui
         }
         takeLanded();
         if (pressed_ >= 0 && gestures_)
+        {
+            const Hand hand(*this);
             items_[static_cast<std::size_t>(pressed_)]->pointerUp(e, *gestures_);
+        }
+        if (typingPress_ && pressed_ == editorItem_)
+            keepTyping();
         pressed_ = -1;
         dirty_ = true;
     }
@@ -10355,10 +10412,13 @@ namespace playground::ui
             afterProjects(true);
             return;
         }
+        if (!takeLandedAt({ e.x, e.y }))
+            return;
         const int i = itemAt({ e.x, e.y });
         if (i >= 0 && gestures_)
         {
             touched_ = i;
+            const Hand hand(*this);
             items_[static_cast<std::size_t>(i)]->doubleClick(e, *gestures_);
         }
         dirty_ = true;
@@ -10402,7 +10462,11 @@ namespace playground::ui
         }
         if (offer_.contains({ e.x, e.y }, width_, height_))
             return true;                                 // its box is its own: nothing behind it turns or scrolls
-        takeLanded();
+        if (!takeLandedAt({ e.x, e.y }) && host_ != nullptr)
+        {
+            burstOver_ = true;
+            burstAt_ = host_->nowSeconds();
+        }
         if (burstOver_ && host_ != nullptr)
         {
             const double now = host_->nowSeconds();
@@ -10431,9 +10495,10 @@ namespace playground::ui
         touched_ = i;
         if (i == chatViewItem_)
             ++chatA11y_;                                 // what the conversation shows moved
-        const bool took = items_[static_cast<std::size_t>(i)]->wheel(e, *gestures_, host_->nowSeconds());
-        noteHeld();
-        return took;
+        if (i == editorItem_)
+            keepTyping();
+        const Hand hand(*this);
+        return items_[static_cast<std::size_t>(i)]->wheel(e, *gestures_, host_->nowSeconds());
     }
 
     bool Panel::magnify(const funkgui::MagnifyEvent& e)
@@ -10446,6 +10511,8 @@ namespace playground::ui
         if (i < 0)
             return false;
         touched_ = i;
+        if (i == editorItem_)
+            keepTyping();
         return items_[static_cast<std::size_t>(i)]->magnify(e);
     }
 
@@ -10541,6 +10608,7 @@ namespace playground::ui
             afterPicker(true);
             return true;
         }
+        keepTyping();                                    // a shortcut in the middle of typing is no pause
         // RUN, from anywhere in the panel; Cmd-S, a new version of the project open.
         if (e.key == funkgui::Key::enter && (e.mods.cmd || e.mods.ctrl))
         {
@@ -10665,8 +10733,13 @@ namespace playground::ui
             ring_ = false;
             return true;
         }
+        const bool focused = focus_ >= 0;
+        takeLanded();
+        if (focused && focus_ < 0)
+            return true;                                 // its dial went with the program before: the key was for it
         if (focus_ < 0 || !gestures_ || !items_[static_cast<std::size_t>(focus_)]->shown())
             return false;                                // an item hidden since it took the focus takes no key
+        const Hand hand(*this);
         return items_[static_cast<std::size_t>(focus_)]->key(e, *gestures_);
     }
 
@@ -10986,9 +11059,28 @@ namespace playground::ui
             afterPicker(true);
             return;
         }
-        for (const auto& item : items_)
-            if (item->shown() && item->a11yAction(id, a, value, *gestures_))
-                break;
+        if (port_.statusRevision() != seenStatus_)       // a dial's id is its slot's: for the dial read there, or nothing
+        {
+            std::vector<funkgui::A11yItem> read;
+            int of = -1;
+            for (std::size_t i = 0; i < items_.size() && of < 0; ++i)
+                if (read.clear(); items_[i]->shown())
+                {
+                    items_[i]->accessibility(read);
+                    if (std::any_of(read.begin(), read.end(), [id](const funkgui::A11yItem& x) { return x.id == id; }))
+                        of = static_cast<int>(i);
+                }
+            const std::string dials = dialsOf(of);
+            takeLanded();
+            if (dialsOf(of) != dials)
+                return;
+        }
+        {
+            const Hand hand(*this);
+            for (const auto& item : items_)
+                if (item->shown() && item->a11yAction(id, a, value, *gestures_))
+                    break;
+        }
         if (id >= kChatA11yBase && id < kChatA11yBase + (1u << 24))
             reshowChat();
         dirty_ = true;

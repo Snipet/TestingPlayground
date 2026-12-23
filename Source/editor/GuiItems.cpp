@@ -1464,16 +1464,6 @@ namespace playground::ui
         end();
     }
 
-    uint64_t PointerSink::held() const noexcept
-    {
-        uint64_t slots = 0;
-        const int of[] = { p_.x, p_.y, p_.down };
-        for (std::size_t k = kX; k <= kDown; ++k)
-            if (of[k] >= 0 && std::find(open_.begin(), open_.end(), port(k)) != open_.end())
-                slots |= slotBit(of[k]);
-        return slots;
-    }
-
     void PointerSink::letGo(uint64_t slots)
     {
         const int of[] = { p_.x, p_.y, p_.down };

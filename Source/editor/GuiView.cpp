@@ -143,21 +143,32 @@ namespace playground::ui
     uint64_t GuiView::padSlots(const GuiXyItem& pad) const
     {
         uint64_t slots = 0;
-        for (int c = 0; c < kMaxControls && pad.dragging(); ++c)
+        for (int c = 0; c < kMaxControls; ++c)
             if (controlItem(c) >= 0 && pad.writes(control(c).value()))
                 slots |= slotBit(c);
         return slots;
     }
 
-    uint64_t GuiView::held() const
+    uint64_t GuiView::writes(int item) const
     {
+        const auto among = [item](const std::vector<int>& of) { return std::find(of.begin(), of.end(), item) != of.end(); };
+        if (item < 0)
+            return 0;
+        if (among(pads_))
+            return padSlots(static_cast<const GuiXyItem&>(*items_[static_cast<std::size_t>(item)]));
         uint64_t slots = 0;
-        for (const int i : pads_)
-            slots |= padSlots(static_cast<const GuiXyItem&>(*items_[static_cast<std::size_t>(i)]));
-        for (const int i : pointers_)
-            slots |= static_cast<const GuiPointerItem&>(*items_[static_cast<std::size_t>(i)]).sink().held();
-        for (const int i : shaders_)
-            slots |= static_cast<const GuiShaderItem&>(*items_[static_cast<std::size_t>(i)]).sink().held();
+        if (const bool pointer = among(pointers_); pointer || among(shaders_))
+        {
+            const Item& it = *items_[static_cast<std::size_t>(item)];
+            const PanelPointer& p = pointer ? static_cast<const GuiPointerItem&>(it).sink().pointer()
+                                            : static_cast<const GuiShaderItem&>(it).sink().pointer();
+            for (const int slot : { p.x, p.y, p.down, p.wheel, p.hover })
+                if (slot >= 0 && slot < kMaxControls)
+                    slots |= slotBit(slot);
+        }
+        for (int c = 0; c < kMaxControls; ++c)
+            if (controlItem(c) == item)
+                slots |= slotBit(c);
         return slots;
     }
 
