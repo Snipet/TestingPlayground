@@ -442,14 +442,16 @@ namespace playground::projectexport
             const auto named = [&](const std::string& json) -> std::optional<projectstore::Project> {
                 if (static_cast<juce::int64>(json.size()) > kMaxFile)
                     return tooMuch();
-                const std::string name = json::parse(str(json))["name"].toString().toStdString();
-                std::optional<projectstore::Project> p = projectstore::fromJson(json, name.empty() ? stem : name, why);
+                std::optional<projectstore::Project> p = projectstore::fromJson(json, stem, why);
+                if (!p)
+                    return p;
+                if (!p->writtenAs.empty())
+                    p->name = projectstore::tidyName(p->writtenAs);   // the name in its JSON, before its file's
                 // Its files as the editor holds them (ChatAgent.h), so that the versions, the draft and the tabs are one
                 // text and an edit elsewhere changes none of them.
-                if (p)
-                    for (auto v = p->versions.rbegin(); v != p->versions.rend(); ++v)
-                        if (const std::string what = asEditorHolds(v->files); held.empty())
-                            held = what;
+                for (auto v = p->versions.rbegin(); v != p->versions.rend(); ++v)
+                    if (const std::string what = asEditorHolds(v->files); held.empty())
+                        held = what;
                 return p;
             };
             if (std::memcmp(b, "FMPK", 4) == 0)
@@ -524,16 +526,24 @@ namespace playground::projectexport
                     return std::nullopt;
                 return juce::String::createStringFromData(data.getData(), static_cast<int>(data.getSize())).toStdString();
             };
-            const std::optional<std::string> manifestText = text(zip.getEntry(at)->filename);
+            juce::MemoryBlock described;
+            (void)readEntry(zip, at, room, described);
             if (room < 0)
                 return tooMuch();
-            juce::var manifest = json::parse(str(manifestText.value_or(std::string())));
+            // In UTF-8, or in UTF-16 when its byte order mark says so (another editor's save); other bytes are no JSON's.
+            const std::string_view written(static_cast<const char*>(described.getData()), described.getSize());
+            if (!isUtf8(written) && !written.starts_with("\xFF\xFE") && !written.starts_with("\xFE\xFF"))
+            {
+                fail(why, label + "'s project.json is damaged (it holds bytes that are no text)");
+                return std::nullopt;
+            }
+            juce::var manifest = json::parse(juce::String::createStringFromData(described.getData(), static_cast<int>(described.getSize())));
             if (!manifest.isObject() || manifest["format"].toString() != kSourceFormat)
             {
                 fail(why, label + "'s project.json is not a project's (or it is damaged)");
                 return std::nullopt;
             }
-            if (static_cast<int>(manifest["version"]) > kSourceVersion)
+            if (json::intOf(manifest["version"]) > kSourceVersion)
             {
                 fail(why, label + " is from a newer version of the plugin");
                 return std::nullopt;
@@ -949,13 +959,14 @@ namespace playground::projectexport
             fail(why, label + "'s bundle.json cannot be read");
             return false;
         }
-        const juce::var m = json::parse(manifestBytes.toString());
+        const std::string_view text(static_cast<const char*>(manifestBytes.getData()), manifestBytes.getSize());
+        const juce::var m = isUtf8(text) ? json::parse(juceText(text)) : juce::var();
         if (!m.isObject() || m["format"].toString() != kBundleFormat)
         {
             fail(why, label + "'s bundle.json is not a bundle's (or it is damaged)");
             return false;
         }
-        if (static_cast<int>(m["version"]) > kBundleVersion)
+        if (json::intOf(m["version"]) > kBundleVersion)
         {
             fail(why, label + " is from a newer version of the plugin");
             return false;

@@ -113,7 +113,7 @@ namespace playground
         Sources headers;
     };
 
-    // The program's files a shader may #include: its .sh files.
+    // The program's files a shader may #include: its .sh files, each under a name a file may have (validFileName).
     Sources shaderHeaders(const Sources& files);
 
     // A shader's file (or a .sh file's) as shaderc reads it: every string literal outside comments and #include lines
@@ -139,7 +139,8 @@ namespace playground
 
     // shaderc on shaderSource(shaderText(body), inputs), with the files it includes (shaderIncludes: the library's
     // and `headers`', each through shaderText) beside it, in a folder of its own under the system's temporary one
-    // (removed after). `file` names the shader in the error's lines.
+    // (removed after). `file` names the shader in the error's lines. An included file whose name is not a file's (a path)
+    // is refused in a note, so nothing is ever written outside that folder.
     ShaderBuild buildShader(const std::string& file, const std::string& body, const std::vector<std::string>& inputs,
                             const ShaderTools& tools, const Sources& headers = {});
 

@@ -30,6 +30,7 @@
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 
 #if !defined(_WIN32)
 #include <dirent.h>
@@ -138,14 +139,20 @@ namespace playground::projectstore
 
         // Every read, change and write of a project's file holds one of these from before its read (above, writeMutex).
         // The folder's lock is waited for half a second at most (a preset or a category is written on the message
-        // thread); a folder that has none is written as if this process were alone.
+        // thread); a folder that has none is written as if this process were alone. The folder is made first, as the
+        // lock is a file in it: two processes' very first saves would both find none, and write over each other.
         class Writing
         {
         public:
             Writing() : one_(writeMutex)
             {
                 if (writingDepth == 0)
-                    folderLock = std::make_unique<files::FileLock>(pathOf(directory().getChildFile(kLockFile)), files::kWaitMs);
+                {
+                    const juce::File dir = directory();
+                    if (!dir.isDirectory())
+                        (void)dir.createDirectory();     // one that cannot be made: write() says so
+                    folderLock = std::make_unique<files::FileLock>(pathOf(dir.getChildFile(kLockFile)), files::kWaitMs);
+                }
                 ++writingDepth;
             }
             ~Writing()
@@ -228,11 +235,8 @@ namespace playground::projectstore
             if (const juce::Array<juce::var>* a = v.getArray())
                 for (const juce::var& d : *a)
                     if (d.isObject())
-                    {
-                        const double value = static_cast<double>(d["value"]);
-                        out.push_back({ d["name"].toString().toStdString(), std::isfinite(value) ? static_cast<float>(value) : 0.0f,
+                        out.push_back({ d["name"].toString().toStdString(), json::floatOf(d["value"]),
                                         d.hasProperty("label") ? d["label"].toString().toStdString() : std::string() });
-                    }
             return out;
         }
 
@@ -259,8 +263,8 @@ namespace playground::projectstore
             if (const juce::Array<juce::var>* a = v.getArray())
                 for (const juce::var& e : *a)
                     if (e.isObject() && out.size() < static_cast<std::size_t>(4 * kMaxControls))
-                        out.push_back({ e["dial"].toString().substring(0, 64).toStdString(), static_cast<int>(e["channel"]),
-                                        e.hasProperty("cc") ? static_cast<int>(e["cc"]) : -1, static_cast<bool>(e["fine"]) });
+                        out.push_back({ e["dial"].toString().substring(0, 64).toStdString(), json::intOf(e["channel"]),
+                                        e.hasProperty("cc") ? json::intOf(e["cc"]) : -1, static_cast<bool>(e["fine"]) });
             return midilearn::tidy(std::move(out));
         }
 
@@ -410,7 +414,8 @@ namespace playground::projectstore
         }
 
         // The project's sample files: each its hash and its bytes as base64; one whose bytes are not its hash's (damaged)
-        // or past a file's cap is left out, and so is what would take the files past kMaxSampleBytes.
+        // or past a file's cap is left out, and so are one no version names (`named`, their hashes) and what would take
+        // the files past kMaxSampleBytes.
         juce::var sampleFilesVar(const std::vector<SampleFile>& files)
         {
             juce::Array<juce::var> out;
@@ -424,7 +429,7 @@ namespace playground::projectstore
             return out;
         }
 
-        std::vector<SampleFile> sampleFilesOf(const juce::var& v)
+        std::vector<SampleFile> sampleFilesOf(const juce::var& v, std::unordered_set<std::string> named)
         {
             std::vector<SampleFile> out;
             std::size_t total = 0;
@@ -432,15 +437,15 @@ namespace playground::projectstore
                 for (const juce::var& e : *a)
                 {
                     juce::MemoryOutputStream bytes;
-                    if (!juce::Base64::convertFromBase64(bytes, e["data"].toString()))
+                    std::string hash = e["hash"].toString().toStdString();
+                    if (named.count(hash) == 0 || !juce::Base64::convertFromBase64(bytes, e["data"].toString()))
                         continue;
-                    SampleFile f{ e["hash"].toString().toStdString(),
-                                  std::string(static_cast<const char*>(bytes.getData()), bytes.getDataSize()) };
+                    SampleFile f{ std::move(hash), std::string(static_cast<const char*>(bytes.getData()), bytes.getDataSize()) };
                     if (f.bytes.size() > assets::kMaxFileBytes || assets::hashOf(f.bytes) != f.hash
-                        || total + f.bytes.size() > kMaxSampleBytes
-                        || std::any_of(out.begin(), out.end(), [&](const SampleFile& o) { return o.hash == f.hash; }))
+                        || total + f.bytes.size() > kMaxSampleBytes)
                         continue;
                     total += f.bytes.size();
+                    named.erase(f.hash);                 // each once
                     out.push_back(std::move(f));
                 }
             return out;
@@ -510,7 +515,7 @@ namespace playground::projectstore
                 fail(why, label + " is not a project (or it is damaged)");
                 return std::nullopt;
             }
-            if (static_cast<int>(root["version"]) > kFormatVersion)
+            if (json::intOf(root["version"]) > kFormatVersion)
             {
                 fail(why, label + " is from a newer version of the plugin");
                 return std::nullopt;
@@ -535,11 +540,11 @@ namespace playground::projectstore
                     if (!v.isObject())
                         continue;
                     Version ver;
-                    ver.number = static_cast<int>(v["number"]);
-                    ver.savedMs = static_cast<int64_t>(static_cast<juce::int64>(v["saved"]));
+                    ver.number = json::intOf(v["number"]);
+                    ver.savedMs = static_cast<int64_t>(json::wholeOf(v["saved"]));
                     ver.note = v["note"].toString().toStdString();
-                    ver.active = static_cast<int>(v["active"]);
-                    ver.files = filesOf(v["files"]);
+                    ver.active = json::intOf(v["active"]);
+                    ver.files = tidyFiles(filesOf(v["files"]));   // their names become paths (a preview's shaders, an export's)
                     ver.dials = dialsOf(v["dials"]);
                     ver.circuits = answersOf(v["circuits"]);
                     ver.midi = midiOf(v["midi"]);
@@ -547,12 +552,22 @@ namespace playground::projectstore
                     if (!ver.files.empty() && ver.number > 0)
                         p.versions.push_back(std::move(ver));
                 }
-            std::sort(p.versions.begin(), p.versions.end(), [](const Version& a, const Version& b) { return a.number < b.number; });
+            // By number, each its own: one a version has already (a damaged file, or one made elsewhere), or one so large that
+            // the saves after it would soon have none to take, becomes the next after the one before it, so that every
+            // version stays, in its order.
+            std::stable_sort(p.versions.begin(), p.versions.end(), [](const Version& a, const Version& b) { return a.number < b.number; });
+            for (int before = 0; Version& ver : p.versions)
+            {
+                if (ver.number <= before || ver.number > 2 * kMostNumber)
+                    ver.number = before + 1;
+                before = ver.number;
+            }
             if (p.versions.empty())
             {
                 fail(why, "\"" + p.name + "\" has no program");
                 return std::nullopt;
             }
+            std::unordered_set<std::string> taken;       // the presets' names, in lower case (sameName)
             if (const juce::Array<juce::var>* presets = root["presets"].getArray())
                 for (const juce::var& v : *presets)
                 {
@@ -560,11 +575,14 @@ namespace playground::projectstore
                         continue;
                     Preset pr;
                     pr.name = tidyName(v["name"].toString().toStdString());
-                    pr.savedMs = static_cast<int64_t>(static_cast<juce::int64>(v["saved"]));
-                    pr.from = static_cast<int>(v["from"]);
+                    pr.savedMs = static_cast<int64_t>(json::wholeOf(v["saved"]));
+                    pr.from = json::intOf(v["from"]);
                     pr.dials = dialsOf(v["dials"]);
                     pr.category = tidyCategory(v["category"].toString().toStdString());   // none in an older file
-                    if (!pr.name.empty() && p.preset(pr.name) == nullptr)
+                    std::string lower = pr.name;
+                    for (char& c : lower)
+                        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                    if (!pr.name.empty() && taken.insert(std::move(lower)).second)
                         p.presets.push_back(std::move(pr));
                 }
             if (const juce::var info = root["info"]; info.isObject())
@@ -577,14 +595,28 @@ namespace playground::projectstore
                 in.genres = stringsOf(info["genres"]);
                 p.info = tidyInfo(std::move(in));
             }
-            p.samples = sampleFilesOf(root["sampleFiles"]);
+            std::unordered_set<std::string> named;
+            for (const Version& ver : p.versions)
+                for (const SampleRef& r : ver.samples)
+                    named.insert(r.hash);
+            p.samples = sampleFilesOf(root["sampleFiles"], std::move(named));
             // When it was made: the file's, else worked out as the next write will set it (ProjectStore.h).
-            p.createdMs = static_cast<int64_t>(static_cast<juce::int64>(root["created"]));
+            p.createdMs = static_cast<int64_t>(json::wholeOf(root["created"]));
             if (p.createdMs <= 0)
                 p.createdMs = p.versions.front().savedMs;
-            p.lastNumber = std::clamp(static_cast<int>(root["lastNumber"]), 0, kMostNumber);
+            p.lastNumber = std::clamp(json::intOf(root["lastNumber"]), 0, kMostNumber);
             sortPresets(p.presets);                      // by name, case aside, whoever wrote the file (their numbers)
             return p;
+        }
+
+        // A project file's text: UTF-8, its byte order mark aside, each byte that is part of no character one mark (juceText),
+        // so that a damaged byte costs its character and never the project or another's accents. Bytes under UTF-16's mark
+        // (another editor's save) as JUCE reads them.
+        juce::String textOf(std::string_view bytes)
+        {
+            if (bytes.starts_with("\xFF\xFE") || bytes.starts_with("\xFE\xFF"))
+                return juce::String::createStringFromData(bytes.data(), static_cast<int>(bytes.size()));
+            return juceText(bytes.starts_with("\xEF\xBB\xBF") ? bytes.substr(3) : bytes);
         }
 
         // The project in `f`. `unread` set when the file is there and cannot be read now (FileReplace.h's missing()):
@@ -604,9 +636,8 @@ namespace playground::projectstore
                 fail(why, "cannot read " + f.getFullPathName().toStdString() + " now: try again");
                 return std::nullopt;
             }
-            const std::string_view bytes = text ? std::string_view(*text) : std::string_view();
-            return parseRoot(json::parse(juce::String::createStringFromData(bytes.data(), static_cast<int>(bytes.size()))),
-                             f.getFileNameWithoutExtension().toStdString(), f.getFileName().toStdString(), why);
+            return parseRoot(json::parse(text ? textOf(*text) : juce::String()), f.getFileNameWithoutExtension().toStdString(),
+                             f.getFileName().toStdString(), why);
         }
 
         // A file's time (ms), size and identity from one look at it (a stat), or false when it is no file. On Windows,
@@ -922,8 +953,8 @@ namespace playground::projectstore
                     v.number = 1;
                     v.savedMs = f.getLastModificationTime().toMilliseconds();
                     v.note = "the preset saved " + juce::Time(v.savedMs).formatted("%Y-%m-%d %H:%M").toStdString();
-                    v.files = filesOf(root["files"]);
-                    v.active = std::clamp(static_cast<int>(root["active"]), 0, std::max(0, static_cast<int>(v.files.size()) - 1));
+                    v.files = tidyFiles(filesOf(root["files"]));
+                    v.active = std::clamp(json::intOf(root["active"]), 0, std::max(0, static_cast<int>(v.files.size()) - 1));
                     v.dials = dialsOf(root["dials"]);
                     if (v.files.empty())
                         continue;
@@ -1939,7 +1970,19 @@ namespace playground::projectstore
             fail(why, "it is too large to be a project");
             return std::nullopt;
         }
-        return parseRoot(json::parse(str(json)), tidyName(name), "\"" + std::string(name) + "\"", why);
+        const std::string label = "\"" + std::string(name) + "\"";
+        if (!isUtf8(json))
+        {
+            fail(why, label + " is damaged: its JSON holds bytes that are no text (UTF-8)");
+            return std::nullopt;
+        }
+        const juce::var root = json::parse(str(json));
+        if (root["versions"].size() > kMaxVersionsTaken || root["presets"].size() > kMaxPresetsTaken)
+        {
+            fail(why, label + " has more versions or presets than a project can");
+            return std::nullopt;
+        }
+        return parseRoot(root, tidyName(name), label, why);
     }
 
     std::optional<std::string> add(Project p, std::string* why)

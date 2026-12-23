@@ -428,12 +428,14 @@ namespace playground
         failure::at("request");
         const juce::String asked = juceText(line);
         const juce::var request = json::parse(asked);
-        if (!request.isObject() && json::tooDeep(asked))
+        if (const json::Bound b = request.isObject() ? json::Bound::within : json::boundOf(asked); b != json::Bound::within)
         {
-            // A call whose arguments nest past Json.h's limit: answered by its id all the same, or the server would wait
+            // A call whose arguments are past Json.h's bounds: answered by its id all the same, or the server would wait
             // its deadline out for a call that never began.
             juce::var refused = replyTo(idAhead(asked));
-            refused.getDynamicObject()->setProperty("error", "the call's arguments are nested too deeply (about 60 levels at most)");
+            refused.getDynamicObject()->setProperty("error", b == json::Bound::tooDeep
+                                                                 ? "the call's arguments are nested too deeply (about 60 levels at most)"
+                                                                 : "the call's arguments hold too many values");
             answer(*client, refused);
             return;
         }

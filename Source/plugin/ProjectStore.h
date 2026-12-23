@@ -83,6 +83,10 @@
 // and every write (saveVersion, savePreset, removePreset, removeVersion, remove, setInfo) refuses one, with why. add()
 // of a project named so takes its own name.
 //
+// Whoever wrote a file, what is read of it is as the editor could have it: a version's files tidied (dsp/Sources.h's
+// tidyFiles: each under a name a file may have, none twice, kMaxFiles at most), since a preview, an export or a git tree
+// makes paths of their names; and its versions' numbers each one's own.
+//
 // A file is written whole beside its place, checked, then renamed over it in one step (FileReplace.h), so whatever fails
 // (a full disk, a crash, a file another program holds) leaves the project as it was, and the write says why. One writer
 // at a time in the folder: a mutex in this process, and between the processes that share it a lock on kLockFile (hidden,
@@ -120,6 +124,8 @@ namespace playground::projectstore
 {
     inline constexpr std::size_t kMaxName = 40;          // characters
     inline constexpr int kMaxVersions = 100;             // a project's, the newest
+    // What a project brought in (an import, a git tree) may have, far above what one has: past it, it is refused.
+    inline constexpr int kMaxVersionsTaken = 1000, kMaxPresetsTaken = 10000;
     inline constexpr const char* kExtension = ".fmproject";
     inline constexpr const char* kLegacyExtension = ".fmpreset";
     inline constexpr const char* kMigratedFolder = "Presets before projects";
@@ -341,12 +347,13 @@ namespace playground::projectstore
     // A version as a caller that must not wait while a project's file is read whole sees it: its files, its dials (with
     // their values' names), its samples by name and hash (never their bytes), its note and when it was saved. From a
     // table of its own, the newest kKeptVersions asked (by the file's path, its time and size, and the number asked), so
-    // the card that shows two sides, and asks for them every frame, finds them there; a file the table does not hold as
-    // it is now goes to `unread`, for the Reader's requestVersions, and `read` is false until it has (its revision then
-    // moves, as for a listing). `number` 0 is the newest. `missing`: no such version in the file (or the file is no
-    // project of this plugin's). None, with why, when there is no project of that name. A factory project's at once,
-    // from the factory set (Factory.h).
-    inline constexpr std::size_t kKeptVersions = 6;
+    // the card that shows two sides, and asks for them every frame, finds them there: more than all the cards open at once
+    // show, since a side put out while a card shows it would be read again and put out another's, without end. A file the
+    // table does not hold as it is now goes to `unread`, for the Reader's requestVersions, and `read` is false until it has
+    // (its revision then moves, as for a listing). `number` 0 is the newest. `missing`: no such version in the file (or the
+    // file is no project of this plugin's). None, with why, when there is no project of that name. A factory project's at
+    // once, from the factory set (Factory.h).
+    inline constexpr std::size_t kKeptVersions = 32;
     struct VersionContent
     {
         int number = 0;                                  // the version's own number (the newest's, for 0 asked)
@@ -474,7 +481,9 @@ namespace playground::projectstore
     std::string nameOfId(std::string_view id);
 
     // A project as the JSON of its file, and back (`name` the project's when the JSON is a file's; nothing, with why, when
-    // it is not a project of this plugin's or it is damaged). For ProjectExport, which clears the id first.
+    // it is not a project of this plugin's, it is damaged (bytes that are no UTF-8 too: a file in the folder is mended
+    // instead, as its user has only that one) or it has more than kMaxVersionsTaken or kMaxPresetsTaken). For
+    // ProjectExport, which clears the id first.
     std::string toJson(const Project& p);
     std::optional<Project> fromJson(const std::string& json, std::string_view name, std::string* why = nullptr);
     // A project added under its name, or, when one has it, "<name> 2", "<name> 3", ...: the name it took, or nothing,

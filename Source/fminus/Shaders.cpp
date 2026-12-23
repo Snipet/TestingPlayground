@@ -1119,15 +1119,28 @@ namespace playground
                         && (tools.bgfxShaderSh.empty() || writeFile(dir / "bgfx_shader.sh", tools.bgfxShaderSh));
             for (const auto& [name, text] : ready.files)
             {
-                // Beside fs.sc, for shaderc's -i: the program's by their names, the library's under funk/.
+                // Beside fs.sc, for shaderc's -i: the program's by their names, the library's under funk/. A name that is
+                // no file's (a path, whoever gave it) is never written, nor one whose place another has (two names equal
+                // but for case, on a disk that ignores it).
+                if (shaderlib::libraryFile(name) == nullptr && !validFileName(name))
+                {
+                    out.error = file + ":1:1: note: the shader cannot be built: \"" + name + "\" cannot be a file's name\n";
+                    break;
+                }
                 const std::filesystem::path to = dir / std::filesystem::path(name);
                 std::error_code made;
                 std::filesystem::create_directories(to.parent_path(), made);
+                if (std::error_code there; std::filesystem::exists(to, there))
+                {
+                    out.error = file + ":1:1: note: the shader cannot be built: another of its files has the name " + name
+                              + " but for case\n";
+                    break;
+                }
                 written = written && !made && writeFile(to, text);
             }
-            if (!written)
+            if (out.error.empty() && !written)
                 out.error = file + ":1:1: note: the shader cannot be built: its files cannot be written\n";
-            else
+            else if (out.error.empty())
             {
                 int status = -1;
                 {
@@ -1425,7 +1438,7 @@ namespace playground
     {
         Sources out;
         for (const SourceFile& f : files)
-            if (f.name.size() > 3 && f.name.compare(f.name.size() - 3, 3, ".sh") == 0)
+            if (f.name.size() > 3 && f.name.compare(f.name.size() - 3, 3, ".sh") == 0 && validFileName(f.name))
                 out.push_back(f);
         return out;
     }

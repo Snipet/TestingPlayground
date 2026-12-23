@@ -204,9 +204,10 @@ place (its `products/<key>.cmake`, and its names in the docs).
   values' names, its samples by name and hash, never their bytes, its note and time) is the Reader's second job
   (`projectstore::versionCached`, `Reader::requestVersions`: a version asked that its table lacks as the file is now is
   read on the Reader's thread, every version of that file asked meanwhile from one read, the listing's entry kept too;
-  the table holds the newest `kKeptVersions`, 6, asked, by the file's path, time and size and the number asked, 0 the
-  newest), which the editor reads through `EditorPort::versionPolled` (`read` false until `projectsRead` moves; a
-  factory project's at once; `missing` for a version or project there is none of) and the editor's own side through
+  the table holds the newest `kKeptVersions`, 32, asked (more than the sides of the cards open at once: one put out
+  while a card shows it would be read again, putting another's out), by the file's path, time and size and the number
+  asked, 0 the newest), which the editor reads through `EditorPort::versionPolled` (`read` false until `projectsRead`
+  moves; a factory project's at once; `missing` for a version or project there is none of) and the editor's own side through
   `editorContent` (the draft, the dials as they are, the samples: no read); `Processor`'s side is
   `plugin/ProcessorVersions.cpp`, the dials said as the panel says them (`dialText` by the program that plays). COMPARE
   reads both sides so, never a project's file on the message thread (plugin.projects VERSION, gui.diff READING); a
@@ -483,7 +484,13 @@ place (its `products/<key>.cmake`, and its names in the docs).
   or a new piece of work on one, keeps that; a probe plants an exception at `failure::at`'s seam (`plant`, `FP_PROBES`
   only). Text a user's file holds is walked without recursion its depth drives, in time linear in its length; JSON from
   outside the plugin (a project's file, an export, a git tree, a download) goes through `json::parse` (`plugin/Json.h`,
-  which refuses it nested past 64), never straight to `juce::JSON::parse`, which recurses with it. What the plugin wrote
+  which refuses it nested past 64, or past its `kMaxValues`, `kMaxMembers` or `kMaxNames`: far above any file of ours),
+  never straight to `juce::JSON::parse`, which recurses with it and takes time in the square of an object's members. What
+  is brought in (an import, a git tree) is refused when it is no UTF-8 or has more presets or versions than
+  `kMaxPresetsTaken`, `kMaxVersionsTaken`; a file already on this machine is mended (`juceText`), never refused for a
+  byte: its user has no other. Every reader of a project gets a version's files as the editor could have them
+  (`tidyFiles`, in ProjectStore's `parseRoot`), since their names become paths; what writes a file under a name it was
+  given (a shader's build, a git tree) refuses one `validFileName` does all the same. What the plugin wrote
   with a tool call's input in it (a chat's file, a copy of a message) is read by `claude::parseOwnJson`, to
   `json::kOwnDepth` (256): such an input may nest 64 on its own, and a chat that did not parse would open empty and be
   written over.

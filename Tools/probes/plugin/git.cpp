@@ -39,7 +39,9 @@
 //            nothing written; README.md and .gitattributes written once; one item a line in project.json, the same bytes in
 //            a process whose LC_NUMERIC writes a decimal comma; a second write removes
 //            what the first listed and the second has not, never a file it did not write nor one the list leaves out;
-//            a path that is a link refused, nothing written; a project.json nested 200,000 deep refused
+//            a path that is a link refused, nothing written; a project.json nested 200,000 deep refused, and so are one with
+//            bytes that are no UTF-8 (an overlong NUL, 200 KB after it) and one of more presets than a project can have; a
+//            dial of 1e39 (past a float) read as 0
 //   LINKS    the links file round-trips; a project renamed on disk keeps its link (by its id); on a full disk (DiskFaults.h)
 //            a link is refused in words and the file as it was; one that is there and does not open is not written over:
 //            the links read stand, and another's is there afterwards
@@ -890,6 +892,23 @@ namespace
                 return path == pt::kManifest ? "{\"format\": \"funk-playground-git\", \"files\": " + std::string(200000, '[') : std::string("// x\n");
             };
             P.eq("tree.nested_refused", !pt::read(nested, &why) && why.find("damaged") != std::string::npos ? 1 : 0, 1);
+            const auto treeWith = [&](const std::string& more) {
+                const std::string kind = pg::product::kIsInstrument ? "instrument" : "effect";
+                return [json = "{\"format\": \"funk-playground-git\", \"version\": 1, \"kind\": \"" + kind + "\", \"name\": \"Far\", \"files\": "
+                               "[\"program.fm\"], " + more + "}"](const std::string& path, std::string*) -> std::optional<std::string> {
+                    return path == pt::kManifest ? json : std::string("// x\n");
+                };
+            };
+            const bool bytes = pt::read(treeWith("\"info\": {\"description\": \"\xC0\x80" + std::string(200000, 'A') + "\"}"), &why).has_value();
+            std::printf("tree: bytes that are no text: %d (%s)\n", bytes ? 1 : 0, why.c_str());
+            P.eq("tree.bytes_refused", !bytes && why.find("damaged") != std::string::npos ? 1 : 0, 1);
+            std::string presets;
+            for (int k = 0; k <= ps::kMaxPresetsTaken; ++k)
+                presets += (k > 0 ? ",{\"name\":\"p" : "{\"name\":\"p") + std::to_string(k) + "\"}";
+            const bool many = pt::read(treeWith("\"presets\": [" + presets + "]"), &why).has_value();
+            P.eq("tree.presets_refused", !many && why.find("more presets") != std::string::npos ? 1 : 0, 1);
+            const std::optional<pt::Tree> far = pt::read(treeWith("\"dials\": [{\"name\": \"a\", \"value\": 1e39}]"), &why);
+            P.eq("tree.dial_finite", far && far->version.dials.size() == 1 && far->version.dials[0].value == 0.0f ? 1 : 0, 1);
         }
 
         // ---- LINKS -------------------------------------------------------------------------------------------------------
