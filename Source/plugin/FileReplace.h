@@ -1,10 +1,10 @@
 // Source/plugin/FileReplace.h: a file written beside its place renamed over it in one step, on every platform, the
 // way every store of the plugin's that another process reads keeps its file (ProjectStore.cpp's projects and view,
 // ProjectLinks.cpp's links, Usage.cpp's usage.json, FactoryStore.cpp's factory.json and its set, UpdateCheck.cpp's
-// app.json, ChatStore.cpp's key and chats), written whole or not at all (writeWhole, write), read so that a file held
-// by another program is not taken for a missing one (readWhole, missing), a lock between processes (FileLock), and, from
-// fminus/Utf8Path.h, the pair that makes a path of UTF-8 text and back (pathOf, utf8Of). JUCE-free, so any of their
-// sides may take it.
+// app.json, GitRecord.cpp's git.json, ChatStore.cpp's key and chats), written whole or not at all (writeWhole, write;
+// ChatStore.cpp's own writePrivate), read so that a file held by another program is not taken for a missing one
+// (readWhole, missing), a lock between processes (FileLock), and, from fminus/Utf8Path.h, the pair that makes a path of
+// UTF-8 text and back (pathOf, utf8Of). JUCE-free, so any of their sides may take it.
 //
 // POSIX: rename(2), which lands whatever reads the old file (a reader keeps the file it opened). Windows: MoveFileExW
 // with MOVEFILE_REPLACE_EXISTING, which fails while another handle holds the old file without sharing its deletion, as

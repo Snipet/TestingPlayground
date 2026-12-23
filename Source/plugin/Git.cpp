@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -16,6 +17,7 @@
 #include <optional>
 #include <random>
 #include <sstream>
+#include <thread>
 
 namespace playground::git
 {
@@ -173,13 +175,16 @@ namespace playground::git
             r.timeoutMs = network ? c.networkMs : c.localMs;
             r.cancel = c.cancel;
             r.outLimit = c.outLimit;
-            // The index's lock: one this git left behind, ended by force, would fail every later call there.
+            // The index's lock: one this git left behind, ended by force, would fail every later call there. Tried again for a
+            // moment while it does not go: on Windows a process that is ending, or a scanner, may still hold it open.
             std::error_code ec;
             const fs::path lock = c.folder.empty() ? fs::path() : files::pathOf(c.folder) / ".git" / "index.lock";
             const bool lockedBefore = !lock.empty() && fs::exists(fs::symlink_status(lock, ec));
             const run::Result res = run::run(r);
             if (res.forced && !lock.empty() && !lockedBefore)
-                fs::remove(lock, ec);
+                for (const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(files::kWaitMs);
+                     !fs::remove(lock, ec) && ec && std::chrono::steady_clock::now() < until;)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(files::kRetryMs));
             return outcomeOf(res, args.empty() ? std::string() : args.front(), r.timeoutMs);
         }
 

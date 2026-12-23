@@ -14,7 +14,7 @@
 //             kept beside as usage.json.bad and a new ledger begins (a second one as usage.json.bad.2, a Reset's as
 //             .bad.3, the ones before as they were); the file 0600 (POSIX); a model named with a backslash and a quote
 //             (a local server's file path) reads back as itself, the other rows with it; a file that is there and does
-//             not open (DiskFaults.h): the flush refused, its counts kept for the next, the old rows there
+//             not open, and a full disk (DiskFaults.h): the flush refused, its counts kept for the next, the old rows there
 //   FOLDER    the process's ledger under a folder named in Greek and CJK: usage.json in that very folder (as juce::File
 //             finds it), its counts read back
 //   GOES      an agent that goes while the ledger throws (planted, fminus/Failure.h): the exception stays inside, the
@@ -379,6 +379,27 @@ PROBE(plugin, usage)
         {
             probe::skip(P, "file.unreadable_not_replaced", no);
             probe::skip(P, "file.unreadable_then_added", no);
+        }
+        if (const std::string no = probe::noFullDisk(); no.empty())
+        {
+            const std::string was = fileText(file);
+            const std::size_t kept = usage::read(file).size();
+            a.add({ day, "openai", "gpt-full", false }, c);
+            bool flushed = true;
+            {
+                const probe::FullDisk full(100);
+                flushed = a.flush(day);
+            }
+            bool temp = false;
+            for (const auto& e : fs::directory_iterator(file.parent_path()))
+                temp = temp || (has(e.path().filename().string(), "usage-two.json.") && e.path().extension() == ".tmp");
+            P.eq("file.full_disk_kept", !flushed && was.size() > 100 && fileText(file) == was && a.pending() && !temp ? 1 : 0, 1);
+            P.eq("file.full_disk_then_added", a.flush(day) && usage::read(file).size() == kept + 1 ? 1 : 0, 1);
+        }
+        else
+        {
+            probe::skip(P, "file.full_disk_kept", no);
+            probe::skip(P, "file.full_disk_then_added", no);
         }
     }
 

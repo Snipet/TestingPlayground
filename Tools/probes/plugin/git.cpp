@@ -82,7 +82,9 @@
 //   HELD     a colleague's commit (its .gitattributes changing no line end) with CR LF in program.fm, CR LF and a
 //            comment outside ASCII in lib.fm and a netlist in Latin-1 (a value's micro sign, one byte): pulled as the
 //            editor holds them, the words naming each; a version that changes program.fm alone notes that file alone and
-//            pushes, the other two at the remote the colleague's bytes; one that changes lib.fm writes it
+//            pushes, the other two at the remote the colleague's bytes; one that changes lib.fm writes it; a pull whose
+//            link was not kept (the links file as it was before it): the version saved over what it brought is known by
+//            its texts as the editor holds the commit's, and pushes with none added
 //   UTF8     a store folder (and its remote) named in Greek and CJK, outside ASCII and Windows-1252: Connect, Push,
 //            the links file written and read back, Add from Git on a second store, Pull; each working folder and file
 //            where a UTF-8 path says (project and sample names are ASCII: validFileName, tidyName)
@@ -90,6 +92,10 @@
 //            link run no git (a git that leaves a marker); a pull opens the new version when the project is open and
 //            unedited, and leaves it in the list when it is edited; a chosen git that is no git: the job says so; an
 //            exception planted in the job (fminus/Failure.h): failed in its words, and the next press runs
+//   REMEMBER the git chosen and found kept for this computer, both products (plugin/GitRecord.h): a new launch and the
+//            other product show it with nothing run; a record that is there and does not open, or a full disk
+//            (DiskFaults.h): a choice refused in words, the record as it was; a choice forgotten; one that is no git, and
+//            a git found before that is gone, said and remembered as said; an older build's choice taken over once
 #include "CommaLocale.h"
 #include "DiskFaults.h"
 #include "EnvPath.h"
@@ -1337,6 +1343,33 @@ namespace
             mine[1].text += "// lib 3\n";
             ps::saveVersion("Held", mine, 0, dials);
             P.eq("held.edited_goes", gp::push(env, "Held").ok && atRemote("lib.fm") == mine[1].text ? 1 : 0, 1);
+
+            // A pull whose link was not kept (the process ended there, or the links file could not be written just then).
+            const fs::path cutRemote = bareRemote("held-cut.git");
+            ps::saveVersion("Held Cut", { { "program.fm", "// cut\n" }, { "lib.fm", "// lib\n" } }, 0, dials);
+            gp::connect(env, "Held Cut", fileUrl(cutRemote), "main");
+            const fs::path cutColleague = root / "held-cut-colleague";
+            pg::git::clone(context(root), fileUrl(cutRemote), cutColleague.string(), "main");
+            const std::string micro = "// 10 \xC2\xB5" "F\n";
+            writeFile(cutColleague / "lib.fm", micro);
+            pg::git::commitAll(context(cutColleague), "By a colleague", 0, {});
+            pg::git::push(context(cutColleague), "origin", "main");
+            const std::string linksBefore = readFile(storeA / ps::kLinksFile);
+            const bool came = gp::pull(env, "Held Cut").ok;
+            writeFile(storeA / ps::kLinksFile, linksBefore);
+            use(storeB);                                     // read back from the file: another store's is held meanwhile
+            (void)ps::links();
+            use(storeA);
+            const pg::Sources over{ { "program.fm", "// cut\n// mine\n" }, { "lib.fm", "// 10 ?F\n" } };
+            ps::saveVersion("Held Cut", over, 0, dials);
+            const gp::Outcome cut = gp::push(env, "Held Cut");
+            p = ps::load("Held Cut");
+            std::printf("held: over a pull cut off: \"%s\", version %d\n", cut.words.c_str(), p ? p->latest().number : 0);
+            std::string libThere, programThere;
+            pg::git::show(context(cutRemote), "main", "lib.fm", libThere);
+            pg::git::show(context(cutRemote), "main", "program.fm", programThere);
+            P.eq("held.cut_off_none_added", came && cut.ok && p && p->latest().number == 3 && p->latest().files == over ? 1 : 0, 1);
+            P.eq("held.cut_off_pushed", libThere == micro && programThere == over[0].text ? 1 : 0, 1);
         }
 
         keptRows(P, root, found);
@@ -1640,6 +1673,24 @@ namespace
         }
         else
             probe::skip(P, "remember.unreadable_not_replaced", no);
+        // ... and on a full disk, with nothing left beside it.
+        if (const std::string no = probe::noFullDisk(); no.empty())
+        {
+            const fs::path record = shared / pathOf(pg::gitrecord::kFile);
+            const std::string was = readFile(record);
+            std::string why;
+            bool written = true;
+            {
+                const probe::FullDisk full(10);
+                written = pg::gitrecord::setChosen("/somewhere/else/git", &why);
+            }
+            bool temp = false;
+            for (const auto& e : fs::directory_iterator(shared, ec))
+                temp = temp || e.path().extension() == ".tmp";
+            P.eq("remember.full_disk_kept", !written && !why.empty() && !was.empty() && readFile(record) == was && !temp ? 1 : 0, 1);
+        }
+        else
+            probe::skip(P, "remember.full_disk_kept", no);
         // Use the one found: the choice forgotten, and what was found under it; the look after finds git itself.
         {
             pg::Processor proc;

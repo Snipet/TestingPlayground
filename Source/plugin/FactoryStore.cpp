@@ -491,13 +491,7 @@ namespace playground::factorystore
             fs::create_directories(p.parent_path(), ec);
             const std::string tag = juce::Uuid().toString().substring(0, 12).toStdString();
             const fs::path temp = p.parent_path() / pathOf(p.filename().string() + "." + tag + ".tmp");
-            bool written = false;
-            {
-                std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-                out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-                out.close();
-                written = static_cast<bool>(out);
-            }
+            const bool written = files::writeWhole(temp, bytes);   // FileReplace.h: whole, and on the disk
             const bool moved = written && files::replace(temp, p, ec);   // FileReplace.h: a reader on Windows waited out
             if (!written || !moved)                  // the helper's answer, never ec
             {

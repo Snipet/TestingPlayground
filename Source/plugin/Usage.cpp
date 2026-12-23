@@ -14,7 +14,6 @@
 #include <chrono>
 #include <cmath>
 #include <ctime>
-#include <fstream>
 #include <map>
 #include <system_error>
 #include <thread>
@@ -337,13 +336,8 @@ namespace playground::usage
             fs::create_directories(p.parent_path(), ec);
             const std::string tag = juce::Uuid().toString().substring(0, 12).toStdString();
             const fs::path temp = p.parent_path() / (p.filename().string() + "." + tag + ".tmp");
-            bool written = false, moved = false;
-            {
-                std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-                out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-                out.close();
-                written = static_cast<bool>(out);
-            }
+            const bool written = files::writeWhole(temp, bytes);   // FileReplace.h: whole, and on the disk
+            bool moved = false;
             if (written)
             {
                 fs::permissions(temp, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace, ec);

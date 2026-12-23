@@ -47,11 +47,13 @@
 //
 // One folder, one instance: start() locks it (.fmsync-lock: flock, released when the process ends), and a folder
 // another instance holds is passed over for "<name> 2", "<name> 3", ... (one that cannot be locked at all is an
-// error); one that went away with its disk is locked again when it is back, and left alone while another instance has
-// it; the manifest lets a folder edited while no instance synced it be taken back three-way when one starts again
-// (an edit in the folder lands, an edit on both sides is a conflict). The folder is the instance's: a project opened,
-// a state loaded or an example started change the draft, and the folder follows as for any edit of the plugin's (a
-// save in the folder the sync has not taken by then is a conflict, never lost).
+// error); the manifest lets a folder edited while no instance synced it be taken back three-way when one starts again
+// (an edit in the folder lands, an edit on both sides is a conflict). A folder that went away with its disk is locked
+// again when it is back (relock), its manifest read as at a start: another instance may have had it meanwhile. Without
+// the lock nothing is written there, by a pass, a conflict settled or stop(): it is another instance's until that one
+// lets it go, or it cannot be had at all. The folder is the instance's: a project opened, a state loaded or an example
+// started change the draft, and the folder follows as for any edit of the plugin's (a save in the folder the sync has
+// not taken by then is a conflict, never lost).
 #pragma once
 
 #include "plugin/EditorPort.h"
@@ -105,7 +107,8 @@ namespace playground
         bool start(const std::filesystem::path& root, const std::string& name, double now, std::string& why);
         // Stop: what the plugin changed and the folder did not is written first (unless `flush` is false: start()'s,
         // which leaves the folder it leaves as it was, a state loaded with another folder's name having brought files
-        // that are not that folder's); the folder stays as it is.
+        // that are not that folder's); the folder stays as it is. Nothing is written to a folder that is away or
+        // another instance's by now.
         void stop(bool flush = true);
         bool on() const noexcept { return on_; }
         const std::string& name() const noexcept { return name_; }
@@ -118,9 +121,9 @@ namespace playground
 
         // A conflict settled: `keepPlugin`, the draft's text is written to the folder (the folder's file kept whole in
         // .conflicts/); else the folder's lands in the draft (the draft's kept there). False, with why, when `file`
-        // is in no conflict, the draft moved meanwhile (try again), the side not kept could not be kept aside, the
-        // folder's file could not be written or removed, or the folder's is to be kept but cannot be taken (over
-        // kMaxBytes, no text, unreadable: never taken as a deletion).
+        // is in no conflict, the folder is away or another instance's by now, the draft moved meanwhile (try again), the
+        // side not kept could not be kept aside, the folder's file could not be written or removed, or the folder's is to
+        // be kept but cannot be taken (over kMaxBytes, no text, unreadable: never taken as a deletion).
         bool resolve(const std::string& file, bool keepPlugin, double now, std::string& why);
 
         void setRunOnSave(bool on);
@@ -169,7 +172,10 @@ namespace playground
         };
         Lock lock(const std::filesystem::path& dir, std::string& why);
         void unlock();
-        void loadManifest();
+        // The lock, taken again when it went with a folder that could not be made again (look: its disk away), and with it
+        // what the folder says was last agreed on there. Not Lock::mine: why, in words, and nothing may be written.
+        Lock relock(std::string& why);
+        void loadManifest();                          // the bases and the copies, as the folder's manifest has them
         void saveManifest();
         void setBase(const std::string& name, uint64_t hash);   // both sides agree on `name` now, here
         void dropBase(const std::string& name);

@@ -23,7 +23,8 @@
 //   LOAD      a check made over an app.json it wrote reads its answer, latest, checkedMs and skipped, and asks nothing
 //   LOCK      two checks writing one app.json at once (one the answer, the other skipped), with a field neither knows
 //             (What's new's "seen"): neither's write is lost, the unknown field kept; an app.json that is there and does
-//             not open (DiskFaults.h) is not written over: the change waits for the next write, every field kept
+//             not open, or on a full disk (DiskFaults.h), is not written over: the change waits for the next write, every
+//             field kept; and so for factory.json's answer on a full disk
 //   PRICES    a good reply's prices handed to the usage ledger (usage::pricesInUse), its rows as the table takes them
 //             (the cache's defaults, a row without a price left out); an older table not taken
 //   LEDGER    end to end, the check to the Usage page (package 09's refresh): a ledger seeded with a model's requests,
@@ -610,6 +611,50 @@ PROBE(plugin, updates)
         }
         else
             probe::skip(P, "lock.unreadable_not_replaced", no);
+        if (const std::string no = probe::noFullDisk(); no.empty())
+        {
+            const juce::File file = h.getChildFile("app.json"), answerFile = h.getChildFile("factory.json");
+            const auto temporaries = [&h] { return h.findChildFiles(juce::File::findFiles, false, "*.tmp").size(); };
+            const juce::String was = file.loadFileAsString();
+            {
+                const probe::FullDisk full(4);
+                b->skip("0.7.0");
+                (void)settle(*b);
+            }
+            const bool same = file.loadFileAsString() == was && temporaries() == 0;
+            b->setSeen("0.3.0");
+            (void)settle(*b);
+            const juce::var now = appJson(h);
+            P.eq("lock.full_disk_not_replaced", same && now["skipped"].toString() == "0.7.0" && now["seen"].toString() == "0.3.0"
+                                                    && static_cast<int>(now["future"]["a"]) == 1 ? 1 : 0, 1);
+
+            pg::factorystore::Config fc = pg::factorystore::processConfig();
+            fc.folder = h.getChildFile("Factory").getFullPathName().toStdString();
+            fc.answerFile = answerFile.getFullPathName().toStdString();
+            fc.transport = s;
+            fc.off = true;                               // nothing fetched: the answer's file alone
+            pg::factorystore::Store store(fc);
+            store.start();
+            const auto idle = [&] { (void)waitFor([&] { return store.idle(); }); };
+            store.setAnswer(pg::factorystore::Answer::yes);
+            idle();
+            const juce::String yes = answerFile.loadFileAsString();
+            {
+                const probe::FullDisk full(4);
+                store.setAnswer(pg::factorystore::Answer::no);
+                idle();
+            }
+            const bool kept = answerFile.loadFileAsString() == yes && !store.answerWritten() && temporaries() == 0;
+            store.setAnswer(pg::factorystore::Answer::no);   // the next write takes it
+            idle();
+            P.eq("lock.full_disk_factory", yes.contains("yes") && kept && store.answerWritten()
+                                               && answerFile.loadFileAsString().contains("no") ? 1 : 0, 1);
+        }
+        else
+        {
+            probe::skip(P, "lock.full_disk_not_replaced", no);
+            probe::skip(P, "lock.full_disk_factory", no);
+        }
     }
 
     // ---- PRICES --------------------------------------------------------------------------------------------------------

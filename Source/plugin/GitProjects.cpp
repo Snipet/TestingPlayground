@@ -3,6 +3,7 @@
 
 #include "plugin/FileReplace.h"
 
+#include "plugin/ChatAgent.h"
 #include "plugin/EditorPort.h"
 #include "plugin/ProjectTree.h"
 
@@ -622,6 +623,16 @@ namespace playground::gitprojects
             keepLink(c, link);
         }
 
+        // Whether a commit's file, `there`, is a version's file as projecttree::write leaves it: the same bytes, or a program
+        // file's text but for what the editor does not hold.
+        bool leftAs(const projecttree::File& f, std::string there)
+        {
+            if (there == f.bytes)
+                return true;
+            const bool program = f.path != projecttree::kManifest && f.path.rfind("samples/", 0) != 0;
+            return program && !asEditorHolds(there).empty() && there == f.bytes;
+        }
+
         // Commits in the folder this project has not: the user's (a merge, an edit, a git pull made there), or a pull's whose
         // saving as a version was cut off. The versions to commit next would undo them with no word, so they are taken in
         // first. When they changed none of the project's files, or a version still to commit has each as they do, the link's
@@ -676,7 +687,7 @@ namespace playground::gitprojects
                 if (std::all_of(paths.begin(), paths.end(), [&](const std::string& path) {
                         const auto f = std::find_if(files.begin(), files.end(), [&](const projecttree::File& x) { return x.path == path; });
                         const std::optional<std::string> bytes = there(path, nullptr);
-                        return f == files.end() ? !bytes.has_value() : bytes.has_value() && *bytes == f->bytes;
+                        return f == files.end() ? !bytes.has_value() : bytes.has_value() && leftAs(*f, *bytes);
                     }))
                     in = v.number;
             }

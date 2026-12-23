@@ -235,6 +235,40 @@ namespace playground
         lockFd_ = -1;
     }
 
+    FolderSync::Lock FolderSync::relock(std::string& why)
+    {
+#if !defined(_WIN32)
+        // The lock is on the file, not on its name: one removed (the folder deleted, or its dot files cleaned away) is no
+        // longer what another instance finds there. (Windows removes no file that is open.)
+        if (lockFd_ >= 0)
+        {
+            struct stat held{}, there{};
+            const bool none = ::stat((folder_ / kLock).c_str(), &there) != 0;
+            if (none ? errno == ENOENT || errno == ENOTDIR
+                     : ::fstat(lockFd_, &held) == 0 && (held.st_ino != there.st_ino || held.st_dev != there.st_dev))
+                unlock();
+        }
+#endif
+        if (lockFd_ >= 0)
+            return Lock::mine;
+        std::string ignored;
+        const Lock got = lock(folder_, ignored);
+        if (got != Lock::mine)
+        {
+            why = got == Lock::held ? "another instance is using the folder" : "the folder could not be read";
+            return got;
+        }
+        // As start() begins: what the folder holds was agreed on before it went, or by the instance that had it
+        // meanwhile. A conflict that still is one is found again at the next look.
+        seen_.clear();
+        if (!conflicts_.empty())
+            bump();
+        conflicts_.clear();
+        loadManifest();
+        writeExtras();
+        return got;
+    }
+
     bool FolderSync::start(const fs::path& root, const std::string& name, double now, std::string& why)
     {
         stop(false);
@@ -280,9 +314,6 @@ namespace playground
             name_ = candidate;
             folder_ = dir;
             on_ = true;
-            base_.clear();
-            unmet_.clear();
-            copies_.clear();
             seen_.clear();
             listing_.clear();
             conflicts_.clear();
@@ -314,9 +345,13 @@ namespace playground
     {
         if (!on_)
             return;
+        // Only under the lock: a folder that went with its disk and is back, not looked at since, is locked again to be
+        // written to; one another instance took meanwhile is left as that one has it, its manifest too.
+        std::string ignored;
+        const bool mine = flush ? relock(ignored) == Lock::mine : lockFd_ >= 0;
         // The plugin's changes the folder has not had: written now, whatever the draft's rest (the folder's own
         // changes not taken by now stay in the folder, which is what it holds).
-        if (flush && plugin_.draft)
+        if (flush && mine && plugin_.draft)
         {
             const Draft d = plugin_.draft();
             std::map<std::string, Stat> l;
@@ -327,7 +362,8 @@ namespace playground
                 decide(0.0, d, true, true);
             }
         }
-        saveManifest();
+        if (mine)
+            saveManifest();
         if (watch_)
             watch_->stop();
         watch_.reset();
@@ -350,6 +386,9 @@ namespace playground
 
     void FolderSync::loadManifest()
     {
+        base_.clear();
+        unmet_.clear();
+        copies_.clear();
         std::ifstream in(folder_ / kManifest, std::ios::binary);
         std::string line;
         if (!in || !std::getline(in, line) || line.rfind("fmsync 1", 0) != 0)
@@ -497,20 +536,13 @@ namespace playground
         {
             // The folder went (deleted, moved): made again, with every file the plugin's.
             fs::create_directories(folder_, ec);
-            unlock();
-            std::string ignored;
-            (void)lock(folder_, ignored);
-            base_.clear();
-            unmet_.clear();
-            copies_.clear();
-            seen_.clear();
+            unlock();                                    // the lock went with it: taken again below
             manifestDirty_ = true;
-            writeExtras();
             if (fs::is_directory(folder_, ec))           // else away with the disk it is on: said below
                 note("the folder was gone: made again", now);
         }
         // Left alone until a later look, with why.
-        const auto rest = [&](const char* words) {
+        const auto rest = [&](const std::string& words) {
             std::vector<std::string> said{ words };
             if (conditions_ != said)
             {
@@ -521,10 +553,9 @@ namespace playground
             nextLook_ = now + kPollSeconds;
             return false;
         };
-        // The lock went with a folder that could not be made again (its disk away): taken again now that there is one,
-        // unless another instance took the folder meanwhile, whose it is until that one lets it go.
-        if (std::string ignored; lockFd_ < 0 && lock(folder_, ignored) == Lock::held)
-            return rest("another instance is using the folder");
+        // Never without the lock: a folder still away, one another instance took meanwhile, one that cannot be locked.
+        if (std::string why; relock(why) != Lock::mine)
+            return rest(why);
         std::map<std::string, Stat> l;
         // No descriptor left, a disk away for a moment: never an empty folder. Its files are what they were until it is
         // read again, and has held still again.
@@ -1168,6 +1199,14 @@ namespace playground
         if (!on_ || conflicts_.count(file) == 0)
         {
             why = file + " is in no conflict";
+            return false;
+        }
+        const bool away = lockFd_ < 0;
+        if (relock(why) != Lock::mine)                   // away with its disk, or another instance's by now
+            return false;
+        if (away)                                        // what it holds now, nobody has looked at
+        {
+            why = "the folder has just come back: choose again";
             return false;
         }
         const Draft d = plugin_.draft();

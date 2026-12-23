@@ -13,8 +13,8 @@
 //            saved together, still one); with run on save it runs
 //   ATOMIC   a save that renames a temporary file over the file lands; a save in JetBrains' steps (the file moved
 //            aside, the new one renamed in) lands once, and the draft never loses the file meanwhile (both of the old
-//            file's size and, but on Windows, given its time back: only the file's identity tells them, as within one
-//            tick of a file clock); a save written in two parts lands whole, never the half
+//            file's size and, but on Windows (skipped), given its time back: only the file's identity tells them, as
+//            within one tick of a file clock); a save written in two parts lands whole, never the half
 //   SWAP     an editor's swap, backup and lock files (.x.swp, x~, #x#, .#x, 4913, x.crswap) are never taken
 //   FOLDER   a new file there is appended to the draft; renamed, it keeps its place (its tab still shown); deleted,
 //            it goes; the program deleted there is written back (a note says so), renamed there it is renamed in the
@@ -31,7 +31,8 @@
 //            written again (the text kept in .conflicts/) and never taken; the library file then added in the plugin:
 //            the folder's own, writable
 //   MANY     a second sync of the same name takes "<name> 2"; once the first stops, the name is free again; a folder
-//            that cannot be locked at all is an error in words, no other name tried and no folder left behind
+//            that cannot be locked at all is an error in words, no other name tried and (POSIX: no descriptor left) no
+//            folder left behind
 //   RESTART  an edit made in the folder while nothing synced lands when it starts again (the manifest's base); an edit
 //            on both sides meanwhile is a conflict
 //   OLDER    a draft older than the folder's work started on it (a session opened again after a crash): the folder
@@ -54,10 +55,17 @@
 //            the disk will not let be written again is kept aside once, whatever it holds
 //   UNREAD   (POSIX: no descriptor left) a folder that cannot be listed is no empty one: the draft untouched, a note
 //            until it can be, and a save then lands; it is looked at every kPollSeconds, an edit waiting or not, and one
-//            away with no place to make it again is said once; back, it is locked again, and left alone while another
-//            instance has it
+//            away with no place to make it again is said once, no conflict in it settled meanwhile; back, it is locked
+//            again and its manifest read as at a start: a file edited and one closed while it was away are the plugin's
+//            changes, what the folder held of them in .conflicts/, nothing taken nor run, and a conflict one still;
+//            stopped before the first look after, the edit is written there all the same, and the next start finds both
+//            sides agreed. While an instance of another program has it, it is left alone: its files, its manifest and that
+//            one's draft as they are, whether this one looks, is asked to settle a conflict (refused), starts elsewhere or
+//            stops; let go by that one, it is this one's program again, that one's files in .conflicts/ and none in this
+//            draft. One back that cannot be locked: nothing written there nor kept aside, however often the draft changes,
+//            until it can be
 //   LOCKED   a file the plugin deletes that the folder cannot let go of never comes back into the draft; it is noted, and
-//            removed once it can be
+//            removed once it can be (skipped as root, who removes what it likes)
 //   WATCH    macOS, FSEvents: a save lands well before the look kept for a missed event (kWatchedSeconds); elsewhere
 //            no watcher: a save lands at the first look kPollSeconds after the last, once it has held still, never sooner
 //   PORT     the processor: off at first; on, a folder under the projects' Folders/ (the path shown from ~), the
@@ -94,6 +102,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <string>
 #include <thread>
 #include <vector>
@@ -316,6 +325,215 @@ namespace
                  + "\n    void process(float* restrict left, float* restrict right, int n) {}\n};\n";
     }
     const char* kLib = "float twice(float x) { return x * 2.0f; }\n";
+
+#if !defined(_WIN32)
+    // The folder's files by their path in it, each one's text: the sync's own and .conflicts/ too.
+    std::map<std::string, std::string> filesOf(const fs::path& dir)
+    {
+        std::error_code ec;
+        std::map<std::string, std::string> out;
+        for (fs::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
+        {
+            std::error_code e2;
+            if (it->is_regular_file(e2))
+                out[it->path().lexically_relative(dir).generic_string()] = readFile(it->path());
+        }
+        return out;
+    }
+    // A folder away with the disk it is on: the folder it is in renamed, a file in its place, so that none can be made
+    // there; then back. (Windows renames no folder that a file, the lock, is open in.)
+    struct Disk
+    {
+        fs::path home, away;
+        void goes() const
+        {
+            std::error_code ec;
+            fs::rename(home, away, ec);
+            writeFile(home, "");
+        }
+        void comes() const
+        {
+            std::error_code ec;
+            fs::remove(home, ec);
+            fs::rename(away, home, ec);
+        }
+    };
+
+    // UNREAD's rows of a folder that is back: its lock and its manifest taken again, or neither.
+    void awayRows(funkgui::test::Probe& P, const Disk& disk, double& t)
+    {
+        std::string why;
+        std::error_code ec;
+
+        // Back with nobody there meanwhile: what the plugin did while it was away is the plugin's, by the manifest.
+        {
+            const fs::path own = disk.home / "Own";
+            const std::string edited = program("float o = 2.0f;"), later = program("float o = 3.0f;");
+            Fake o;
+            o.draft.files = { { "program.fm", program("float o = 1.0f;") }, { "both.fm", "// both\n" }, { "gone.fm", "// gone\n" } };
+            const std::string old = o.draft.files[0].text;
+            {
+                pg::FolderSync s2(o.plugin());
+                s2.setRunOnSave(true);
+                (void)s2.start(disk.home, "Own", t, why);
+                passFor(s2, t, 0.8);
+                o.set("both.fm", "// both, typed\n");       // a conflict it goes away with
+                writeFile(own / "both.fm", "// both, saved\n");
+                passFor(s2, t, 0.8);
+                disk.goes();
+                passFor(s2, t, 0.8);
+                const pg::Draft held = o.draft;
+                std::string plugins, folders;
+                const bool settled = s2.resolve("both.fm", true, t, plugins) || s2.resolve("both.fm", false, t, folders);
+                P.eq("unread.away_not_settled", !settled && plugins == "the folder could not be read" && folders == plugins
+                                                    && o.draft == held && s2.state("").conflicts.size() == 1u ? 1 : 0, 1);
+                o.set("program.fm", edited);
+                o.draft.files.pop_back();                   // gone.fm's tab closed
+                passFor(s2, t, 0.8);
+                disk.comes();
+                passFor(s2, t, 2.0);
+                P.eq("unread.back_edit_written", readFile(own / "program.fm") == edited && *o.text("program.fm") == edited ? 1 : 0, 1);
+                P.eq("unread.back_closed_stays", o.index("gone.fm") < 0 && !there(own / "gone.fm") ? 1 : 0, 1);
+                P.eq("unread.back_nothing_taken", o.writes == 0 && o.runs == 0 ? 1 : 0, 1);
+                P.eq("unread.back_kept_aside", asideCount(own) == 2 && keptAside(own, old) && keptAside(own, "// gone\n") ? 1 : 0, 1);
+                const std::vector<std::string> both{ "both.fm" };
+                P.eq("unread.back_conflict_still", s2.state("").conflicts == both && readFile(own / "both.fm") == "// both, saved\n"
+                                                       && *o.text("both.fm") == "// both, typed\n" ? 1 : 0, 1);
+                // Away again, and stopped as soon as it is back, before a look.
+                disk.goes();
+                passFor(s2, t, 0.8);
+                o.set("program.fm", later);
+                disk.comes();
+                s2.stop();
+            }
+            P.eq("unread.back_stop_writes", readFile(own / "program.fm") == later && keptAside(own, edited) && asideCount(own) == 3
+                                                && readFile(own / "both.fm") == "// both, saved\n" ? 1 : 0, 1);
+            pg::FolderSync again(o.plugin());
+            (void)again.start(disk.home, "Own", t, why);
+            passFor(again, t, 0.8);
+            const pg::FolderState st = again.state("");
+            P.eq("unread.back_stop_agreed", st.conflicts == std::vector<std::string>{ "both.fm" } && st.notes.empty() && asideCount(own) == 3
+                                                && readFile(own / "program.fm") == later && o.writes == 0 ? 1 : 0, 1);
+        }
+
+        // Back while an instance of another program has it, a conflict of this one's left from before. `theirs` has a
+        // host.fm of its own and lacks this one's files.
+        const std::string mineProgram = program("float m = 1.0f;"), theirProgram = program("float m = 2.0f;");
+        const auto lockedOut = [&](pg::FolderSync& mine, Fake& m, pg::FolderSync& theirs, Fake& o, const std::string& name) {
+            m.draft.files = { { "program.fm", mineProgram }, { "mine.fm", "// mine\n" } };
+            o.draft.files = { { "program.fm", theirProgram }, { "host.fm", "// their own host\n" }, { "drums.fm", "// drums\n" } };
+            mine.setRunOnSave(true);
+            theirs.setRunOnSave(true);
+            (void)mine.start(disk.home, name, t, why);
+            passFor(mine, t, 0.8);
+            m.set("mine.fm", "// mine, typed\n");
+            writeFile(disk.home / name / "mine.fm", "// mine, saved\n");
+            passFor(mine, t, 0.8);
+            disk.goes();
+            passFor(mine, t, 0.8);
+            disk.comes();
+            const bool took = theirs.start(disk.home, name, t, why) && theirs.name() == name;
+            passFor(theirs, t, 0.8);
+            (void)theirs.resolve("mine.fm", true, t, why);  // no file of their program: gone from the folder
+            passFor(theirs, t, 0.8);
+            passFor(mine, t, 0.8);
+            return took && noted(mine.state(""), "another instance is using the folder") && mine.state("").conflicts.size() == 1u;
+        };
+        {
+            Fake m, o;
+            pg::FolderSync mine(m.plugin()), theirs(o.plugin());
+            const bool out = lockedOut(mine, m, theirs, o, "Shared");
+            const auto folderWas = filesOf(disk.home / "Shared");
+            const pg::Draft mineWas = m.draft, theirsWas = o.draft;
+            std::string plugins, folders;
+            const bool settled = mine.resolve("mine.fm", true, t, plugins) || mine.resolve("mine.fm", false, t, folders);
+            P.eq("unread.in_use_not_settled", out && !settled && plugins == "another instance is using the folder" && folders == plugins
+                                                  && m.draft == mineWas && filesOf(disk.home / "Shared") == folderWas ? 1 : 0, 1);
+            const bool moved = mine.start(disk.home, "Elsewhere", t, why) && mine.name() == "Elsewhere";   // a state of another folder's name
+            passFor(theirs, t, 2.0);
+            P.eq("unread.in_use_left_by_start", moved && filesOf(disk.home / "Shared") == folderWas && o.draft == theirsWas && o.writes == 0
+                                                    && o.runs == 0 ? 1 : 0, 1);
+        }
+        {
+            Fake m, o;
+            pg::FolderSync mine(m.plugin()), theirs(o.plugin());
+            const bool out = lockedOut(mine, m, theirs, o, "Stopped");
+            const auto folderWas = filesOf(disk.home / "Stopped");
+            const pg::Draft theirsWas = o.draft;
+            mine.stop();
+            passFor(theirs, t, 2.0);
+            P.eq("unread.in_use_left_by_stop", out && filesOf(disk.home / "Stopped") == folderWas && o.draft == theirsWas && o.writes == 0
+                                                   && o.runs == 0 ? 1 : 0, 1);
+        }
+        {
+            Fake m, o;
+            pg::FolderSync mine(m.plugin()), theirs(o.plugin());
+            const bool out = lockedOut(mine, m, theirs, o, "Handed back");
+            const fs::path back = disk.home / "Handed back";
+            const pg::Draft mineWas = m.draft;
+            theirs.stop();
+            // A conflict settled before this one has looked at what the other left: nothing done, to be chosen again.
+            std::string early;
+            const bool settled = mine.resolve("mine.fm", false, t, early);
+            P.eq("unread.handed_back_choose_again", out && !settled && early.find("choose again") != std::string::npos && m.draft == mineWas
+                                                        && m.writes == 0 ? 1 : 0, 1);
+            passFor(mine, t, 2.0);
+            P.eq("unread.handed_back_draft", out && m.draft == mineWas && m.writes == 0 && m.runs == 0 ? 1 : 0, 1);
+            P.eq("unread.handed_back_folder", readFile(back / "program.fm") == mineProgram && readFile(back / "mine.fm") == "// mine, typed\n"
+                                                  && !there(back / "drums.fm") && readFile(back / "host.fm") == pg::Patch::hostSource()
+                                                  && mine.state("").conflicts.empty() ? 1 : 0, 1);
+            P.eq("unread.handed_back_kept", keptAside(back, theirProgram) && keptAside(back, "// drums\n")
+                                                && keptAside(back, "// their own host\n") ? 1 : 0, 1);
+        }
+
+        // The sync's dot files cleaned away under it (git clean -fdx): the lock made again at the next look, so another
+        // instance still passes the folder over.
+        {
+            Fake m, o;
+            m.draft.files = { { "program.fm", mineProgram } };
+            o.draft.files = { { "program.fm", theirProgram } };
+            pg::FolderSync mine(m.plugin()), theirs(o.plugin());
+            (void)mine.start(disk.home, "Cleaned", t, why);
+            passFor(mine, t, 0.8);
+            fs::remove(disk.home / "Cleaned" / pg::FolderSync::kLock, ec);
+            passFor(mine, t, 2.0);
+            const bool started = theirs.start(disk.home, "Cleaned", t, why);
+            passFor(mine, t, 0.8);
+            P.eq("unread.cleaned_locked_again", started && theirs.name() == "Cleaned 2" && m.writes == 0 && *m.text("program.fm") == mineProgram
+                                                    && readFile(disk.home / "Cleaned" / "program.fm") == mineProgram ? 1 : 0, 1);
+        }
+
+        // Back, and not to be locked (a folder in the lock file's place): nothing is written without the lock.
+        {
+            const fs::path own = disk.home / "No lock";
+            const std::string old = program("float n = 0.0f;"), last = program("float n = 3.0f;");
+            Fake n;
+            n.draft.files = { { "program.fm", old } };
+            pg::FolderSync s2(n.plugin());
+            (void)s2.start(disk.home, "No lock", t, why);
+            passFor(s2, t, 0.8);
+            disk.goes();
+            passFor(s2, t, 0.8);
+            fs::remove(disk.away / "No lock" / pg::FolderSync::kLock, ec);
+            fs::create_directories(disk.away / "No lock" / pg::FolderSync::kLock, ec);
+            disk.comes();
+            const auto folderWas = filesOf(own);
+            const uint64_t revision = s2.revision();
+            for (int k = 1; k <= 3; ++k)
+            {
+                n.set("program.fm", program("float n = " + std::to_string(k) + ".0f;"));
+                passFor(s2, t, 0.8);
+            }
+            P.eq("unread.no_lock_nothing_written", filesOf(own) == folderWas && asideCount(own) == 0 && n.writes == 0
+                                                       && noted(s2.state(""), "the folder could not be read") && s2.revision() == revision
+                                                       ? 1 : 0, 1);
+            fs::remove(own / pg::FolderSync::kLock, ec);
+            passFor(s2, t, 0.8);
+            P.eq("unread.no_lock_then_written", readFile(own / "program.fm") == last && asideCount(own) == 1 && keptAside(own, old)
+                                                    && !noted(s2.state(""), "could not be read") ? 1 : 0, 1);
+        }
+    }
+#endif
 }
 
 PROBE(plugin, folder)
@@ -410,6 +628,8 @@ PROBE(plugin, folder)
         writeAtomic(dir, "program.fm", atomic);
 #if !defined(_WIN32)
         P.eq("atomic.rename_over_alike", onlyIdentityDiffers(dir / "program.fm", beforeAtomic) ? 1 : 0, 1);
+#else
+        probe::skip(P, "atomic.rename_over_alike", "POSIX only: FolderSync keeps no identity of a file on Windows");
 #endif
         passFor(sync, t, 0.5);
         P.eq("atomic.rename_over", *fake.text("program.fm") == atomic ? 1 : 0, 1);
@@ -427,6 +647,8 @@ PROBE(plugin, folder)
         fs::remove(dir / "program.fm___jb_old___");
 #if !defined(_WIN32)
         P.eq("atomic.jetbrains_alike", onlyIdentityDiffers(dir / "program.fm", beforeJb) ? 1 : 0, 1);
+#else
+        probe::skip(P, "atomic.jetbrains_alike", "POSIX only: FolderSync keeps no identity of a file on Windows");
 #endif
         passFor(sync, t, 0.5);
         P.eq("atomic.mid_save_kept", kept ? 1 : 0, 1);
@@ -622,6 +844,8 @@ PROBE(plugin, folder)
             (void)stuck.start(root, "Fresh", t, words);
         }
         P.eq("many.lock_error_leaves_none", stuck.on() || there(root / "Fresh") || there(root / "Fresh 2") ? 0 : 1, 1);
+#else
+        probe::skip(P, "many.lock_error_leaves_none", "POSIX only: no descriptor left to open (setrlimit)");
 #endif
     }
 
@@ -942,14 +1166,13 @@ PROBE(plugin, folder)
         timer(1.0);
         P.eq("unread.then_written", readFile(d / "lib.fm") == "// typed while it could not be read\n" ? 1 : 0, 1);
         // Away with the folder it is in, and nowhere to make it again: said once, not at each look.
-        const fs::path home = root / "Home", away = root / "Home away";
+        const Disk disk{ root / "Home", root / "Home away" };
         Fake g;
         g.draft = f.draft;
         pg::FolderSync far(g.plugin());
-        (void)far.start(home, "Far", t, why);
+        (void)far.start(disk.home, "Far", t, why);
         passFor(far, t, 0.8);
-        fs::rename(home, away, ec);
-        writeFile(home, "");                                // no folder can be made in a file
+        disk.goes();
         g.set("lib.fm", "// typed while it was away\n");
         const uint64_t from = far.revision();
         for (const double end = t + 2.0; t < end; t += 0.05)
@@ -958,22 +1181,34 @@ PROBE(plugin, folder)
         P.eq("unread.away_said_once", noted(far.state(""), "the folder could not be read") && !noted(far.state(""), "made again")
                                           && far.revision() - from <= 1u && g.writes == 0 ? 1 : 0, 1);
         // Back while another instance has it: that one's, untouched; then this one's again, its lock with it.
-        fs::remove(home, ec);
-        fs::rename(away, home, ec);
+        disk.comes();
         Fake h;
         h.draft = g.draft;
         pg::FolderSync other(h.plugin()), third(h.plugin());
-        const bool taken = other.start(home, "Far", t, why) && other.state("").name == "Far";
+        const bool taken = other.start(disk.home, "Far", t, why) && other.state("").name == "Far";
         for (const double end = t + 2.0; t < end; t += 0.05)
             far.pass(t);
         P.eq("unread.back_in_use", taken && noted(far.state(""), "another instance is using the folder") && g.writes == 0 ? 1 : 0, 1);
         other.stop();
         passFor(far, t, 2.0);
-        P.eq("unread.back_locked", !noted(far.state(""), "another instance") && third.start(home, "Far", t, why)
+        P.eq("unread.back_locked", !noted(far.state(""), "another instance") && third.start(disk.home, "Far", t, why)
                                        && third.state("").name == "Far 2" ? 1 : 0, 1);
         third.stop();
         far.stop();
+        awayRows(P, disk, t);
     }
+#else
+    for (const char* r : { "full.file_whole", "full.noted", "full.written_once_room", "full.conflict_held", "full.conflict_then",
+                           "full.copy_kept_once", "full.copy_written_then", "unread.draft_untouched", "unread.noted", "unread.then_lands",
+                           "unread.waits", "unread.then_written" })
+        probe::skip(P, r, "POSIX only: a full disk and an unreadable folder through the process's limits (setrlimit)");
+    for (const char* r : { "unread.away_said_once", "unread.back_in_use", "unread.back_locked", "unread.away_not_settled",
+                           "unread.back_edit_written", "unread.back_closed_stays", "unread.back_nothing_taken", "unread.back_kept_aside",
+                           "unread.back_conflict_still", "unread.back_stop_writes", "unread.back_stop_agreed", "unread.in_use_not_settled",
+                           "unread.in_use_left_by_start", "unread.in_use_left_by_stop", "unread.handed_back_draft",
+                           "unread.handed_back_folder", "unread.handed_back_kept", "unread.handed_back_choose_again",
+                           "unread.cleaned_locked_again", "unread.no_lock_nothing_written", "unread.no_lock_then_written" })
+        probe::skip(P, r, "POSIX only: a disk away through its folder renamed, which Windows refuses while the lock is open in it");
 #endif
 
     // ---- LOCKED --------------------------------------------------------------------------------------------------------
@@ -1005,7 +1240,10 @@ PROBE(plugin, folder)
         }
 #endif
         if (!held)
-            probe::skip(P, "locked.never_back", "nothing here keeps a file from being removed (root)");
+        {
+            for (const char* r : { "locked.never_back", "locked.noted", "locked.then_removed" })
+                probe::skip(P, r, "nothing here keeps a file from being removed (root)");
+        }
         else
         {
             P.eq("locked.never_back", f.index("a-only.fm") < 0 && f.writes == 0 ? 1 : 0, 1);
@@ -1116,6 +1354,10 @@ PROBE(plugin, folder)
                                       ? 1 : 0, 1);
         std::printf("launch: exec failure says \"%s\"\n", why.c_str());
     }
+#else
+    for (const char* r : { "launch.opener_args", "launch.argument_whole", "launch.no_shell", "launch.returns_at_once",
+                           "launch.no_child_left", "launch.not_found", "launch.exec_fails" })
+        probe::skip(P, r, "POSIX only: plugin/Launch.h (Windows opens the folder through ShellExecute)");
 #endif
 
     // ---- PORT ----------------------------------------------------------------------------------------------------------

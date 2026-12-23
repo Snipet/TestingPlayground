@@ -66,13 +66,7 @@ namespace playground::gitrecord
             fs::create_directories(p.parent_path(), ec);
             const std::string tag = juce::Uuid().toString().substring(0, 12).toStdString();
             const fs::path temp = p.parent_path() / files::pathOf(files::utf8Of(p.filename()) + "." + tag + ".tmp");
-            bool written = false;
-            {
-                std::ofstream out(temp, std::ios::binary | std::ios::trunc);
-                out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-                out.close();
-                written = static_cast<bool>(out);
-            }
+            const bool written = files::writeWhole(temp, bytes);   // FileReplace.h: whole, and on the disk
             const bool moved = written && files::replace(temp, p, ec);   // its answer, never ec
             if (!moved)
             {
