@@ -5818,7 +5818,9 @@ PROBE(plugin, chat)
         // The decoders of a JPEG and a GIF off macOS (PictureDecode.h), over the pictures of common/PictureFiles.h and one
         // JUCE writes.
 #if defined(__APPLE__)
-        probe::skip(P, "pictures.damaged", "macOS reads a JPEG and a GIF with ImageIO, not with PictureDecode.h's decoders");
+        for (const char* row : { "pictures.whole_as_juce", "pictures.cut_short_opened", "pictures.cut_short_as_far",
+                                 "pictures.damaged_read_or_refused", "pictures.damaged_read", "pictures.scans_capped" })
+            probe::skip(P, row, "macOS reads a JPEG and a GIF with ImageIO, not with PictureDecode.h's decoders");
 #else
         {
             struct Read

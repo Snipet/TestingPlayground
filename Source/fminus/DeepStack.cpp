@@ -48,17 +48,13 @@ namespace playground::deepstack
 #endif
         }
 
-        // The calling thread's CPU time so far, ms.
-        double cpuMs() noexcept
+        // The calling thread's CPU time so far, in lentCpu()'s unit.
+        double cpuTime() noexcept
         {
 #if defined(_WIN32)
-            FILETIME made, ended, kernel, user;
-            if (!GetThreadTimes(GetCurrentThread(), &made, &ended, &kernel, &user))
-                return 0.0;
-            const auto ms = [](const FILETIME& f) {
-                return static_cast<double>((static_cast<uint64_t>(f.dwHighDateTime) << 32) | f.dwLowDateTime) * 1e-4;
-            };
-            return ms(kernel) + ms(user);
+            ULONG64 cycles = 0;
+            QueryThreadCycleTime(GetCurrentThread(), &cycles);
+            return static_cast<double>(cycles);
 #else
             timespec ts{};
             clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
@@ -73,7 +69,7 @@ namespace playground::deepstack
 #if !defined(_WIN32)
             locale_t locale = static_cast<locale_t>(nullptr);
 #endif
-            double ms = 0.0;
+            double cpu = 0.0;
             std::exception_ptr error;
         };
 
@@ -92,7 +88,7 @@ namespace playground::deepstack
             {
                 job.error = std::current_exception();
             }
-            job.ms = cpuMs();
+            job.cpu = cpuTime();
         }
 
         // `job` on a thread of its own, waited for; false when there is none to be had (nothing has run).
@@ -165,7 +161,7 @@ namespace playground::deepstack
             work();
             return;
         }
-        detail::lent += job.ms;
+        detail::lent += job.cpu;
         if (job.error)
             std::rethrow_exception(job.error);
     }

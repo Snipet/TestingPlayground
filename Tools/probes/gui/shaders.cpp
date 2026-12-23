@@ -2079,8 +2079,11 @@ PROBE(gui, shaders)
                 refused += !b.ok() && has(b.error, "cannot be a file's name") && pg::shaderHeaders(heads).empty() ? 1 : 0;
                 std::printf("a header named %s: %s", name.c_str(), b.error.c_str());
             }
-            std::ifstream still(mine);
-            const std::string holds{ std::istreambuf_iterator<char>(still), {} };
+            std::string holds;
+            {
+                std::ifstream still(mine);               // closed before the folder goes: Windows removes no open file
+                holds.assign(std::istreambuf_iterator<char>(still), {});
+            }
             P.eq("includes.path_refused", refused, 3);
             P.eq("includes.path_writes_nothing", holds == "echo mine\n" && !fs::exists(outside / "new", ec) ? 1 : 0, 1);
             fs::remove_all(outside, ec);

@@ -88,8 +88,8 @@
 //            and by its words; a fresh server, with both open and none named, asks which one; to that server (of
 //            2025-03-26) a batch answered as one array (a request, a notification, an unknown method, a number), and
 //            JSON that is no request an invalid request, alone or in a batch (an array too); a call with a NUL, half of
-//            a surrogate pair or an empty key in its arguments, or nested 200,000 deep, answered by its id with a parse
-//            error that says which, one cut short with where it ends, a batch with one by each of its ids, and the next
+//            a surrogate pair or an empty key in its arguments, or nested 200,000 deep, or with more different names than
+//            a line may hold, answered by its id with a parse error that says which, one cut short with where it ends, a batch with one by each of its ids, and the next
 //            request as usual
 //   TARGET   Claude Desktop's target (mcp/McpTarget.h): two open and none chosen, a call naming none is refused with
 //            both described, never guessed (though the server's calls went to the second just before), and
@@ -132,6 +132,7 @@
 #include "plugin/EditorPort.h"
 #include "plugin/McpLink.h"
 #include "plugin/Processor.h"
+#include "text/Json.h"
 
 #include "Library.h"
 #include "Product.h"
@@ -1711,6 +1712,10 @@ PROBE(plugin, mcp)
                     refusedCall("server.refused_half_pair", "\"nine\"", "\"find\":\"\\ud83d\\ude00 \\ud83d\"", "half of a surrogate pair");
                     refusedCall("server.refused_empty_key", "903", "\"\":1", "an empty key");
                     refusedCall("server.refused_deep", "904", "\"find\":" + std::string(200000, '[') + std::string(200000, ']'), "nested too deeply");
+                    std::string names;                           // more different ones than a line may hold (text/Json.h)
+                    for (std::size_t k = 0; k <= pg::json::kMaxNames; ++k)
+                        names += (k == 0 ? "\"m" : ",\"m") + std::to_string(k) + "\":0";
+                    refusedCall("server.refused_wide", "909", names, "too many values");
                     const juce::var cut = lineOf("{\"id\":908,\"method\":\"ping\",\"params\":{");   // no JSON: where, as the parser says
                     P.eq("server.refused_cut", static_cast<int>(cut["id"]) == 908 && static_cast<int>(cut["error"]["code"]) == -32700
                                                    && has(cut["error"]["message"].toString().toStdString(), "Parse error: 1:") ? 1 : 0, 1);
