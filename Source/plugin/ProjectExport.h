@@ -43,9 +43,10 @@
 // project made from a user's file must leave it out too). Any thread; no state.
 //
 // A file read back is anyone's: what it holds is counted as it is read, never taken from the sizes it declares (at most
-// a project file's largest, ProjectStore.h; a bundle's, 2 * kMaxBundleBytes in all), a zip that lists more files than a
-// project keeps is refused, and so is JSON nested past 64 (plugin/Json.h), and its program's files come in as the editor
-// holds them (ChatAgent.h's asEditorHolds: `held` says what that changed, by file).
+// a project file's largest, ProjectStore.h; a bundle's, 2 * kMaxBundleBytes in all, where JSON with more values than our
+// projects have for its size counts as the size that has them), a zip that lists more files than a project keeps is
+// refused, and so is JSON nested past 64 or wider than any project's (plugin/Json.h), and its program's files come in as
+// the editor holds them (ChatAgent.h's asEditorHolds: `held` says what that changed, by file).
 #pragma once
 
 #include "plugin/ProjectStore.h"
@@ -138,7 +139,8 @@ namespace playground::projectexport
         std::string why;
         std::string held;                                // what the editor's rule changed in its files ("" nothing)
     };
-    bool readAll(const juce::File& from, const std::function<void(Item&)>& take, std::string* why = nullptr);
+    bool readAll(const juce::File& from, const std::function<void(Item&)>& take, std::string* why = nullptr,
+                 int64_t most = 2 * kMaxBundleBytes);        // what a bundle may hold (above)
 
     // The package's body, for probes: the bytes after the header, and back.
     std::vector<uint8_t> compress(const std::string& raw, Method& method);

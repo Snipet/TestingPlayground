@@ -50,7 +50,8 @@
 //   REFUSE   a project of the other kind is refused (the why names it), a damaged file and a missing name too, and the
 //            draft is untouched; a file (and the view's) nested 200,000 deep refused as a damaged one, its parse never
 //            begun (plugin/Json.h: 64 deep parses, 65 does not, brackets in a string of either quote no depth); past
-//            the bounds on an object's members, the different names of members and the values in all the same, at them not
+//            the bounds on objects' members, the different names of members and the values in all the same, at them not;
+//            one past a width and then nested too deep is said to be too deep
 //   DAMAGED  a file here with bytes that are no UTF-8 (an overlong NUL, 200 KB after it) opens, its other accents as they
 //            were, and takes a save; the view's keeps its stars; a version numbered 2147483647: the next save is there on
 //            the next load, the newest; a dial of 1e39 (past a float) reads as 0, before a write and after it; sixty
@@ -895,8 +896,20 @@ PROBE(plugin, projects)
         };
         const auto numbers = [](int n) { return juce::String("[") + juce::String::repeatedString("0,", n - 1) + "0]"; };
         const auto bound = [](const juce::String& text) { return pg::json::boundOf(text); };
-        P.eq("refuse.wide_members", parses(object(pg::json::kMaxMembers)) && !parses(object(pg::json::kMaxMembers + 1))
-                                        && bound(object(pg::json::kMaxMembers + 1)) == pg::json::Bound::tooWide ? 1 : 0, 1);
+        // Lists of objects of 1,000 members of the same names, each looked for among those before it.
+        const auto rows = [&object](int64_t m) {
+            const std::string one = object(1000).toStdString();
+            std::string s = "[";
+            for (int64_t k = 0; k < m; ++k)
+                s += (k > 0 ? "," : "") + one;
+            return juce::String(s + "]");
+        };
+        const int64_t most = pg::json::kMaxLookups / (1000 * 999 / 2);
+        P.eq("refuse.wide_members", parses(rows(most)) && !parses(rows(most + 1)) && bound(rows(most + 1)) == pg::json::Bound::tooWide
+                                        && bound(object(15000)) == pg::json::Bound::tooWide ? 1 : 0, 1);
+        const juce::String wideThenDeep = object(15000).dropLastCharacters(1) + ",\"x\":" + deep;
+        P.eq("refuse.wide_then_deep", bound(wideThenDeep) == pg::json::Bound::tooDeep && pg::json::tooDeep(wideThenDeep)
+                                          && !parses(wideThenDeep) ? 1 : 0, 1);
         P.eq("refuse.wide_names", parses(named(pg::json::kMaxNames)) && !parses(named(pg::json::kMaxNames + 1)) ? 1 : 0, 1);
         P.eq("refuse.wide_values", bound(numbers(pg::json::kMaxValues)) == pg::json::Bound::within
                                        && bound(numbers(pg::json::kMaxValues + 1)) == pg::json::Bound::tooWide ? 1 : 0, 1);

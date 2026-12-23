@@ -482,10 +482,10 @@ namespace playground::projectstore
 
     // A project as the JSON of its file, and back (`name` the project's when the JSON is a file's; nothing, with why, when
     // it is not a project of this plugin's, it is damaged (bytes that are no UTF-8 too: a file in the folder is mended
-    // instead, as its user has only that one) or it has more than kMaxVersionsTaken or kMaxPresetsTaken). For
-    // ProjectExport, which clears the id first.
+    // instead, as its user has only that one) or it has more than kMaxVersionsTaken or kMaxPresetsTaken); `values` gets
+    // how many the JSON holds (Json.h's). For ProjectExport, which clears the id first.
     std::string toJson(const Project& p);
-    std::optional<Project> fromJson(const std::string& json, std::string_view name, std::string* why = nullptr);
+    std::optional<Project> fromJson(const std::string& json, std::string_view name, std::string* why = nullptr, int* values = nullptr);
     // A project added under its name, or, when one has it, "<name> 2", "<name> 3", ...: the name it took, or nothing,
     // with why, when it cannot be written. It gets an id of its own, whatever id it came with.
     std::optional<std::string> add(Project p, std::string* why = nullptr);

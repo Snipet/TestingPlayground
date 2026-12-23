@@ -25,10 +25,13 @@
 //            (refused), a bundle that lists one export three times (one project comes in, the rest refused by name)
 //   BYTES    JSON that is no UTF-8 (an overlong NUL with 200 KB after it; a Latin-1 letter), in a package, a source zip's
 //            project.json and a bundle.json: refused as damaged, nothing added
-//   WIDE     packages of a few hundred KB whose JSON is past Json.h's bounds (one object of 120,000 members, 60,000
-//            different names, 8 million empty objects) or a project's (60,000 presets): refused, each in little time; the
-//            largest a project comes to is within them (100 versions of 16 files and 64 dials with names, 2,000 presets of
-//            64), and what the plugin writes takes more bytes a value than a file at its largest over the bound
+//   WIDE     packages of a few hundred KB whose JSON is past Json.h's bounds (one object of 120,000 members, 6,900 of
+//            1,000, 60,000 different names, 8 million empty objects) or a project's (60,000 presets): refused, each in
+//            little time; the largest a project comes to is within them (100 versions of 16 files and 64 dials with names,
+//            2,000 presets of 64), and what the plugin writes takes more bytes a value than a file at its largest over the
+//            bound; within them, a zip whose project.json has 1.2 million values deep in lists is read as a package of
+//            the same is; of a bundle's projects of a million values in 2 MB, only as many as its room has at our
+//            projects' bytes a value
 //   PATHS    a package whose version has files named by paths, twice and past sixteen: read under names a file may
 //            have, each once, sixteen at most, the program the first
 //   ODD      projects in the folder that no build wrote, exported and read back as they read: two versions of one number
@@ -519,6 +522,11 @@ PROBE(plugin, export)
                                    + std::string(kInstrument ? "instrument" : "effect")
                                    + "\", \"versions\": [{\"number\": 1, \"files\": [{\"name\": \"program.fm\", \"text\": \"x\"}]}], ";
             std::string members = head + "\"x\": {", names = head + "\"x\": [{", objects = head + "\"x\": [", presets = head + "\"presets\": [";
+            std::string rows = head + "\"x\": [", row = "{\"k0\":0";
+            for (int k = 1; k < 1000; ++k)
+                row += ",\"k" + std::to_string(k) + "\":0";
+            for (int k = 0; k < 6900; ++k)
+                rows += row + "},";
             for (int k = 0; k < 120000; ++k)
                 members += (k > 0 ? ",\"k" : "\"k") + std::to_string(k) + "\":0";
             for (int k = 0; k < 60000; ++k)
@@ -528,7 +536,8 @@ PROBE(plugin, export)
             for (int k = 0; k < 8000000; ++k)
                 objects += "{},";
             const std::vector<std::pair<const char*, std::string>> wide{
-                { "members", members + "}}" }, { "names", names + "}]}" }, { "presets", presets + "]}" }, { "objects", objects + "0]}" } };
+                { "members", members + "}}" }, { "rows", rows + "0]}" }, { "names", names + "}]}" }, { "presets", presets + "]}" },
+                { "objects", objects + "0]}" } };
             int refused = 0;
             double slowest = 0.0;
             for (const auto& [what, json] : wide)
@@ -543,7 +552,7 @@ PROBE(plugin, export)
                 refused += came ? 0 : 1;
                 slowest = std::max(slowest, ms);
             }
-            P.eq("wide.refused", refused, 4);
+            P.eq("wide.refused", refused, 5);
             P.le("wide.slowest_ms", slowest, 3000.0);   // 17 s and 33 s when they are parsed and looked through whole
 
             // The most a project comes to, in names as short as they get (the most values for the bytes).
@@ -570,6 +579,40 @@ PROBE(plugin, export)
                         static_cast<long long>(values), each);
             P.eq("wide.large_project_reads", ps::fromJson(json, "Large", &why).has_value() ? 1 : 0, 1);
             P.ge("wide.bytes_a_value", each, 128.0 * 1048576.0 / pg::json::kMaxValues);
+
+            const auto zeros = [](int n) {
+                std::string s;
+                for (int k = 1; k < n; ++k)
+                    s += "0,";
+                return s + "0";
+            };
+            const std::string deep = "\"x\": " + std::string(55, '[') + zeros(1200000) + std::string(55, ']');
+            const juce::File package = out.getChildFile("Deep.fmpack");
+            writeBytes(package, packageOf(head + deep + "}", px::Method::zlib));
+            const juce::File source = zipOf("Deep.zip", { { "Outside/program.fm", program }, { "Outside/project.json", manifest(one, ", " + deep) } });
+            why.clear();
+            const bool asPackage = px::read(package, &why).has_value(), asZip = px::read(source, &why).has_value();
+            std::printf("wide: 1.2 million values 55 deep: a package %s, a zip %s %s\n", asPackage ? "read" : "refused",
+                        asZip ? "read" : "refused", why.c_str());
+            P.eq("wide.zip_as_package", asPackage && asZip ? 1 : 0, 1);
+
+            const std::vector<uint8_t> dense = packageOf(head + "\"x\": [" + zeros(1000000) + "]}", px::Method::zlib);
+            std::vector<std::pair<std::string, std::string>> entries;
+            std::string list;
+            for (int k = 0; k < 6; ++k)
+            {
+                const std::string file = "Dense " + std::to_string(k) + ".fmpack";
+                entries.push_back({ file, std::string(dense.begin(), dense.end()) });
+                list += (k > 0 ? ", " : "") + std::string("{\"name\": \"Dense\", \"file\": \"") + file + "\"}";
+            }
+            entries.push_back({ "bundle.json", "{\"format\": \"funk-playground-bundle\", \"version\": 1, \"projects\": [" + list + "]}" });
+            int came = 0, left = 0;
+            const bool any = px::readAll(zipOf("Dense.zip", entries), [&](px::Item& item) {
+                came += item.project ? 1 : 0;
+                left += item.why.find("more than a bundle can") != std::string::npos ? 1 : 0;
+            }, &why, int64_t{ 64 } << 20);
+            std::printf("wide: six projects of a million values, room for 64 MB: %d in, %d refused\n", came, left);
+            P.eq("wide.bundle_room", any && came == 4 && left == 2 ? 1 : 0, 1);
         }
 
         // PATHS

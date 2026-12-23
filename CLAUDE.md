@@ -484,16 +484,16 @@ place (its `products/<key>.cmake`, and its names in the docs).
   or a new piece of work on one, keeps that; a probe plants an exception at `failure::at`'s seam (`plant`, `FP_PROBES`
   only). Text a user's file holds is walked without recursion its depth drives, in time linear in its length; JSON from
   outside the plugin (a project's file, an export, a git tree, a download) goes through `json::parse` (`plugin/Json.h`,
-  which refuses it nested past 64, or past its `kMaxValues`, `kMaxMembers` or `kMaxNames`: far above any file of ours),
-  never straight to `juce::JSON::parse`, which recurses with it and takes time in the square of an object's members. What
-  is brought in (an import, a git tree) is refused when it is no UTF-8 or has more presets or versions than
-  `kMaxPresetsTaken`, `kMaxVersionsTaken`; a file already on this machine is mended (`juceText`), never refused for a
-  byte: its user has no other. Every reader of a project gets a version's files as the editor could have them
-  (`tidyFiles`, in ProjectStore's `parseRoot`), since their names become paths; what writes a file under a name it was
-  given (a shader's build, a git tree) refuses one `validFileName` does all the same. What the plugin wrote
-  with a tool call's input in it (a chat's file, a copy of a message) is read by `claude::parseOwnJson`, to
-  `json::kOwnDepth` (256): such an input may nest 64 on its own, and a chat that did not parse would open empty and be
-  written over.
+  which refuses it nested past 64, or past its `kMaxValues`, `kMaxLookups` or `kMaxNames`: far above any file of ours),
+  never straight to `juce::JSON::parse`, which recurses with it and takes time in the square of an object's members, but
+  after `json::boundOf` said `within` (`tooDeep` says nothing of a text's width). What is brought in (an import, a git
+  tree) is refused when it is no UTF-8 or has more presets or versions than `kMaxPresetsTaken`, `kMaxVersionsTaken`; a
+  file already on this machine is mended (`juceText`), never refused for a byte: its user has no other. Every reader of
+  a project gets a version's files as the editor could have them (`tidyFiles`, in ProjectStore's `parseRoot`), since
+  their names become paths; what writes a file under a name it was given (a shader's build, a git tree) refuses one
+  `validFileName` does all the same. What the plugin wrote with a tool call's input in it (a chat's file, a copy of a
+  message) is read by `claude::parseOwnJson`, to `json::kOwnDepth` (256): such an input may nest 64 on its own, and a
+  chat that did not parse would open empty and be written over.
 - The Engine's handovers are two atomic pointers (`pending_`, `retired_`): offer, take at a block's start once the last
   swap is over (and while `holdPending` does not hold it: the A/B's trim, at most a 20 ms ramp), hand back.
   run_function's copy of the state that plays is a third (`snapshot_`): the asker's `Engine::Snapshot`, claimed by an

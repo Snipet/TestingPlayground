@@ -442,7 +442,11 @@ namespace playground::projectexport
             const auto named = [&](const std::string& json) -> std::optional<projectstore::Project> {
                 if (static_cast<juce::int64>(json.size()) > kMaxFile)
                     return tooMuch();
-                std::optional<projectstore::Project> p = projectstore::fromJson(json, stem, why);
+                int values = 0;
+                std::optional<projectstore::Project> p = projectstore::fromJson(json, stem, why, &values);
+                // Its values take time and memory however few its bytes: they count as the bytes a project of ours has for
+                // so many, so that a bundle of small dense ones is no more work than one of large ones.
+                room -= std::max<juce::int64>(0, values * kMaxFile / json::kMaxValues - static_cast<juce::int64>(json.size()));
                 if (!p)
                     return p;
                 if (!p->writtenAs.empty())
@@ -618,7 +622,7 @@ namespace playground::projectexport
             }
             manifest.getDynamicObject()->setProperty("format", kProjectFormat);
             manifest.getDynamicObject()->setProperty("version", 1);
-            const std::string json = (juce::JSON::toString(manifest, false) + "\n").toStdString();
+            const std::string json = juce::JSON::toString(manifest, true).toStdString();   // on one line: no indents to hold
             manifest = juce::var();                      // the texts are in `json` now
             return named(json);
         }
@@ -932,7 +936,7 @@ namespace playground::projectexport
         return zip.getIndexOfFileName(kBundleManifest) >= 0;
     }
 
-    bool readAll(const juce::File& from, const std::function<void(Item&)>& take, std::string* why)
+    bool readAll(const juce::File& from, const std::function<void(Item&)>& take, std::string* why, int64_t most)
     {
         const std::string label = from.getFileName().toStdString();
         if (!from.existsAsFile())
@@ -973,12 +977,12 @@ namespace playground::projectexport
         }
         // What its exports and what they hold may come to, each at most the project files'; `reading` gets a project's
         // room of it at most, and is false past that.
-        juce::int64 room = 2 * kMaxBundleBytes;
+        juce::int64 room = most;
         const auto within = [&room](const auto& reading) {
-            const juce::int64 most = std::min(room, kMaxFile);
-            juce::int64 left = most;
+            const juce::int64 mine = std::min(room, kMaxFile);
+            juce::int64 left = mine;
             reading(left);
-            room -= most - left;
+            room -= mine - left;
             return left >= 0;
         };
         std::vector<int> entries;                        // the exports read, one an item (writeBundle's names are unique)
@@ -1002,7 +1006,7 @@ namespace playground::projectexport
                     item.why = label + " lists " + item.file + " more than once";
                 else if (zip.getEntry(i)->uncompressedSize > kMaxFile
                          || !within([&](juce::int64& left) { whole = readEntry(zip, i, left, data); }))
-                    item.why = item.file + " is too large to be a project";
+                    item.why = room > 0 ? item.file + " is too large to be a project" : label + " holds more than a bundle can";
                 else if (!whole)
                     item.why = "cannot read " + item.file;
                 else

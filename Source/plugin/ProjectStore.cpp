@@ -1963,7 +1963,7 @@ namespace playground::projectstore
         return (juce::JSON::toString(rootOf(q), false) + "\n").toStdString();
     }
 
-    std::optional<Project> fromJson(const std::string& json, std::string_view name, std::string* why)
+    std::optional<Project> fromJson(const std::string& json, std::string_view name, std::string* why, int* values)
     {
         if (json.size() > static_cast<std::size_t>(kMaxBytes))
         {
@@ -1976,7 +1976,8 @@ namespace playground::projectstore
             fail(why, label + " is damaged: its JSON holds bytes that are no text (UTF-8)");
             return std::nullopt;
         }
-        const juce::var root = json::parse(str(json));
+        juce::var root;
+        json::parse(str(json), root, json::kMaxDepth, values);
         if (root["versions"].size() > kMaxVersionsTaken || root["presets"].size() > kMaxPresetsTaken)
         {
             fail(why, label + " has more versions or presets than a project can");
