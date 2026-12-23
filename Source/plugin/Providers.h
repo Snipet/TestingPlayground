@@ -13,7 +13,9 @@
 // when the user chose one. A model that takes no
 // pictures gets a line of text for each. Tool calls keep their ids in the history as this file makes them (call_ and 24
 // hex digits: unique, and in the Messages API's alphabet), so a chat can go on with another provider; a Gemini call's
-// thought signature rides on its tool_use block as "thought_signature", which forAnthropic takes off again.
+// thought signature rides on its tool_use block as "thought_signature", which forAnthropic takes off again. A call by a
+// name the model made up ("functions.write_file", one with a space) goes into the history under one every API takes and
+// no tool has (nameInHistory): it runs nothing, its result says so, and the chat can go on with any provider.
 //
 // The wire, per the providers' own API references (what could not be checked without the network is listed in the
 // README's "Other model providers"):
@@ -183,7 +185,15 @@ namespace playground::providers
     // model, or one that calls no tools (OpenAI's, OpenRouter's and Ollama's words).
     bool aboutModel(int status, const std::string& error);
 
+    // A tool call's name as the history keeps it and every request sends it: the name as the model gave it when it is one
+    // the APIs take (1 to 64 letters, digits, '_' and '-': theirs refuse a whole history for another), else kNoTool and
+    // the name's characters, the others as '_', which is no tool's name: a name made up is answered, never taken for the
+    // tool it resembles.
+    inline constexpr const char* kNoTool = "unknown_";
+    std::string nameInHistory(const std::string& given);
+
     // The history as the Messages API takes it: without what another provider's answers carry of their own (a Gemini
-    // call's thought_signature), which it refuses. `messages` as it is when nothing is (an Anthropic chat: unchanged).
+    // call's thought_signature), which it refuses, and each call under a name it takes (nameInHistory: a chat an earlier
+    // build kept). `messages` as it is when nothing is (an Anthropic chat: unchanged).
     juce::var forAnthropic(const juce::Array<juce::var>& messages);
 }

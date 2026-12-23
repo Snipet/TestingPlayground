@@ -551,7 +551,9 @@ namespace playground::ui::markdown
                 else
                     out.spans.push_back({ indent, y, chat::kBodyLine, numbered->first, Role::dim });
                 const float textX = indent + (bullet ? 16.0f : m.adv(Role::body) * static_cast<float>(numbered->first.size() + 1));
-                y = flow(out, m, item, Role::body, textX, w - textX, y, chat::kBodyLine, true, options);
+                // With no text yet (an answer as it streams) it has its marker's line all the same.
+                const float top = y;
+                y = std::max(flow(out, m, item, Role::body, textX, w - textX, y, chat::kBodyLine, true, options), top + chat::kBodyLine);
                 continue;
             }
             if (t.rfind("> ", 0) == 0 || t == ">")
@@ -568,7 +570,8 @@ namespace playground::ui::markdown
                 }
                 space(8.0f);
                 const float top = y;
-                y = flow(out, m, quote, Role::quote, 12.0f, w - 12.0f, y, chat::kSmallLine + 2.0f, true, options);
+                y = std::max(flow(out, m, quote, Role::quote, 12.0f, w - 12.0f, y, chat::kSmallLine + 2.0f, true, options),
+                             top + chat::kSmallLine + 2.0f);
                 out.shapes.push_back({ { 0.0f, top + 2.0f, 2.0f, y - top - 4.0f }, ShapeKind::quoteBar });
                 continue;
             }

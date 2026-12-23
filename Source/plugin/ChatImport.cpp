@@ -11,6 +11,7 @@
 #include "plugin/ChatAgent.h"
 #include "plugin/FileReplace.h"
 #include "plugin/ProjectExport.h"
+#include "text/Folder.h"
 #include "text/JuceText.h"
 
 #include "fminus/CirDoc.h"
@@ -205,13 +206,13 @@ namespace playground
             else if (named.isDirectory())
             {
                 copies = syncCopies(named);
-                for (const juce::DirectoryEntry& e : juce::RangedDirectoryIterator(named, false, "*", juce::File::findFiles))
+                for (const juce::File& f : filesIn(named))
                 {
-                    const std::string n = e.getFile().getFileName().toStdString();
+                    const std::string n = f.getFileName().toStdString();
                     if (n.empty() || n[0] == '.')
                         continue;                      // hidden: the folder sync's own, an editor's
                     if (programExtension(n))
-                        files.push_back(e.getFile());
+                        files.push_back(f);
                     else
                         left.push_back(assets::isAudioName(n) ? n + " (a sample: write_file's path adds it)" : n);
                 }

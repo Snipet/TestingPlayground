@@ -103,6 +103,8 @@
 //            processor keeps the editor's size in the session; at the least size the message box's bar (Claude Opus
 //            5.5: fast mode's and web search's pills shown) has no item over another or past it, none under send, and
 //            a click on stop's centre stops the turn and leaves web search as it was
+//   LISTS    an answer's list items and quotes with no text yet (an answer as it streams): each has its line, nothing after
+//            it over its marker, and the answer's height holds it
 //   DRAW     an answer that lands with no input asks for a frame (Panel.h "Unchanged frames"), and the conversation
 //            settled, the panel asks for none
 #include "Cadence.h"
@@ -859,6 +861,40 @@ PROBE(gui, chat)
         panel.chatView().scrollTo(panel.chatView().contentHeight());
         host.settle();
         writePng(P, host, "gui.chat.markdown.png");
+    }
+
+    // ---- LISTS -----------------------------------------------------------------------------------------------------------
+    {
+        namespace md = pg::ui::markdown;
+        const md::Metrics m;
+        int over = 0;
+        for (const std::string t : { "1. \nNext paragraph.", "- \n- second", "1. \n2. two", "Steps:\n\n1. ", "- ", "> \n\nNext.", "1. one\n2. two" })
+        {
+            md::Layout l;
+            float height = 0.0f;
+            md::layout(l, m, t, t, 400.0f, height);
+            std::vector<std::pair<float, float>> lines;          // each line's top and foot
+            for (const auto& s : l.spans)
+                lines.emplace_back(s.y, s.y + s.lineH);
+            bool bad = false;
+            for (const auto& [top, foot] : lines)
+            {
+                bad = bad || foot > height + 0.5f;
+                for (const auto& [top2, foot2] : lines)
+                    bad = bad || (top2 > top && top2 < foot - 0.5f);
+            }
+            for (const auto& s : l.shapes)
+            {
+                bad = bad || s.r.h < 0.0f || s.r.y + s.r.h > height;
+                if (s.kind == md::ShapeKind::bullet)
+                    for (const auto& [top, foot] : lines)
+                        bad = bad || (top > s.r.y && top < s.r.y + 8.0f);
+            }
+            if (bad)
+                std::printf("INFO     lists: '%s' runs over itself or past its height\n", t.c_str());
+            over += bad ? 1 : 0;
+        }
+        P.eq("lists.empty_items_have_a_line", over, 0);
     }
 
     // ---- ASK -----------------------------------------------------------------------------------------------------------

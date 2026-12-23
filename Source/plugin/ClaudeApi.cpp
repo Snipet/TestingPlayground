@@ -25,12 +25,66 @@
 namespace playground::claude
 {
     // ---- JSON helpers ------------------------------------------------------------------------------------------------
+    namespace
+    {
+        // The escapes JSON allows and JUCE's parser refuses, each as U+FFFD: a NUL, which its strings cannot hold, and
+        // half of a surrogate pair alone, as a server that cuts its text between the two sends one. The rest as it is.
+        std::string mendedEscapes(const std::string& t)
+        {
+            // The four hex digits at `at` as a number; -1 when they are not all there.
+            const auto unitAt = [&t](std::size_t at) {
+                int unit = 0;
+                for (std::size_t k = at; k < at + 4; ++k)
+                {
+                    const char c = k < t.size() ? t[k] : ' ';
+                    const int digit = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+                    if (digit < 0)
+                        return -1;
+                    unit = unit * 16 + digit;
+                }
+                return unit;
+            };
+            std::string out;
+            out.reserve(t.size());
+            for (std::size_t i = 0; i < t.size();)
+            {
+                if (t[i] != '\\' || i + 1 >= t.size())
+                {
+                    out += t[i++];
+                    continue;
+                }
+                const int unit = t[i + 1] == 'u' ? unitAt(i + 2) : -1;
+                std::size_t n = unit < 0 ? 2 : 6;            // this escape's length, a whole pair's 12
+                bool mend = unit == 0 || (unit >= 0xDC00 && unit <= 0xDFFF);
+                if (unit >= 0xD800 && unit <= 0xDBFF)
+                {
+                    const int low = t.compare(i + 6, 2, "\\u") == 0 ? unitAt(i + 8) : -1;
+                    const bool pair = low >= 0xDC00 && low <= 0xDFFF;
+                    n = pair ? 12 : 6;
+                    mend = !pair;
+                }
+                if (mend)
+                    out += "\\ufffd";
+                else
+                    out.append(t, i, n);
+                i += n;
+            }
+            return out;
+        }
+
+        bool parsed(const std::string& text, juce::var& out)
+        {
+            if (json::parse(juceText(text), out).wasOk())
+                return true;
+            const std::string mended = mendedEscapes(text);
+            return mended != text && json::parse(juceText(mended), out).wasOk();
+        }
+    }
+
     juce::var parseJson(const std::string& text)
     {
         juce::var v;
-        if (json::parse(juceText(text), v).failed())
-            return {};
-        return v;
+        return parsed(text, v) ? v : juce::var();
     }
 
     juce::var parseOwnJson(const std::string& text)
@@ -59,9 +113,35 @@ namespace playground::claude
     }
 
     // ---- errors ------------------------------------------------------------------------------------------------------
+    std::string bodyText(std::string_view body)
+    {
+        // Windows-1252's 0x80 to 0x9F, the rest of its upper half being Latin-1's; the five it leaves open as U+FFFD.
+        static constexpr char16_t kUpper[32] = {
+            0x20AC, 0xFFFD, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0xFFFD, 0x017D, 0xFFFD,
+            0xFFFD, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0xFFFD, 0x017E, 0x0178 };
+        std::string out;
+        out.reserve(body.size());
+        for (std::size_t at = 0; at < body.size();)
+        {
+            if (const std::size_t n = utf8CharacterAt(body, at); n > 0)
+            {
+                out.append(body.substr(at, n));
+                at += n;
+                continue;
+            }
+            const auto byte = static_cast<unsigned char>(body[at++]);
+            const unsigned c = byte < 0xA0 ? kUpper[byte - 0x80] : byte;
+            if (c >= 0x800)
+                out += static_cast<char>(0xE0 | (c >> 12));
+            out += static_cast<char>(c >= 0x800 ? 0x80 | ((c >> 6) & 0x3F) : 0xC0 | (c >> 6));
+            out += static_cast<char>(0x80 | (c & 0x3F));
+        }
+        return out;
+    }
+
     std::string errorMessage(const std::string& body)
     {
-        const juce::var v = parseJson(body);
+        const juce::var v = parseJson(bodyText(body));
         if (auto* o = v.getDynamicObject())
             if (auto* e = o->getProperty("error").getDynamicObject())
                 return e->getProperty("message").toString().toStdString();
@@ -72,7 +152,7 @@ namespace playground::claude
     {
         std::string message = errorMessage(body);
         if (message.empty())
-            message = std::string(lang::headOf(body, 300));   // never inside a character
+            message = std::string(lang::headOf(bodyText(body), 300));   // never inside a character
         switch (status)
         {
             case 401: return "the API key was refused (" + message + "): add it again";
@@ -630,7 +710,11 @@ namespace playground::claude
         const juce::var v = parseJson(data);
         auto* o = v.getDynamicObject();
         if (o == nullptr)
+        {
+            if (const std::size_t at = data.find_first_not_of(" \t\r\n"); at != std::string::npos && data[at] == '{')
+                ++unread_;
             return;
+        }
         const std::string kind = type.empty() ? o->getProperty("type").toString().toStdString() : type;
         if (kind == "message_start")
         {
@@ -744,7 +828,7 @@ namespace playground::claude
             {
                 // The API's own call: its input as it streamed (valid; kept as the API wrote it).
                 juce::var input;
-                if (b.json.empty() || !json::parse(juceText(b.json), input).wasOk()
+                if (b.json.empty() || !parsed(b.json, input)
                     || input.getDynamicObject() == nullptr)
                     input = b.object.getProperty("input", juce::var(new juce::DynamicObject()));
                 bo->setProperty("input", input);
@@ -763,7 +847,7 @@ namespace playground::claude
                 // Streamed eagerly: the API did not validate the input, so it is parsed strictly here.
                 juce::var input;
                 const bool ok = b.json.empty()
-                             || (oneObject(b.json) && json::parse(juceText(b.json), input).wasOk());
+                             || (oneObject(b.json) && parsed(b.json, input));
                 if (b.json.empty())
                     input = juce::var(new juce::DynamicObject());
                 if (!ok || input.getDynamicObject() == nullptr)

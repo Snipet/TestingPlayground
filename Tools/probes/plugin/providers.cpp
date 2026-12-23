@@ -28,7 +28,12 @@
 //             no Authorization; the prompt's short form (its context unsaid); calls sent
 //             whole without an index and a "stop" after them still run, and so do those streamed under one index, with
 //             ids of their own or none (a call whose every piece has a new id, or its name again, stays one); a server
-//             that read far less than was sent is noted once
+//             that read far less than was sent is noted once; a text with half a surrogate pair or a NUL as an escape
+//             keeps every word, and a chunk that is no JSON is said to be missing, once a turn
+//   NAMES     a call by a name the model made up (a prefix, a space, a tail, none, 90 letters): it runs nothing, not even
+//             where the name with its signs changed would be a tool's; its result says to use the exact name; the history
+//             has it under a name every API takes, in the next requests of each kind, and a chat an earlier build kept with
+//             the raw name too; Gemini's the same
 //   PICTURES  a model that refuses a picture: the request made again with a line of text in its place, a note, and
 //             the model takes none from then on
 //   LIMITS    an answer cut at its length: the turn goes on with the plugin's line, naming the server's limit (no
@@ -52,7 +57,8 @@
 //             prompt cached, thinking, its key alone), the history without another provider's thought_signature in the
 //             builder's request and in the planner's, every tool id in its alphabet, no message empty or blank
 //   ERRORS    the provider named in its errors; a local server not running asked about; a body that is no JSON, a raw
-//             error and a redirect's address cut short never inside a character
+//             error and a redirect's address cut short never inside a character; a page that is no UTF-8 read as
+//             Windows-1252
 //   SERVERS   a server that lists no model yet: said, and its list asked for again next turn, its model then taken;
 //             a turn with no model whose list could not be read says why and sends nothing (LM Studio not running:
 //             is it running?; a key the server refused: the key's problem); a redirect is never followed (the one
@@ -749,6 +755,95 @@ PROBE(plugin, providers)
         P.eq("local.name_repeated_one_call", callsOf() == "edit_file {\"name\":\"a.fm\",\"edits\":[{\"old_text\":\"}\"}]}; " ? 1 : 0, 1);
     }
 
+    // ---- NAMES -------------------------------------------------------------------------------------------------------------
+    {
+        // Ollama still: a text in chunks with half of an emoji's pair in each of two, and an escaped NUL.
+        const auto chunk = [](const std::string& content) { return "data: {\"choices\":[{\"delta\":{\"content\":\"" + content + "\"}}]}\n\n"; };
+        const std::string ends = "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        script->add(stream(chunk("one ") + chunk("two \\ud83d") + chunk("\\ude00 three ") + chunk("four\\u0000 five") + chunk(" six") + ends));
+        agent.send("count");
+        agent.waitIdle();
+        const std::string counted = lastText(agent.chatState(), pg::ChatEntry::Kind::assistant);
+        P.eq("names.no_words_lost", counted == "one two \xEF\xBF\xBD\xEF\xBF\xBD three four\xEF\xBF\xBD five six" ? 1 : 0, 1);
+        const auto missing = [&] {
+            int n = 0;
+            for (const pg::ChatEntry& e : agent.chatState().entries)
+                n += e.kind == pg::ChatEntry::Kind::note && has(e.text, "could not be read") ? 1 : 0;
+            return n;
+        };
+        const int before = missing();
+        script->add(stream(chunk("here ") + "data: {\"choices\":[{\"delta\":{\"content\":\"gone \"}\n\n" + "data: {\"choices\":[{\"del\n\n" + chunk("and there") + ends));
+        agent.send("again");
+        agent.waitIdle();
+        P.eq("names.missing_words_said", lastText(agent.chatState(), pg::ChatEntry::Kind::assistant) == "here and there" && missing() == before + 1 ? 1 : 0, 1);
+
+        const auto plain = [](const std::string& n) {
+            return !n.empty() && n.size() <= 64 && std::all_of(n.begin(), n.end(), [](unsigned char c) { return std::isalnum(c) != 0 || c == '_' || c == '-'; });
+        };
+        const auto isTool = [](const std::string& n) {
+            for (const juce::var& t : arr(pg::ChatAgent::toolDefinitions()))
+                if (str(t, "name") == n)
+                    return true;
+            return false;
+        };
+        const pg::Draft was = processor.editorPort().draft();
+        const std::vector<std::string> made{ "functions.write_file", "write file", "write_file<|channel|>commentary", "", std::string(90, 'w') };
+        int refused = 0, sent = 0;
+        for (const std::string& name : made)
+        {
+            const int from = script->postCount();
+            if (!name.empty())
+                script->add(stream(fake::OpenAiSse("qwen-probe:32b").call(0, "call_m", name, "{\"name\":\"made.fm\",\"content\":\"// no\"}")
+                                       .finish("tool_calls").usage(2048, 30).done().str()));
+            script->add(stream(fake::OpenAiSse("qwen-probe:32b").text("By its name, then.").finish("stop").usage(2048, 10).done().str()));
+            agent.send("write it");
+            agent.waitIdle();
+            if (name.empty())
+                continue;
+            const juce::Array<juce::var> m = arr(claude::parseJson(script->body(from + 1)).getProperty("messages", {}));
+            const std::string said = m.size() > 1 ? str(m[m.size() - 1], "content") : std::string();
+            const juce::Array<juce::var> calls = arr(m.size() > 1 ? m[m.size() - 2].getProperty("tool_calls", {}) : juce::var());
+            const std::string as = calls.isEmpty() ? std::string() : str(calls[0].getProperty("function", {}), "name");
+            std::printf("a call to '%s' went back as '%s': %s\n", name.substr(0, 40).c_str(), as.c_str(), said.substr(0, 80).c_str());
+            refused += has(said, "Error: ") && has(said, "exact name") ? 1 : 0;
+            sent += plain(as) && !isTool(as) ? 1 : 0;
+        }
+        P.eq("names.refused", refused, 4);
+        P.eq("names.sent_plain", sent, 4);
+        P.eq("names.ran_nothing", processor.editorPort().draft().files == was.files ? 1 : 0, 1);
+        const auto allPlain = [&](const juce::var& messages) {
+            int calls = 0;
+            for (const juce::var& m : arr(messages))
+                for (const juce::var& b : arr(m.getProperty("content", {})))
+                    if (str(b, "type") == "tool_use")
+                    {
+                        ++calls;
+                        if (!plain(str(b, "name")))
+                            return -1;
+                    }
+            return calls;
+        };
+        P.ge("names.history_plain", allPlain(claude::parseJson(agent.saveState()).getProperty("messages", {})), 4);
+        // A chat an earlier build kept, with the name as it came.
+        const juce::Array<juce::var> old{
+            input({ { "role", "user" }, { "content", "hello" } }),
+            input({ { "role", "assistant" }, { "content", juce::Array<juce::var>{ input({ { "type", "tool_use" }, { "id", "call_o" }, { "name", "write file" }, { "input", input({}) } }) } } }),
+            input({ { "role", "user" }, { "content", juce::Array<juce::var>{ input({ { "type", "tool_result" }, { "tool_use_id", "call_o" }, { "content", "no" } }) } } })
+        };
+        const juce::var request = input({ { "model", "m" }, { "messages", old }, { "tools", juce::Array<juce::var>() } });
+        P.eq("names.old_chat", allPlain(pr::forAnthropic(old)) == 1 && str(arr(old[1].getProperty("content", {}))[0], "name") == "write file"
+                                   && !has(pr::body({ "openai", "http://localhost:11434/v1", "" }, request, {}), "write file")
+                                   && !has(pr::body({ "gemini", "", "" }, request, {}), "write file") ? 1 : 0, 1);
+        // Gemini's.
+        claude::MessageBuilder gemini;
+        const std::unique_ptr<pr::Stream> s = pr::streamFor({ "gemini", "", "" }, [&](const std::string& t, const std::string& d) { gemini.event(t, d); });
+        s->event("", R"({"candidates":[{"content":{"parts":[{"functionCall":{"name":"default_api.run_program","args":{}}},{"functionCall":{"args":{}}},{"functionCall":{"name":"run_program","args":{}}}]},"finishReason":"STOP"}]})");
+        s->finish();
+        const juce::Array<juce::var> three = arr(gemini.content());
+        P.eq("names.gemini", three.size() == 3 && plain(str(three[0], "name")) && !isTool(str(three[0], "name")) && plain(str(three[1], "name"))
+                                 && !isTool(str(three[1], "name")) && str(three[2], "name") == "run_program" ? 1 : 0, 1);
+    }
+
     // ---- PICTURES ----------------------------------------------------------------------------------------------------------
     {
         const juce::File f = pictureFile("providers-pictures");
@@ -1082,6 +1177,8 @@ PROBE(plugin, providers)
         P.eq("errors.cut_whole", valid(pr::errorText(ollama, 502, across(300))) && valid(claude::apiError(502, across(300)))
                                      && valid(pr::errorText(openai, 400, raw))
                                      && valid(pr::redirectText(ollama, 307, "http://x/" + across(191))) ? 1 : 0, 1);
+        P.eq("errors.page_1252", has(pr::errorText(ollama, 502, "<p>Passerelle bloqu\xE9" "e \x96 r\xE9" "essayez"),
+                                     "Passerelle bloqu\xC3\xA9" "e \xE2\x80\x93 r\xC3\xA9" "essayez") ? 1 : 0, 1);
     }
 
     // ---- SERVERS -----------------------------------------------------------------------------------------------------------

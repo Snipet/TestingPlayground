@@ -186,10 +186,16 @@ namespace playground::chatstore
     std::optional<Loaded> loadChat(std::string_view owner, std::string_view id, std::string* why = nullptr);
     // A chat written (the folder made, 0700, the files 0600): `stamp` is what the caller last wrote or read of it (none:
     // it has not), and becomes what it wrote. `conflict`, and nothing written, when the file is there and not as
-    // `stamp` says (another writer's: the caller keeps its chat under a new id instead), or there and `stamp` none.
+    // `stamp` says (another writer's: the caller keeps its chat under a new id instead), or there and `stamp` none. The
+    // look and the write are one step among the processes too (chats/.chats-lock, waited for files::kWaitMs at most).
+    // While another holds it still, `busy` says what a save does: fail (`failed`, with why: the caller's next save tries
+    // again) or, as a save with none after it must (another chat is to show, or the plugin goes), look and write all
+    // the same. A chat its caller never wrote or read (`stamp` none) is written all the same whatever `busy` says, and
+    // so is one renamed, moved or deleted.
     enum class SaveResult : uint8_t { ok, conflict, failed };
+    enum class IfBusy : uint8_t { fail, write };
     SaveResult saveChat(std::string_view owner, const ChatMeta& meta, const std::string& state, Stamp& stamp,
-                        std::string* why = nullptr);
+                        std::string* why = nullptr, IfBusy busy = IfBusy::fail);
     // The user's title for a chat (named), its .meta written again; false when there is no such chat.
     bool renameChat(std::string_view owner, std::string_view id, std::string_view title);
     // A chat deleted (both files); a chat moved to another owner's folder (a chat with no project going with the

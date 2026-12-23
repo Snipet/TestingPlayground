@@ -13,7 +13,8 @@
 //                   tool_use blocks with their input parsed from the streamed JSON, a compaction block's summary), the
 //                   stop reason and the usage (summed over the request's iterations when the API lists them), and
 //                   callbacks as text, thinking, tool calls and compactions arrive, for the chat's live view.
-//   apiError        an error response's message ("invalid x-api-key"), from its JSON body.
+//   apiError        an error response's message ("invalid x-api-key"), from its JSON body, or the start of a body that
+//                   is none (a proxy's or a firewall's page: bodyText).
 //
 // Requests are built by ChatAgent; the API version is kApiVersion (2026-10-21: no temperature, top_p or top_k).
 #pragma once
@@ -145,6 +146,8 @@ namespace playground::claude
         const std::string& error() const noexcept { return error_; }  // an error event's message
         const std::string& errorType() const noexcept { return errorType_; }   // its type ("overloaded_error")
         const Usage& usage() const noexcept { return usage_; }
+        // How many events were meant as JSON (they begin with a '{') and could not be read: what they held is missing.
+        int unread() const noexcept { return unread_; }
         // The id of the container the response names ("" for none): where the server tools' code ran.
         const std::string& container() const noexcept { return container_; }
 
@@ -171,6 +174,7 @@ namespace playground::claude
         std::string stopReason_, model_, error_, errorType_, container_;
         Usage usage_;
         bool finished_ = false;
+        int unread_ = 0;
         std::vector<std::pair<std::string, std::string>> invalid_;
     };
 
@@ -180,10 +184,15 @@ namespace playground::claude
     // Just the message of an error response's body ("" when it has none).
     std::string errorMessage(const std::string& body);
 
+    // An error response's body as UTF-8, for its words: a page that is none, from a proxy, a firewall or a gateway on the
+    // way, is in Windows-1252 as a rule (or Latin-1, which it holds), so a byte that is part of no character is read so.
+    std::string bodyText(std::string_view body);
+
     // JSON helpers on juce::var. object() is inline: the request reading (ChatScenario.cpp), which the headless renderer
     // (Source/render) compiles too, needs it without this file's client. parseJson reads what came from outside (none past
-    // json::kMaxDepth, Json.h); parseOwnJson what toJson wrote, a tool call's input in it (a chat's file, a copy of a
-    // message: to json::kOwnDepth).
+    // json::kMaxDepth, Json.h; an escaped NUL and half a surrogate pair, which JUCE's parser refuses with the whole text
+    // they stand in, as U+FFFD: a chunk of an answer keeps its words); parseOwnJson what toJson wrote, a tool call's input
+    // in it (a chat's file, a copy of a message: to json::kOwnDepth).
     juce::var parseJson(const std::string& text);
     juce::var parseOwnJson(const std::string& text);
     std::string toJson(const juce::var& v);

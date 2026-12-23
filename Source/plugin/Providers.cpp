@@ -729,7 +729,7 @@ namespace playground::providers
                             calls.add(claude::object(
                                 { { "id", b.getProperty("id", "") },
                                   { "type", "function" },
-                                  { "function", claude::object({ { "name", b.getProperty("name", "") },
+                                  { "function", claude::object({ { "name", utf8(nameInHistory(str(b, "name"))) },
                                                                  { "arguments", utf8(claude::toJson(b.getProperty("input", juce::var(new juce::DynamicObject())))) } }) } }));
                     }
                     juce::var msg = claude::object({ { "role", "assistant" } });
@@ -854,9 +854,10 @@ namespace playground::providers
                             parts.add(textPart(summaryText(b)));
                         else if (type == "tool_use")
                         {
-                            names[str(b, "id")] = str(b, "name");
+                            const std::string name = nameInHistory(str(b, "name"));
+                            names[str(b, "id")] = name;
                             juce::var call = claude::object(
-                                { { "functionCall", claude::object({ { "name", b.getProperty("name", "") },
+                                { { "functionCall", claude::object({ { "name", utf8(name) },
                                                                      { "args", b.getProperty("input", juce::var(new juce::DynamicObject())) } }) } });
                             if (const std::string sig = str(b, "thought_signature"); !sig.empty())
                                 call.getDynamicObject()->setProperty("thoughtSignature", utf8(sig));
@@ -1215,6 +1216,9 @@ namespace playground::providers
                 emit("content_block_delta", claude::object({ { "type", "content_block_delta" }, { "index", i }, { "delta", d } }));
             }
 
+            // An event of the provider's that is no JSON: as it came, for the builder to count (MessageBuilder::unread).
+            void unread(const std::string& data) { sink_("", data); }
+
             void close(int i) { emit("content_block_stop", claude::object({ { "type", "content_block_stop" }, { "index", i } })); }
 
             // `cost`: the provider's own figure in USD (OpenRouter's usage.cost), as usage.cost; < 0 unsaid.
@@ -1330,8 +1334,13 @@ namespace playground::providers
                     return;
                 }
                 const juce::var v = claude::parseJson(data);
-                if (!v.isObject() || errored_)
+                if (errored_)
                     return;
+                if (!v.isObject())
+                {
+                    out_.unread(data);
+                    return;
+                }
                 if (v.hasProperty("error"))
                 {
                     out_.start(model_);
@@ -1424,7 +1433,7 @@ namespace playground::providers
                         closeCurrent(out_, cur_);
                         call.index = out_.open(claude::object({ { "type", "tool_use" },
                                                                 { "id", utf8(newCallId()) },
-                                                                { "name", utf8(call.name) },
+                                                                { "name", utf8(nameInHistory(call.name)) },
                                                                 { "input", juce::var(new juce::DynamicObject()) } }));
                         call.started = true;
                     }
@@ -1484,8 +1493,13 @@ namespace playground::providers
             void event(const std::string&, const std::string& data) override
             {
                 const juce::var v = claude::parseJson(data);
-                if (!v.isObject() || errored_)
+                if (errored_)
                     return;
+                if (!v.isObject())
+                {
+                    out_.unread(data);
+                    return;
+                }
                 if (v.hasProperty("error"))
                 {
                     out_.start({});
@@ -1516,7 +1530,7 @@ namespace playground::providers
                         closeCurrent(out_, cur_);
                         juce::var block = claude::object({ { "type", "tool_use" },
                                                            { "id", utf8(newCallId()) },
-                                                           { "name", fc.getProperty("name", "") },
+                                                           { "name", utf8(nameInHistory(str(fc, "name"))) },
                                                            { "input", juce::var(new juce::DynamicObject()) } });
                         if (const std::string sig = str(part, "thoughtSignature"); !sig.empty())
                             block.getDynamicObject()->setProperty("thought_signature", utf8(sig));
@@ -1572,12 +1586,13 @@ namespace playground::providers
     {
         std::string messageOf(const std::string& body)
         {
-            const juce::var v = claude::parseJson(body);
+            const std::string text = claude::bodyText(body);
+            const juce::var v = claude::parseJson(text);
             if (v.isObject() && v.hasProperty("error"))
                 return errorOf(v.getProperty("error", juce::var()));
             if (v.isObject() && v.hasProperty("message"))
                 return str(v, "message");
-            return std::string(lang::headOf(body, 300));   // a page that is no JSON: never cut inside a character
+            return std::string(lang::headOf(text, 300));   // a page that is no JSON: never cut inside a character
         }
     }
 
@@ -1663,12 +1678,30 @@ namespace playground::providers
                 || contains(e, "function_declarations") || contains(e, "functiondeclarations"));
     }
 
+    std::string nameInHistory(const std::string& given)
+    {
+        constexpr std::size_t kMostName = 64;
+        const auto taken = [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+        };
+        if (!given.empty() && given.size() <= kMostName && std::all_of(given.begin(), given.end(), taken))
+            return given;
+        std::string out = kNoTool;
+        for (const char c : given)
+            if (out.size() < kMostName)
+                out += taken(c) ? c : '_';
+        return out;
+    }
+
     juce::var forAnthropic(const juce::Array<juce::var>& messages)
     {
+        const auto misnamed = [](const juce::var& b) {
+            return str(b, "type") == "tool_use" && nameInHistory(str(b, "name")) != str(b, "name");
+        };
         bool any = false;
         for (const juce::var& m : messages)
             for (const juce::var& b : arrayOf(m.getProperty("content", juce::var())))
-                any = any || b.hasProperty("thought_signature");
+                any = any || b.hasProperty("thought_signature") || misnamed(b);
         if (!any)
             return messages;
         juce::Array<juce::var> out;
@@ -1678,7 +1711,11 @@ namespace playground::providers
             if (juce::Array<juce::var>* blocks = copy.getProperty("content", juce::var()).getArray())
                 for (juce::var& b : *blocks)
                     if (auto* o = b.getDynamicObject())
+                    {
                         o->removeProperty("thought_signature");
+                        if (misnamed(b))
+                            o->setProperty("name", utf8(nameInHistory(str(b, "name"))));
+                    }
             out.add(copy);
         }
         return out;

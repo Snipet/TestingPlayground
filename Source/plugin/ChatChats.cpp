@@ -139,7 +139,7 @@ namespace playground
     }
 
     // ---- writing it ---------------------------------------------------------------------------------------------------
-    void ChatAgent::keep()
+    void ChatAgent::keep(chatstore::IfBusy busy)
     {
         {
             const std::lock_guard<std::mutex> lock(mutex_);
@@ -147,7 +147,7 @@ namespace playground
                 settleChoices();
         }
         const std::lock_guard<std::mutex> store(storeMutex_);
-        keepLocked();
+        keepLocked(busy);
     }
 
     void ChatAgent::keepIdle()
@@ -160,7 +160,7 @@ namespace playground
         keep();
     }
 
-    void ChatAgent::keepLocked()
+    void ChatAgent::keepLocked(chatstore::IfBusy busy)
     {
         std::string owner, wasId;
         chatstore::ChatMeta meta;
@@ -200,7 +200,7 @@ namespace playground
                     storedRevision_ = revision;
                 return;
             }
-            r = chatstore::saveChat(owner, meta, json, stamp, &why);
+            r = chatstore::saveChat(owner, meta, json, stamp, &why, busy);
             if (r == chatstore::SaveResult::conflict)
             {
                 // Another writer changed this chat's file since it was read here (the same chat open in another
@@ -223,7 +223,7 @@ namespace playground
                 addEntry(ChatEntry::Kind::note, std::string("This chat could not be kept on ") + kThisMachine + " ("
                                                     + (why.empty() ? std::string("the write failed") : why)
                                                     + "). It is tried again after each answer and each save of the session; "
-                                                      "until it is kept, closing the plugin loses it.");
+                                                      "until it is kept, closing the plugin may lose it.");
                 touch();
             }
             return;
@@ -307,13 +307,14 @@ namespace playground
     {
         {
             const std::lock_guard<std::mutex> lock(mutex_);
-            if (how == OwnerChange::open && owner != chatOwner_ && onTurnThread())
+            const bool shown = owner == chatOwner_ && !(how == OwnerChange::open && ownerMoving_);
+            if (how == OwnerChange::open && !shown && onTurnThread())
             {
                 pendingOwner_ = { true, owner, label };   // Claude Desktop's call opened a project: at the call's end
                 return false;
             }
             pendingOwner_ = {};                        // an owner asked since (the user's open meanwhile) stands
-            if (owner == chatOwner_)
+            if (shown)
             {
                 if (ownerLabel_ != label)
                 {
@@ -325,10 +326,9 @@ namespace playground
         }
         if (how == OwnerChange::open)
         {
-            stop();
-            joinWorker();
+            const std::unique_lock<std::mutex> turns = endTurn();
             const std::lock_guard<std::mutex> store(storeMutex_);
-            keepLocked();                              // the chat shown stays with its owner
+            keepLocked(chatstore::IfBusy::write);      // the chat shown stays with its owner
             showNewest(owner, label);
             return true;
         }
@@ -338,6 +338,12 @@ namespace playground
         bool stored = false, worth = false;
         {
             const std::lock_guard<std::mutex> lock(mutex_);
+            if (owner == chatOwner_)
+            {
+                ownerLabel_ = label;                   // shown meanwhile (a call's open that was on its way, a session's
+                touch();                               // chat): its own chat, which nothing is carried to
+                return false;
+            }
             from = chatOwner_;
             id = chatId_;
             stored = !chatStamp_.none();
@@ -367,7 +373,7 @@ namespace playground
             return false;
         }
         // Another project's chat: it keeps its own, and a copy goes on with the new project.
-        keepLocked();
+        keepLocked(chatstore::IfBusy::write);
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             chatOwner_ = owner;
@@ -383,16 +389,21 @@ namespace playground
 
     void ChatAgent::applyPendingOwner()
     {
+        // Taken with the store's lock held, so an owner asked meanwhile either takes its place (setOwner, restoreChat and
+        // adoptChat clear it) or shows after it.
+        const std::lock_guard<std::mutex> store(storeMutex_);
         PendingOwner p;
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             p = std::exchange(pendingOwner_, PendingOwner{});
+            ownerMoving_ = p.set;
         }
         if (!p.set)
             return;
-        const std::lock_guard<std::mutex> store(storeMutex_);
-        keepLocked();
+        keepLocked(chatstore::IfBusy::write);
         showNewest(p.owner, p.label);
+        const std::lock_guard<std::mutex> lock(mutex_);
+        ownerMoving_ = false;
     }
 
     void ChatAgent::restoreChat(const std::string& owner, const std::string& label, const std::string& id, const std::string& from)
@@ -401,16 +412,16 @@ namespace playground
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             pendingOwner_ = {};                        // the session's owner stands over one a call waits to show
-            if (source == owner && owner == chatOwner_ && ((!id.empty() && id == chatId_) || (id.empty() && !worthKeeping())))
+            if (source == owner && owner == chatOwner_ && !ownerMoving_
+                && ((!id.empty() && id == chatId_) || (id.empty() && !worthKeeping())))
             {
                 ownerLabel_ = label;                   // the chat shown already (a host setting the state it got)
                 return;
             }
         }
-        stop();
-        joinWorker();
+        const std::unique_lock<std::mutex> turns = endTurn();
         const std::lock_guard<std::mutex> store(storeMutex_);
-        keepLocked();
+        keepLocked(chatstore::IfBusy::write);
         if (chatstore::validId(id))
             if (const std::optional<chatstore::Loaded> l = chatstore::loadChat(source, id))
             {
@@ -439,16 +450,15 @@ namespace playground
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             pendingOwner_ = {};                        // the session's owner stands over one a call waits to show
-            if (owner == chatOwner_ && id == chatId_)
+            if (owner == chatOwner_ && id == chatId_ && !ownerMoving_)
             {
                 ownerLabel_ = label;
                 return;
             }
         }
-        stop();
-        joinWorker();
+        const std::unique_lock<std::mutex> turns = endTurn();
         const std::lock_guard<std::mutex> store(storeMutex_);
-        keepLocked();
+        keepLocked(chatstore::IfBusy::write);
         if (const std::optional<chatstore::Loaded> l = chatstore::loadChat(owner, id))
         {
             showChat(*l, owner, label);                // kept before (and what was said since)
@@ -520,10 +530,16 @@ namespace playground
             touch();
             return false;
         }
-        stop();
-        joinWorker();
+        const std::unique_lock<std::mutex> turns = endTurn();
         const std::lock_guard<std::mutex> store(storeMutex_);
-        keepLocked();
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            if (id == chatId_)
+                return true;                       // shown meanwhile (a session loaded): as it is now
+            if (owner != chatOwner_)
+                return false;                      // the call that ended, or that session, changed the chat's owner
+        }
+        keepLocked(chatstore::IfBusy::write);
         showChat(*l, owner, label);
         return true;
     }
@@ -550,11 +566,10 @@ namespace playground
         };
         if (another())
             return false;                              // before its turn is stopped
-        stop();
-        joinWorker();
+        const std::unique_lock<std::mutex> turns = endTurn();
         const std::lock_guard<std::mutex> store(storeMutex_);
         if (another())
-            return false;                              // the call that ended changed the chat's owner
+            return false;                              // the call that ended (or a session loaded) changed the chat
         std::string owner, label, shown;
         {
             const std::lock_guard<std::mutex> lock(mutex_);

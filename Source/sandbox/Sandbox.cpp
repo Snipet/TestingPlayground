@@ -10,6 +10,7 @@
 #include "fminus/GuiSpec.h"
 #include "fminus/Lang.h"
 #include "fminus/Utf8Path.h"
+#include "text/Folder.h"
 #include "text/JuceText.h"
 
 #include "Product.h"
@@ -389,14 +390,14 @@ namespace playground::sandbox
             (void)m.loadFileAsData(manifest);
         const std::vector<std::string> copies = syncCopies(std::string_view(static_cast<const char*>(manifest.getData()), manifest.getSize()));
         std::vector<std::string> names;
-        for (const juce::DirectoryEntry& e : juce::RangedDirectoryIterator(named, false, "*", juce::File::findFiles))
+        for (const juce::File& f : filesIn(named))
         {
-            const std::string n = e.getFile().getFileName().toStdString();
+            const std::string n = f.getFileName().toStdString();
             if (!validFileName(n) || !isProgramFile(juce::String(str(n)).toLowerCase().toStdString())
                 || std::find(copies.begin(), copies.end(), n) != copies.end())
                 continue;
-            if (n == "host.fm" && e.getFile().getSize() == static_cast<juce::int64>(lang::hostText().size())
-                && e.getFile().loadFileAsString().toStdString() == lang::hostText())
+            if (n == "host.fm" && f.getSize() == static_cast<juce::int64>(lang::hostText().size())
+                && f.loadFileAsString().toStdString() == lang::hostText())
                 continue;
             names.push_back(n);
         }

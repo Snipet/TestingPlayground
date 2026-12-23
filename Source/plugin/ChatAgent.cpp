@@ -279,6 +279,16 @@ namespace playground
 
         bool unsummarized(const juce::var& b) { return str(b, "type") == "compaction" && !summarized(b); }
 
+        // A summary for a model that takes no compaction block, and the user's message a history that starts at one gets.
+        juce::var summaryWords(const juce::var& b)
+        {
+            return text("(A summary of the conversation before this point:)\n" + str(b, "content"));
+        }
+        juce::var conversationSoFar()
+        {
+            return claude::object({ { "role", "user" }, { "content", juce::Array<juce::var>{ text("(The conversation so far.)") } } });
+        }
+
         // A text block with nothing but white space in it (the API refuses one in a history).
         bool blankText(const juce::var& b)
         {
@@ -1157,7 +1167,7 @@ namespace playground
                         || type == "fallback")
                         continue;
                     if (type == "compaction")
-                        kept.add(text("(A summary of the conversation before this point:)\n" + str(b, "content")));
+                        kept.add(summaryWords(b));
                     else if (type == "text" && b.hasProperty("citations"))
                         kept.add(text(str(b, "text")));
                     else
@@ -1168,8 +1178,7 @@ namespace playground
                 out.add(claude::object({ { "role", juce::String(role) }, { "content", kept } }));
             }
             if (!out.isEmpty() && str(out[0], "role") == "assistant")
-                out.insert(0, claude::object({ { "role", "user" },
-                                               { "content", juce::Array<juce::var>{ text("(The conversation so far.)") } } }));
+                out.insert(0, conversationSoFar());
             return out;
         }
 
@@ -1513,7 +1522,10 @@ namespace playground
             const std::lock_guard<std::mutex> lock(mutex_);
             attachCv_.notify_all();                // a message waiting for its pictures (takePending) goes now
         }
-        joinWorker();
+        {
+            const std::lock_guard<std::mutex> turns(turnsMutex_);
+            joinWorker();
+        }
         {
             const std::lock_guard<std::mutex> lock(usageMutex_);
             usageStopping_ = true;                 // a usage read a probe held goes on (holdUsageReadsForTests)
@@ -1531,7 +1543,7 @@ namespace playground
             {
             }
         };
-        last([this] { keep(); });                  // the chat stays on this Mac (the plugin closed unsaved)
+        last([this] { keep(chatstore::IfBusy::write); });   // the chat stays on this Mac (the plugin closed unsaved)
         last([this] { runUsageReset(); });         // a reset the user confirmed runs, though the job thread never
                                                    // reached it (a queued job is dropped above): nothing if none waits
         last([] { usage::flush(); });              // what the ledger has not written yet
@@ -1548,7 +1560,10 @@ namespace playground
 
     void ChatAgent::waitIdle()
     {
-        joinWorker();
+        {
+            const std::lock_guard<std::mutex> turns(turnsMutex_);
+            joinWorker();
+        }
         waitJobs();
     }
 
@@ -1607,6 +1622,17 @@ namespace playground
     {
         if (worker_.joinable())
             worker_.join();
+    }
+
+    std::unique_lock<std::mutex> ChatAgent::endTurn()
+    {
+        stop();                                    // whoever holds the turn may be waiting for it to end
+        std::unique_lock<std::mutex> turns(turnsMutex_);
+        stop();                                    // and one that began while this waited (a message sent meanwhile)
+        joinWorker();
+        if (switchHook_)
+            switchHook_();
+        return turns;
     }
 
     // ---- ChatPort -----------------------------------------------------------------------------------------------------
@@ -1881,6 +1907,11 @@ namespace playground
     {
         const std::string trimmed = juce::String(message).trim().toStdString();
         const auto nothing = [&] { return trimmed.empty() && attached_.empty() && attaching_ == 0; };   // mutex held
+        // Held by another call (a state a host loads on a thread of its own), the chat shown is being replaced: the words
+        // are no message of the one that comes, and the box keeps them.
+        const std::unique_lock<std::mutex> turns(turnsMutex_, std::try_to_lock);
+        if (!turns.owns_lock())
+            return false;
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             if (busy_ || nothing())
@@ -2033,6 +2064,9 @@ namespace playground
 
     void ChatAgent::answer(const std::vector<std::string>& answers)
     {
+        const std::unique_lock<std::mutex> turns(turnsMutex_, std::try_to_lock);
+        if (!turns.owns_lock())
+            return;                                // another chat is on its way, as for send
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             if (busy_ || asking_.empty())
@@ -2181,10 +2215,9 @@ namespace playground
     // A new chat: the one shown kept on this Mac (it stays in the list), then a new one of the same owner.
     void ChatAgent::newChat()
     {
-        stop();
-        joinWorker();
+        const std::unique_lock<std::mutex> turns = endTurn();
         const std::lock_guard<std::mutex> store(storeMutex_);
-        keepLocked();
+        keepLocked(chatstore::IfBusy::write);
         std::string owner, label;
         {
             const std::lock_guard<std::mutex> lock(mutex_);
@@ -2380,8 +2413,7 @@ namespace playground
 
     void ChatAgent::loadState(const std::string& json)
     {
-        stop();
-        joinWorker();
+        const std::unique_lock<std::mutex> turns = endTurn();
         readState(json);
     }
 
@@ -2639,6 +2671,32 @@ namespace playground
             if (auto* o = message.getDynamicObject())
                 o->setProperty("content", kept);
         }
+    }
+
+    // The history for a model that takes no compaction (its requests carry neither the edit nor its beta, which a
+    // compaction block needs): the summary in words, after a user's message, for good, so that what comes after stays
+    // append-only on any model. The thinking goes: it is bound to the block that was there.
+    void ChatAgent::summaryInWords()
+    {
+        bool any = false;
+        for (const auto& message : messages_)
+        {
+            const juce::var content = message.getProperty("content", juce::var());
+            const auto* blocks = content.getArray();
+            if (blocks == nullptr || std::none_of(blocks->begin(), blocks->end(), summarized))
+                continue;
+            juce::Array<juce::var> kept;
+            for (const auto& b : *blocks)
+                kept.add(summarized(b) ? summaryWords(b) : b);
+            if (auto* o = message.getDynamicObject())
+                o->setProperty("content", kept);
+            any = true;
+        }
+        if (!any)
+            return;
+        if (str(messages_[0], "role") == "assistant")
+            messages_.insert(0, conversationSoFar());
+        dropThinking();
     }
 
     // The max_tokens a request to this model asks for: the model's own limit, at most kMaxTokensCap.
@@ -3578,6 +3636,8 @@ namespace playground
                 dropThinking();                    // its thinking was made with the other tools
                 historyWeb_ = turnWeb_;
             }
+            if (model == models_.end() || !model->compaction)
+                summaryInWords();
             maxTokens = maxTokensFor(turnModel_);
             plannerAsks_ = 0;
             turnPlanUsage_.clear();
@@ -3601,6 +3661,7 @@ namespace playground
         int nullSummaries = 0;                     // pauses in a row that brought no summary (content null)
         int checkNudges = 0;                       // times this turn went on because a check failed
         bool worked = false;                       // a tool changed the program, the dials or the checks this turn
+        bool unreadSaid = false;                   // the chat said that part of an answer could not be read
         // The web pages the turn's answers cite (url, title), in order: listed under its last answer.
         std::vector<std::pair<std::string, std::string>> cited;
         std::size_t turnStart = 0;
@@ -3890,6 +3951,9 @@ namespace playground
                                    "misses part of the plugin's instructions. Give the model a longer context in the "
                                    "server's settings (32K tokens or more), or choose a model with one.");
                 }
+                if (builder->unread() > 0 && !std::exchange(unreadSaid, true))
+                    addEntry(ChatEntry::Kind::note, "Part of what the server sent could not be read (it is no JSON), so words of this "
+                                                    "answer may be missing.");
                 touch();
             }
 
@@ -6158,6 +6222,9 @@ namespace playground
                 out += std::string((a & 1u) != 0 ? "; " : "") + "samples beyond +-4 clipped";
             return out + "\n";
         }
+        if (name.rfind(providers::kNoTool, 0) == 0)              // a name no tool may have, mended for the history
+            return fail("There is no tool of the name this call gave: call a tool by its exact name as it is listed "
+                        "(write_file, say), with nothing before or after it.");
         return fail("There is no tool " + name);
     }
 }

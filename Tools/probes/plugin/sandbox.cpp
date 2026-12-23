@@ -26,7 +26,8 @@
 //            placeholder (gui.sandbox.shader.png), its colour from the folder's .sh file (read with the rest), its title
 //            in the library's text (funk/text.sh); values naming the field the shader reads (an input with no display
 //            of its own) changes its colour. On Linux, where FunkGui draws no GPU picture (common/Pictures.h), the
-//            render is SoftRaster's, its text saying why, the shader's cell the placeholder; the GPU's rows skipped
+//            render is SoftRaster's, its text saying why, the shader's cell the placeholder; the GPU's rows skipped. There
+//            a file in the folder whose name is no UTF-8 is passed over
 //   POINTER  a shader dial whose inputs are pointer.hover and pointer.down, opened from a folder: render's values of
 //            pointer.hover and pointer.down draw it hovered and pressed (gui.sandbox.pointer.png), the text saying so;
 //            its colours on the GPU (skipped where there are no GPU pictures)
@@ -634,6 +635,10 @@ PROBE(plugin, sandbox)
         const std::filesystem::path folder = std::filesystem::path(dir) / "program";
         std::filesystem::create_directories(folder);
         std::ofstream(folder / pg::kProgramName) << program();
+#if defined(__linux__)
+        // A file beside them whose name is no UTF-8 (another system's): passed over, as any name the editor cannot take.
+        std::ofstream(folder / ("Id\xE9" "e \xE0 tester" + std::string(150, 'y') + ".fm")) << "// x\n";
+#endif
         std::ofstream(folder / "panel.gui") << "section \"GLOW\" {\n    shader \"glow.sc\" inputs=\"glow shine\" width=200 height=120\n    knob glow\n    knob level\n"
                                                 "    menu shape \"RISING\" \"FALLING\"\n}\n";
         // The shader takes its colour from a .sh file of the program's own and writes its title with the library's text.

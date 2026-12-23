@@ -102,6 +102,8 @@
 //            open opened again mid-save stays open as opened, not edited; a version opened, or an example started
 //            afresh, saved or run again before its compile has landed: its own dials, or the defaults; a processor that
 //            goes with a save in flight and one more asked for saves both, in turn
+//   NAMES    a file in the projects' folder whose name is no UTF-8 (Linux; another system's): a project beside it saved,
+//            saved again and listed
 //   FULL     a save on a full disk (DiskFaults.h: the write cut short), and a preset's: refused in words, the project's
 //            file as it was and loading, nothing left beside it; the view's the same, its stars kept
 //   WHOLE    a project saved many times while another thread asks for its presets and the listing: never missing
@@ -158,6 +160,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <algorithm>
 #include <atomic>
 #include <filesystem>
@@ -1769,7 +1773,7 @@ PROBE(plugin, projects)
             (void)port.deleteProject(n, w);
     }
 
-    // ---- FULL, WHOLE, LARGE, LOCK, TWINS, CUT, UNREAD: what a write of the store leaves, whatever happens to it ------------
+    // ---- NAMES, FULL, WHOLE, LARGE, LOCK, TWINS, CUT, UNREAD: what a write of the store leaves, whatever happens to it ------------
     {
         const auto pathOf = [](const juce::File& f) { return pg::files::pathOf(f.getFullPathName().toStdString()); };
         const auto bytesOf = [&](const juce::File& f) { return pg::files::readWhole(pathOf(f)).value_or(std::string()); };
@@ -1793,6 +1797,24 @@ PROBE(plugin, projects)
             (void)save("Kept", k, &w);
         const std::string five = bytesOf(kept);
         P.eq("whole.setup", ps::load("Kept") && five.size() > 15000 && five.find('\r') == std::string::npos ? 1 : 0, 1);
+
+        // NAMES
+#if defined(__linux__)
+        {
+            const std::filesystem::path stray = std::filesystem::path(dir.getFullPathName().toStdString())
+                                              / ("Id\xE9" "e \xE0 tester" + std::string(150, 'y') + ".fmproject");
+            std::ofstream(stray) << "{}";
+            const int number = save("Kept Beside", 1, &w), again = save("Kept Beside", 2, &w);
+            int listed = 0;
+            for (const ps::Entry& e : ps::list())
+                listed += e.name == "Kept Beside" ? 1 : 0;
+            P.eq("names.saved_beside_no_utf8", number == 1 && again == 2 && listed == 1 && std::filesystem::exists(stray) ? 1 : 0, 1);
+            (void)ps::remove("Kept Beside");
+            std::filesystem::remove(stray);
+        }
+#else
+        probe::skip(P, "names.saved_beside_no_utf8", "a file's name is Unicode on this system");
+#endif
 
         // FULL
         if (const std::string no = probe::noFullDisk(); no.empty())
