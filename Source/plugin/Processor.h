@@ -298,10 +298,11 @@ namespace playground
         // Whether a RUN now may be a panel's edit (Compiler.h, "A panel's edit"): not while an A/B is on. Any thread.
         bool panelEdits() const;
         // What applying `s` does to the dials: the carry of `s` (or `given`) where it moves one (`slots`), a slot whose
-        // value the host or the user moved since the carry was made left as it is; `norms` every slot's value once it is
-        // done. A carry writes once: `s` applied again (a new revision, the same program) writes only `given`. Not `mine`:
-        // a later carry writes instead. writeDials writes them as host gestures, then the values' meaning is `s`'s
-        // program.
+        // value the host or the user moved since the carry was made left as it is, unless the panel or a MIDI control
+        // moved it (GesturePort::put) and it holds another dial now: they moved the one before; `norms` every slot's
+        // value once it is done. A carry writes once: `s` applied again (a new revision, the same program) writes only
+        // `given`. Not `mine`: a later carry writes instead. writeDials writes them as host gestures, then the values'
+        // meaning is `s`'s program.
         struct DialWrites
         {
             bool mine = false;
@@ -629,13 +630,26 @@ namespace playground
         // to find the project renamed in the Finder since), and this instance's own (its chats while no project is open;
         // kept in the session, <CHAT instance>; no two live processors of this process hold one: Processor.cpp's
         // heldIds). chatOwnerNow: the owner the chat shown belongs to now (the project's id, made when it has none;
-        // `opened`: the project read already), projectId_ followed; syncChatOwner tells the agent (open: the owner's
-        // newest chat shows; carry: the chat goes along; move, in carry's place, from a project whose file is gone);
-        // loadChat: the chat a state's <CHAT> names (setStateInformation), the instance's id with it.
+        // `opened`: the project read already), projectId_ followed, with the project open and the instance it was found
+        // for (ChatOf; stands: they are so still, programMutex_ held); syncChatOwner tells the agent (open: the owner's
+        // newest chat shows; carry: the chat goes along, to the project open since `opens` (projectOpens_) alone; move, in
+        // carry's place, from a project whose file is gone); loadChat: the chat a state's <CHAT> names
+        // (setStateInformation), the instance's id with it. savedChat: a save's change (programMutex_ held): the chat
+        // goes along when it is the project open's (chatOpens_, projectOpens_ when the agent was told last), not while a
+        // state loading on another thread still shows the one before.
         std::string projectId_, projectIdName_;                   // the id, and the name it was found for
         std::string instanceId_ = chatstore::newId();
-        void chatOwnerNow(std::string& owner, std::string& label, const projectstore::Project* opened = nullptr);
-        void syncChatOwner(ChatAgent::OwnerChange how, const projectstore::Project* opened = nullptr);
+        uint64_t chatOpens_ = 0;
+        struct ChatOf
+        {
+            std::string owner, label;                             // the agent's (ChatAgent::setOwner)
+            uint64_t opens = 0;                                   // projectOpens_, projectName_, projectId_,
+            std::string name, id, idName, instance;               // projectIdName_ and instanceId_
+        };
+        ChatOf chatOwnerNow(const projectstore::Project* opened = nullptr);
+        bool stands(const ChatOf& of) const;
+        ChatAgent::OwnerChange savedChat() const;
+        void syncChatOwner(ChatAgent::OwnerChange how, uint64_t opens = 0, const projectstore::Project* opened = nullptr);
         void loadChat(const juce::ValueTree& chat);
         // The store's Reader (the process's): the files the explorer's poll could not list from the cache, read on its
         // thread (projectsPolled). The listing's entries as the port gives them, projectLatest_ followed.
@@ -972,7 +986,8 @@ namespace playground
         // fresh start's defaults); none while no such compile is.
         std::optional<std::vector<projectstore::Dial>> dialsWaiting() const;
         // The dials of `files`, the editor's, as a save keeps them: those as they are now, or, while the compile that
-        // sets them is on its way, the ones it will have.
+        // sets them is on its way, the ones it will have; a state's own while it loads on another thread, and while its
+        // program, which did not compile here, is what a session keeps (coming_, unloaded_).
         std::vector<projectstore::Dial> dialsDue(const Sources& files) const;
         // `over`'s dials, then `dials` over them, by name.
         static std::vector<projectstore::Dial> overlay(std::vector<projectstore::Dial> over,
@@ -991,8 +1006,9 @@ namespace playground
         bool saveCopy(const std::string& from, const std::string& as, const Sources& files, int active,
                       const std::vector<projectstore::Dial>& dials, const std::vector<projectstore::Answer>& answers,
                       const std::vector<midilearn::Mapping>& midi, const Assets& samples, const std::string& lead,
-                      std::optional<Journal::Who> who, SavedVersion& saved,
-                      std::string& why);                         // a factory project's: the user's own copy
+                      std::optional<Journal::Who> who, uint64_t opens, SavedVersion& saved,
+                      std::string& why);                         // a factory project's: the user's own copy, the project
+                                                                 // open unless another was opened since (`opens`)
         // Claude's projects tool (ProcessorSaves.cpp; ChatHost::chatProjects). Its saves, opens and presets run on the
         // message thread, as the editor's PROJECTS runs them: the caller's worker hands a job to poll() (after the dials
         // Claude set, so a save keeps them) and waits for it (onMessageThread: at once on the message thread itself; a

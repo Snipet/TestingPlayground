@@ -67,7 +67,11 @@
 //            both come back; forty loads beside sends and opens: no message lost, none in another project's chat, the
 //            chat shown the project's; a project the user opens again while Claude Desktop's open is showing the other's
 //            chat: the user's stands; the program saved as that other project meanwhile: its chat is not copied beside
-//            itself
+//            itself; saved as the project it leaves: that one's chats, not the other's, whichever is told last; saved
+//            before the call has ended: the chat that still shows is not copied to the project opened; a project opened
+//            while a load looks up its own project's file, or is about to show its chat: the one opened is the project
+//            open, by its name, its id and its chat; a save while a load is about to show its chat: the chat of before
+//            is not copied to the state's project
 //   CLOSE    a change not kept yet (Claude Desktop's work) is kept when the processor goes
 //   HELD     another process holding the chats' lock throughout: a turn's save is refused and the chat says so; a change
 //            not kept yet is in the store once another project is opened, another chat or a new one, a session loaded, the
@@ -101,6 +105,7 @@
 #include <cstdio>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1185,6 +1190,7 @@ PROBE(plugin, chats)
                 std::printf("INFO     load: %zu messages taken in %d rounds, %d of them not in one chat, %d times another project's chat shown\n",
                             taken.size(), kLoads, lost, strangers);
                 P.eq("load.rounds_no_message_lost", lost, 0);
+                P.eq("load.rounds_the_projects_chat", strangers, 0);
                 P.eq("load.rounds_free", talk.chatState().busy ? 1 : 0, 0);
             }
 
@@ -1268,6 +1274,143 @@ PROBE(plugin, chats)
                         ++holding;
                 P.eq("load.saved_no_copy", holding == 1 && talk.chatOwner() == idLb ? 1 : 0, 1);
                 P.eq("load.saving_back_to_a", ed.openProject("Load A", 0, why) ? 1 : 0, 1);
+                l.settle();
+            }
+
+            // Saved as the project the call leaves, while B's chat is being put in place: A is the project open, and its
+            // chat shows. And saved as B before the call has ended (its compile, the message thread's to take, still
+            // waited for): the chat that shows meanwhile is A's, and stays with A alone.
+            {
+                std::atomic<bool> back{ false };
+                auto lock = std::make_unique<pg::files::FileLock>(pg::files::pathOf(chats.getChildFile(".chats-lock").getFullPathName().toStdString()), 0);
+                const auto opensB = [&] {
+                    (void)talk.mcpCall("projects", fake::claude::object({ { "action", "open" }, { "name", "Load B" }, { "discard", true } }));
+                    back.store(true);
+                };
+                const auto polled = [&](int ms) {
+                    for (int k = 0; k < ms; ++k)
+                    {
+                        l.poll();
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    }
+                };
+                const auto saves = [&](const std::string& as, const std::string& comment) {
+                    pg::Draft d = ed.draft();
+                    d.files.front().text += "// " + comment + "\n";
+                    ed.setDraft(d);
+                    pg::SavedVersion s;
+                    return ed.saveVersion(as, s, why);
+                };
+                std::thread first(opensB);
+                for (int k = 0; k < 5000 && ed.project().name != "Load B"; ++k)
+                    polled(1);
+                l.settle();
+                polled(100);
+                std::thread release([&] {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+                    lock.reset();
+                });
+                const bool savedAsA = saves("Load A", "B's program, saved as A");
+                release.join();
+                while (!back.load())
+                    polled(1);
+                first.join();
+                l.settle();
+                P.eq("load.saved_as_the_one_left", savedAsA && ed.project().name == "Load A" && talk.chatOwner() == idLa
+                                                       && talk.chatState().owner == "Load A" ? 1 : 0, 1);
+
+                P.eq("load.saving_a_opened", ed.openProject("Load A", 0, why) ? 1 : 0, 1);
+                l.settle();
+                turn(l, *w, "PHRASE-LH in A", "Plan LH.", "sig-lh", "Answer LH.");
+                back.store(false);
+                std::thread second(opensB);
+                for (int k = 0; k < 5000 && ed.project().name != "Load B"; ++k)
+                    polled(1);
+                const bool early = !back.load() && talk.chatOwner() == idLa;
+                const bool savedAsB = saves("Load B", "saved before the call has ended");
+                while (!back.load())
+                    polled(1);
+                second.join();
+                l.settle();
+                (void)stateOf(l);                              // what shows, kept
+                P.eq("load.saved_before_the_calls_end", early && savedAsB && talk.chatOwner() == idLb && !storeHolds(idLb, "PHRASE-LH") ? 1 : 0, 1);
+                P.eq("load.saving_a_again", ed.openProject("Load A", 0, why) ? 1 : 0, 1);
+                l.settle();
+            }
+
+            // B opened while a load looks up A's file for its id (it has none: a project from before ids, whose first
+            // one waits for the projects' lock, the probe's meanwhile): B is the project open, not A by its name.
+            {
+                P.eq("load.old_made", ps::saveVersion("Load Old", program("load old"), 0, {}).has_value() && ed.openProject("Load Old", 0, why) ? 1 : 0, 1);
+                l.settle();
+                const juce::MemoryBlock stateOld = stateOf(l);
+                P.eq("load.old_left", ed.openProject("Load B", 0, why) ? 1 : 0, 1);
+                l.settle();
+                const juce::File file = ps::directory().getChildFile("Load Old.fmproject");
+                juce::var older = juce::JSON::parse(file);
+                older.getDynamicObject()->removeProperty("id");
+                file.replaceWithText(juce::JSON::toString(older));
+                auto lock = std::make_unique<pg::files::FileLock>(pg::files::pathOf(ps::directory().getChildFile(ps::kLockFile).getFullPathName().toStdString()), 0);
+                const uint64_t was = ed.statusRevision();
+                std::thread host([&] { hostLoads(stateOld); });
+                (void)until([&] { return ed.statusRevision() != was; });
+                std::this_thread::sleep_for(std::chrono::milliseconds(60));
+                const bool openedB = ed.openProject("Load B", 0, why);
+                lock.reset();
+                host.join();
+                l.settle();
+                const std::string now = ed.project().name;
+                const std::optional<ps::Project> newest = ps::load("Load B");
+                std::printf("INFO     load: B opened while a load looked up its project: open \"%s\"\n", now.c_str());
+                P.eq("load.opened_as_it_looked", openedB && now == "Load B" && newest
+                                                       && ed.draft().files == newest->latest().files ? 1 : 0, 1);
+                P.eq("load.opened_as_it_looked_chat", talk.chatOwner() == idLb && has(said(talk.chatState()), "PHRASE-LG") ? 1 : 0, 1);
+            }
+
+            // A load that has looked its project up and is about to show its chat: A opened then, whose chat shows as it
+            // comes, stays; and the program saved then (as the state's project), the chat of the one before is not
+            // copied to it.
+            {
+                const auto during = [&](const juce::MemoryBlock& state, const std::function<void()>& then) {
+                    std::atomic<std::thread::id> host{};
+                    std::atomic<bool> inside{ false }, go{ false };
+                    talk.setSwitchHookForTests([&] {
+                        if (std::this_thread::get_id() != host.load() || inside.exchange(true))
+                            return;
+                        for (int k = 0; k < 500 && !go.load(); ++k)   // (half a second: what `then` does may wait for this)
+                            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    });
+                    std::thread loads([&] {
+                        host.store(std::this_thread::get_id());
+                        hostLoads(state);
+                    });
+                    const bool under = until([&] { return inside.load(); });
+                    then();
+                    go.store(true);
+                    loads.join();
+                    talk.setSwitchHookForTests({});
+                    l.settle();
+                    return under;
+                };
+                P.eq("load.showing_opened_a", ed.openProject("Load A", 0, why) ? 1 : 0, 1);
+                l.settle();
+                turn(l, *w, "PHRASE-LI in A", "Plan LI.", "sig-li", "Answer LI.");
+                bool openedA = false;
+                const bool underA = during(stateB, [&] { openedA = ed.openProject("Load A", 0, why); });
+                P.eq("load.opened_as_it_showed", underA && openedA && ed.project().name == "Load A" && talk.chatOwner() == idLa
+                                                     && has(said(talk.chatState()), "PHRASE-LI") ? 1 : 0, 1);
+                pg::SavedVersion s;
+                bool savedB = false;
+                const bool underB = during(stateB, [&] {
+                    pg::Draft d = ed.draft();
+                    d.files.front().text += "// saved as a load showed its chat\n";
+                    ed.setDraft(d);
+                    savedB = ed.saveVersion("Load B", s, why);
+                });
+                (void)stateOf(l);                              // what shows, kept
+                P.eq("load.saved_as_it_showed", underB && savedB && ed.project().name == "Load B" && talk.chatOwner() == idLb
+                                                    && !storeHolds(idLb, "PHRASE-LI") && storeHolds(idLa, "PHRASE-LI") ? 1 : 0, 1);
+                P.eq("load.showed_back_to_a", ed.openProject("Load A", 0, why) ? 1 : 0, 1);
                 l.settle();
             }
 

@@ -37,6 +37,9 @@
 //           last end (GesturePort)
 //   WRITE   Claude's set_dial written while a MIDI touch holds the dial: nested in the touch's gesture (no begin or end
 //           of its own), the touch going on and its one end when it ends
+//   LATE    a learned control moved, and a control of the panel's, after a program is compiled whose slot there holds
+//           another dial and before the message thread has applied it: the value was the dial's of before, and the new
+//           one stands at its default; one of the same dial stands as it was moved
 //   FORGET  forgetMidi: that dial's control moves it no more, the others still do; forgetAllMidi: none
 //   CHAT    get_status's dial lines name each dial's control ("moved by MIDI CC 74 on channel 3"); a mapping whose dial
 //           the program lacks is named as waiting, and moves nothing until a program has that dial again; a run that
@@ -701,6 +704,50 @@ PROBE(plugin, midi)
                                       && !has(statusNow, "MIDI mappings waiting") ? 1 : 0, 1);
         p.settle();
         load(p, program());
+    }
+
+    // ---- LATE ----------------------------------------------------------------------------------------------------------
+    {
+        // cutoff's slot is another dial's in the program that comes, tone's the same dial's; drive (a pair) is not moved.
+        std::string other = program();
+        other.replace(other.find("param float cutoff"), 18, "param float morphs");
+        const int toneSlot = slotOf(p, "tone"), levelSlot = slotOf(p, "level");
+        const uint64_t was = port.statusRevision();
+        port.run(pg::singleFile(other));
+        for (int k = 0; k < 5000 && (port.compiling() || port.statusRevision() == was); ++k)
+        {
+            block(p);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        block(p, { { 3, 74, 127 }, { 1, 75, 100 } });
+        p.pollMidi(now += 10.0);
+        P.near("late.before_it_applies", static_cast<double>(valueOf(p, cutoff)), 1.0, 1e-7);
+        funkgui::ParamPort& knob = *p.ports()[static_cast<std::size_t>(levelSlot)];
+        knob.beginGesture();
+        knob.setValue01(0.3f);
+        knob.endGesture();
+        p.settle();
+        P.eq("late.applied", slotOf(p, "morphs") == cutoff && slotOf(p, "cutoff") == -1 ? 1 : 0, 1);
+        P.near("late.new_dial_at_its_default", static_cast<double>(valueOf(p, cutoff)), 0.5, 1e-6);
+        P.near("late.same_dial_as_moved", static_cast<double>(valueOf(p, toneSlot)), 100.0 / 127.0, 1e-6);
+        P.near("late.same_dial_by_hand", static_cast<double>(valueOf(p, levelSlot)), 0.3, 1e-6);
+        p.pollMidi(now += ml::kTouchMs + 1.0);
+        // The panel's hand the same, on the way back.
+        const uint64_t then = port.statusRevision();
+        port.run(pg::singleFile(program()));
+        for (int k = 0; k < 5000 && (port.compiling() || port.statusRevision() == then); ++k)
+        {
+            block(p);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        funkgui::ParamPort& morphs = *p.ports()[static_cast<std::size_t>(cutoff)];
+        morphs.beginGesture();
+        morphs.setValue01(0.9f);
+        morphs.endGesture();
+        p.settle();
+        P.near("late.hand_new_dial_at_its_default", slotOf(p, "cutoff") == cutoff ? static_cast<double>(valueOf(p, cutoff)) : -1.0, 0.5, 1e-6);
+        load(p, program());
+        p.pollMidi(now += ml::kTouchMs + 1.0);
     }
 
     // ---- STATE ---------------------------------------------------------------------------------------------------------

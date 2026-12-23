@@ -102,6 +102,11 @@
 //            open opened again mid-save stays open as opened, not edited; a version opened, or an example started
 //            afresh, saved or run again before its compile has landed: its own dials, or the defaults; a processor that
 //            goes with a save in flight and one more asked for saves both, in turn
+//   STATE    a save after a state whose program does not compile here, over another program that plays on: nothing new to
+//            save, and with an edit a version with the state's own dials (never those of the program that plays), as a
+//            preset's and the editor's content (editorContent); an A/B begun and ended then leaves the dials of the one
+//            that plays where they are; saves while another thread loads a state, over and over: each finds nothing new
+//            to save, once the state's project is the one open, whatever the load has reached
 //   NAMES    a file in the projects' folder whose name is no UTF-8 (Linux; another system's): a project beside it saved,
 //            saved again and listed
 //   FULL     a save on a full disk (DiskFaults.h: the write cut short), and a preset's: refused in words, the project's
@@ -1469,7 +1474,8 @@ PROBE(plugin, projects)
                 outside.deleteRecursively();
             }
             // A preview whose preparing throws (fminus/Failure.h's seam) fails in words, never left waiting; the next is
-            // answered.
+            // answered. (Planted once those asked for above are done: the thread that prepares them would meet it.)
+            (void)d.previewsSettle(static_cast<double>(probe::kWorkWait.count()));
             const auto settled = [&](int number, int theme) {
                 pg::PreviewState got = pd.previewPolled("Diffs", number, theme);
                 for (int k = 0; k < 2000 && got.status == pg::PreviewState::Status::reading; ++k)
@@ -1771,6 +1777,134 @@ PROBE(plugin, projects)
         }
         for (const char* n : { "Large", "Twin A", "Twin B" })
             (void)port.deleteProject(n, w);
+    }
+
+    // ---- STATE: a save after, and beside, a state that loads ------------------------------------------------------------
+    {
+        // Two programs with a dial of one name between them, `body` a line of its method.
+        const auto dialed = [](const std::string& params, const std::string& body) {
+            return pg::singleFile(kInstrument
+                ? "module Voice\n{\n" + params + "    void start(float note, float velocity) {}\n"
+                  "    bool process(float* restrict left, float* restrict right, int n) { " + body + " return false; }\n};\n"
+                : "module Effect\n{\n" + params + "    void process(float* restrict left, float* restrict right, int n) { " + body + " }\n};\n");
+        };
+        const std::string alpha = "    param float alpha [[fminus::range(0, 10)]] [[fminus::default(5)]];\n",
+                          both = "    param float both [[fminus::range(0, 10)]] [[fminus::default(5)]];\n",
+                          beta = "    param float beta [[fminus::range(0, 10)]] [[fminus::default(5)]];\n";
+        const pg::Sources states = dialed(alpha + both, "left[0] += 0;"), plays = dialed(beta + both, "left[0] += 0;");
+        const auto words = [](const std::vector<ps::Dial>& dials) {
+            std::string out;
+            for (const ps::Dial& d : dials)
+                out += (out.empty() ? "" : ", ") + d.name + " " + std::to_string(static_cast<int>(std::lround(d.value * 100.0f)));
+            return out;
+        };
+        std::string w;
+        pg::SavedVersion v;
+        juce::MemoryBlock state;
+        {
+            pg::Processor q;
+            pg::EditorPort& qp = q.editorPort();
+            qp.setDraft({ states, 0 });
+            qp.run(states);
+            q.settle();
+            setDial(q, 0, 9.0f);
+            setDial(q, 1, 8.0f);
+            P.eq("state.setup", qp.saveVersion("Stated", v, w) && v.number == 1 ? 1 : 0, 1);
+            q.getStateInformation(state);
+        }
+        const auto over = [&](pg::Processor& q, float first) {      // another program plays, its dials at 1 and 2
+            q.editorPort().setDraft({ plays, 0 });
+            q.editorPort().run(plays);
+            q.settle();
+            setDial(q, 0, first);
+            setDial(q, 1, 2.0f);
+            q.poll();
+        };
+        {
+            // The same session where its program does not compile (another build's language).
+            const auto broken = [](const juce::MemoryBlock& m) {
+                const std::unique_ptr<juce::XmlElement> xml = juce::AudioProcessor::getXmlFromBinary(m.getData(), static_cast<int>(m.getSize()));
+                const std::unique_ptr<juce::XmlElement> other = juce::parseXML(xml->toString().replace("left[0] +=", "nowhere[0] +="));
+                juce::MemoryBlock out;
+                juce::AudioProcessor::copyXmlToBinary(*other, out);
+                return out;
+            };
+            const juce::MemoryBlock bad = broken(state);
+            pg::Processor q;
+            pg::EditorPort& qp = q.editorPort();
+            over(q, 1.0f);
+            q.setStateInformation(bad.getData(), static_cast<int>(bad.getSize()));
+            q.settle();
+            P.eq("state.not_compiled", !qp.status().ok && qp.project().name == "Stated" && qp.running() == plays ? 1 : 0, 1);
+            const pg::VersionContent now = qp.editorContent();
+            std::string shown;
+            for (const auto& d : now.dials)
+                shown += d.name + " ";
+            const bool kept = qp.saveVersion("Stated", v, w);
+            std::optional<ps::Project> p = ps::load("Stated");
+            P.eq("state.dials_its_own", kept && p && p->latest().number == 2 && words(p->latest().dials) == "alpha 900, both 800" ? 1 : 0, 1);
+            std::printf("state: saved after a state that did not compile: %s; the editor's content: %s\n",
+                        p ? words(p->latest().dials).c_str() : "?", shown.c_str());
+            P.eq("state.content_its_own", shown == "alpha both " ? 1 : 0, 1);
+            P.eq("state.again_unchanged", qp.saveVersion("Stated", v, w) && v.unchanged ? 1 : 0, 1);
+            const bool preset = qp.savePreset("Loaded", w);
+            p = ps::load("Stated");
+            const ps::Preset* pr = p ? p->preset("Loaded") : nullptr;
+            P.eq("state.preset_its_own", preset && pr != nullptr && words(pr->dials) == "alpha 900, both 800" ? 1 : 0, 1);
+            setDial(q, 0, 1.0f);
+            setDial(q, 1, 3.0f);
+            q.poll();
+            const bool ab = qp.startAb("Stated", 0, 1, w);
+            q.settle();
+            qp.endAb();
+            q.settle();
+            q.poll();
+            P.near("state.ab_leaves_its_dial", ab && qp.running() == plays ? static_cast<double>(dial(q, 0)) : -1.0, 1.0, 1e-3);
+            P.near("state.ab_leaves_the_shared", ab ? static_cast<double>(dial(q, 1)) : -1.0, 3.0, 1e-3);
+            // Its program edited and saved, not run: still its dials.
+            pg::Draft d = qp.draft();
+            d.files[0].text += "// edited\n";
+            qp.setDraft(d);
+            const bool more = qp.saveVersion("Stated", v, w);
+            p = ps::load("Stated");
+            P.eq("state.edited_its_own", more && p && p->latest().number == 3 && words(p->latest().dials) == "alpha 900, both 800" ? 1 : 0, 1);
+            P.eq("state.gone", qp.deleteProject("Stated", w) ? 1 : 0, 1);
+        }
+        {
+            P.eq("state.made_again", ps::saveVersion("Stated", states, 0, { { "alpha", 9.0f }, { "both", 8.0f } }, {}, {}, nullptr, &w) ? 1 : 0, 1);
+            int during = 0, saves = 0;
+            pg::Processor q;
+            pg::EditorPort& qp = q.editorPort();
+            for (int k = 0; k < 8; ++k)
+            {
+                over(q, 1.0f + 0.1f * static_cast<float>(k));
+                qp.startAfresh(plays, "a probe's program");          // (no project open, and a fresh start's dials due)
+                if (k % 2 != 0)
+                    q.settle();
+                std::atomic<bool> done{ false };
+                std::thread host([&] {
+                    q.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+                    done.store(true);
+                });
+                while (qp.project().name != "Stated" && !done.load())
+                    std::this_thread::yield();
+                bool more = true;
+                while (more)
+                {
+                    more = !done.load();                             // once more when it is done
+                    during += more ? 1 : 0;
+                    saves += qp.saveVersion("Stated", v, w) ? 1 : 0;
+                }
+                host.join();
+                q.settle();
+            }
+            const std::optional<ps::Project> p = ps::load("Stated");
+            std::printf("state: %d saves, %d of them begun while a state loaded: %d version(s), the newest %s\n", saves, during,
+                        p ? static_cast<int>(p->versions.size()) : -1, p ? words(p->latest().dials).c_str() : "?");
+            P.ge("state.saved_while_loading", during, 1);
+            P.eq("state.while_loading_unchanged", p ? static_cast<int>(p->versions.size()) : -1, 1);
+            P.eq("state.done", qp.deleteProject("Stated", w) ? 1 : 0, 1);
+        }
     }
 
     // ---- NAMES, FULL, WHOLE, LARGE, LOCK, TWINS, CUT, UNREAD: what a write of the store leaves, whatever happens to it ------------

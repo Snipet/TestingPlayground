@@ -408,6 +408,7 @@ namespace playground
     {
         moved_ = true;
         inner_->setValue01(v);
+        put_ = inner_->value01();
     }
 
     void GesturePort::endGesture()

@@ -441,10 +441,12 @@ namespace playground
         // from the instance it moves, from another project a copy goes, the old project keeping its own), move takes it
         // along from a project whose file is gone (nothing is left with that project). The same owner again changes
         // nothing but the name. An open asked from a turn's own thread waits for the turn's end (a carry or a move runs
-        // at once: it never joins the worker). True when another chat shows. restoreChat: a session's chat (its id) when
-        // it is this owner's (read from `from`'s chats when that is not "": a copy of another instance's state, shown as
-        // a new chat of `owner`, written at once); else, for a project, its newest, and for an instance (or none
-        // found) a new one. adoptChat: a session from before the chats were kept here: its conversation, when it holds
+        // at once: it never joins the worker), and so does the owner of a project saved meanwhile, whose chat is that
+        // open's. `still`, asked just before the chat changes, the store's lock held and never mutex_: whether `owner` is
+        // still the project open's; nothing changes when not. True when another chat shows. restoreChat: a session's chat
+        // (its id) when it is this owner's (read from `from`'s chats when that is not "": a copy of another instance's
+        // state, shown as a new chat of `owner`, written at once); else, for a project, its newest, and for an instance
+        // (or none found) a new one. adoptChat: a session from before the chats were kept here: its conversation, when it holds
         // more than the chat's notes (adoptable), kept under `owner`, its id made from its text, so a session loaded
         // again finds the chat it became (and what was said since); else a new chat (restoreChat with no id). chatRef:
         // what the session keeps (keep() first). keep: the chat written when it changed since it was last written and
@@ -457,7 +459,8 @@ namespace playground
         // keep, unless a turn or a call of Claude Desktop's runs (its end, or the next keep, writes it):
         // getStateInformation's, which a host may call at every change.
         enum class OwnerChange : uint8_t { open, carry, move };
-        bool setOwner(const std::string& owner, const std::string& label, OwnerChange how);
+        bool setOwner(const std::string& owner, const std::string& label, OwnerChange how,
+                      const std::function<bool()>& still = {});
         // A thread acting for the turn that runs (the message thread, while it runs a job a tool of the turn waits for:
         // the projects tool's, Processor::runClaudeJob): an open asked from it waits for the turn's end, as one asked
         // from the turn's own thread does (it could not stop and join the turn that waits for it). Such an open is

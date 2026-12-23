@@ -211,7 +211,7 @@ place (its `products/<key>.cmake`, and its names in the docs).
   while a card shows it would be read again, putting another's out), by the file's path, time and size and the number
   asked, 0 the newest), which the editor reads through `EditorPort::versionPolled` (`read` false until `projectsRead`
   moves; a factory project's at once; `missing` for a version or project there is none of) and the editor's own side
-  through `editorContent` (the draft, the dials as they are, the samples: no read); `Processor`'s side is
+  through `editorContent` (the draft, the dials as a save keeps them, the samples: no read); `Processor`'s side is
   `plugin/ProcessorVersions.cpp`, the dials said as the panel says them (`dialText` by the program that plays). COMPARE
   reads both sides so, never a project's file on the message thread (plugin.projects VERSION, gui.diff READING); a
   package that needs a version's content (a preview, a history) takes the same reader. **The Projects card's preview**
@@ -226,7 +226,9 @@ place (its `products/<key>.cmake`, and its names in the docs).
   plays (gui.preview, gui.projects PREVIEW, plugin.projects PREVIEW). **The editor's save** (Cmd-S, PROJECTS' Save:
   `EditorPort::startSave`, `saving`; `Processor::takeSave`,
   `runSave`, `landSave`) takes what it keeps on the message thread (the draft, the dials (`dialsDue`: those a version's,
-  a preset's or an A/B side's compile on its way will set), the answers, the MIDI map, the
+  a preset's or an A/B side's compile on its way will set, or a state's own while it loads on another thread
+  (`coming_`) or while its program, which did not compile here, is what a session keeps (`unloaded_`): never the dials
+  of the program that plays with that state's files), the answers, the MIDI map, the
   samples, the project open, its version and `projectOpens_`), reads and writes the file on a thread of its own
   (`saver_`), and lands at poll(): the project open made the one saved unless a project or version was opened meanwhile,
   the same version again included (`projectOpens_`, which an open, a fresh start, a session, the open one deleted and
@@ -539,8 +541,9 @@ place (its `products/<key>.cmake`, and its names in the docs).
   (`abStopped`), which answers no request. A new kind of request that brings dials goes into both. The Engine
   plays a slot's carried value while `setControls`' meaning is the carry's `from` and the slot's value is still
   `fromNorm`; `apply` writes the carried values (one gesture each; a slot the host or the user moved since left as it
-  is, one that plays its value already not written; only the newest carry writes, and only once: a program applied while
-  a later one's carry is out leaves its dials, given ones too, to that one, `unwritten_`), then stores
+  is, but for one the panel or a MIDI control moved while it still held another dial (`GesturePort::put`), which takes
+  the new dial's; one that plays its value already not written; only the newest carry writes, and only once: a program
+  applied while a later one's carry is out leaves its dials, given ones too, to that one, `unwritten_`), then stores
   `meaningProgram_` (release; `readParameters` and `chatDialValue` read it before the values): keep that order. No lock
   is held while the host is told of a dial (another of its threads may hold the host's own in a state load);
   `goingIn_` says what is being written, and a carrier waits for it a quarter second at most. A program that landed
@@ -1553,9 +1556,16 @@ place (its `products/<key>.cmake`, and its names in the docs).
     asked for it goes on with it, never left behind with the project before. An `open` asked from a turn's own thread
     (Claude Desktop's projects open, which runs as a turn: the user's own chat changes project, as with PROJECTS)
     waits for the turn's end (`pendingOwner_`: an MCP call's before it frees the chat; any owner asked meanwhile, the
-    user's open or a session's, drops it), never joins the worker from itself; a `carry` runs at once. A switch
+    user's open or a session's, drops it, and a project saved meanwhile takes its place), never joins the worker from
+    itself; a `carry` runs at once. A switch
     stops the turn and joins it on the message thread, so nothing a turn does waits for the message thread past
     `ChatAgent::stopping()` (`chatPicture`, view_panel's wait for `poll()`; `onMessageThread`, the projects tool's).
+    The project may change on another thread (a host's state load) while its files are read or the agent acts, and no
+    lock is held over the two (the agent may stop a turn that waits for the message thread): `chatOwnerNow` takes what
+    it read only while the project is still the one it read for (`ChatOf`, `stands`), and who told the agent looks
+    again after it and tells it again until it stands, so the last told is the project open. A save carries the chat
+    only while the one shown is that project's (`savedChat`, `chatOpens_`; `setOwner`'s `still`), else that project's
+    chats show: a new change of the project open ends in `syncChatOwner`, outside every lock.
     Deleting a project deletes its chats (the Projects card says so) unless a Finder copy holds its id.
   - **One instance, one id.** No two live processors of a process hold one instance id (`heldIds`), and a state's
     `<CHAT instance>` is taken only when it is this instance's own, or when its chats are there to find (`hasChats`)
@@ -1927,7 +1937,8 @@ place (its `products/<key>.cmake`, and its names in the docs).
   this Mac's chat and explorer widths there), a call on the message thread makes it itself, and another waits a quarter
   second for it, then says nothing. `plugin.reload` FIT checks it.
 - **view_panel** (`editor/Picture.h`, `Picture.cpp`, `PictureDraw.cpp`; `Processor::chatPicture`): the turn's worker
-  asks and the message thread draws (`Processor::poll`), as bgfx runs there: a headless Panel at the editor's size, its
+  asks and the message thread draws (`Processor::poll`, after the compile that landed and the dials Claude set, so a
+  picture asked for in the same reply as them shows them), as bgfx runs there: a headless Panel at the editor's size, its
   frame through FunkGui's `renderGpuPicture` (v0.23.0, `funkgui/gpu/GpuPicture.h`) where the build has bgfx
   (`FUNKGUI_HAS_BGFX`) and the platform GPU pictures, shaders drawn as on screen; on any other status SoftRaster (each
   shader FunkGui's striped placeholder), and the picture's text says so and why (`toString(status)`). With no editor

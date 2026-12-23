@@ -303,14 +303,16 @@ namespace playground
     }
 
     // ---- the processor's side -----------------------------------------------------------------------------------------
-    bool ChatAgent::setOwner(const std::string& owner, const std::string& label, OwnerChange how)
+    bool ChatAgent::setOwner(const std::string& owner, const std::string& label, OwnerChange how, const std::function<bool()>& still)
     {
         {
             const std::lock_guard<std::mutex> lock(mutex_);
-            const bool shown = owner == chatOwner_ && !(how == OwnerChange::open && ownerMoving_);
-            if (how == OwnerChange::open && !shown && onTurnThread())
+            const bool shown = owner == chatOwner_ && !ownerMoving_;
+            // Claude Desktop's call opened a project: its chat shows at the call's end. A save meanwhile is of that
+            // project's program, not of the chat that still shows: the project saved's shows then in its place.
+            if (!shown && (how == OwnerChange::open ? onTurnThread() : pendingOwner_.set))
             {
-                pendingOwner_ = { true, owner, label };   // Claude Desktop's call opened a project: at the call's end
+                pendingOwner_ = { true, owner, label };
                 return false;
             }
             pendingOwner_ = {};                        // an owner asked since (the user's open meanwhile) stands
@@ -328,12 +330,16 @@ namespace playground
         {
             const std::unique_lock<std::mutex> turns = endTurn();
             const std::lock_guard<std::mutex> store(storeMutex_);
+            if (still && !still())
+                return false;
             keepLocked(chatstore::IfBusy::write);      // the chat shown stays with its owner
             showNewest(owner, label);
             return true;
         }
         // carry: the conversation goes on, with the project it made.
         const std::lock_guard<std::mutex> store(storeMutex_);
+        if (still && !still())
+            return false;
         std::string from, id;
         bool stored = false, worth = false;
         {

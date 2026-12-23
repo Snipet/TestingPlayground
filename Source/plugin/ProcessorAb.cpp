@@ -167,7 +167,8 @@ namespace playground
         // The dials of both sides, by name: the editor's files' (dialsDue), and what a compile on its way brings besides.
         run.currentDials = dialsDue(run.currentFiles);
         run.beforeDials = dialsNow();
-        std::vector<projectstore::Dial> shared = overlay(dialsWaiting().value_or(std::vector<projectstore::Dial>{}), run.currentDials);
+        const std::optional<std::vector<projectstore::Dial>> waiting = dialsWaiting();
+        std::vector<projectstore::Dial> shared = waiting ? overlay(*waiting, run.currentDials) : run.beforeDials;
         const bool ending = !again && abEnding_ != 0;
         if (again)
         {

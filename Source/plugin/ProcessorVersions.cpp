@@ -92,7 +92,7 @@ namespace playground
             cs = controls_;
             options = panel_.options;
         }
-        out.dials = dialTexts(dialsNow(), cs, options);
+        out.dials = dialTexts(dialsDue(out.files), cs, options);   // as a save keeps them
         const Assets samples = assetsNow();
         for (const projectstore::SampleRef& s : projectstore::refsOf(samples.get()))
             out.samples.push_back({ s.name, s.hash });
