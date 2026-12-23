@@ -646,6 +646,11 @@ PROBE(plugin, render)
         probe::skip(P, "outputs.stdout_full", "no /dev/full on this platform");
 #endif
     }
+#else
+    for (const char* row : { "outputs.pipe", "outputs.link_stays", "outputs.link_file_written", "outputs.link_none_left",
+                             "outputs.link_file_made", "outputs.stdout_appended", "outputs.stdout_loop", "outputs.stdout_beside_report",
+                             "outputs.descriptor", "outputs.stdout_full" })
+        probe::skip(P, row, "POSIX only: a pipe, a link and a descriptor by its name (mkfifo, /bin/sh)");
 #endif
 
     // ---- MORE ---------------------------------------------------------------------------------------------------------

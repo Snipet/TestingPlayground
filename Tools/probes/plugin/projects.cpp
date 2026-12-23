@@ -1464,7 +1464,8 @@ PROBE(plugin, projects)
             pg::EditorPort& qp = q.editorPort();
             const auto dialed = [](const std::string& params) {
                 return pg::singleFile(pg::product::kIsInstrument
-                    ? "module Voice\n{\n" + params + "    bool process(float* restrict left, float* restrict right, int n) { return false; }\n};\n"
+                    ? "module Voice\n{\n" + params + "    void start(float note, float velocity) {}\n"
+                      "    bool process(float* restrict left, float* restrict right, int n) { return false; }\n};\n"
                     : "module Effect\n{\n" + params + "    void process(float* restrict left, float* restrict right, int n) {}\n};\n");
             };
             const std::string mix = "    param float mixed [[fminus::range(0, 10)]] [[fminus::default(3)]];\n",

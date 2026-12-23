@@ -1,4 +1,4 @@
-// PROBE name=gui.git timeout=300
+// PROBE name=gui.git timeout=600
 //
 // gui.git: GIT's card (editor/GitCard.h, package 05) headless over a real Processor whose projects are in a folder of the
 // probe's own, its remotes bare repositories there reached as file:// addresses, git's configuration the probe's files

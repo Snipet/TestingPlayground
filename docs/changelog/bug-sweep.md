@@ -37,8 +37,8 @@ Claude Desktop extension: **0.22.0** (was 0.21.0).
   Import.
 - **A/B** with the same dials for both keeps every dial by its name, however it ends, so listening to a version with
   other parameters leaves your dials where you set them. Keeping a version brings its samples and MIDI mappings with it,
-  and says so first when that would drop a sample no version holds. A session saved during an A/B opens as Close would
-  leave it.
+  and says so first when that would drop a sample no version holds (again when another came since). A session saved
+  during an A/B opens as Close would leave it.
 - **Sessions**: a Run still waiting when the host loads a session, a preset or an undo is dropped, where it could play
   over the session's program and be saved in its place; a program that stops while one loads no longer leaves the plugin
   compiling for ever. A session whose program does not compile in this version keeps that program and its dial values
@@ -62,7 +62,8 @@ Claude Desktop extension: **0.22.0** (was 0.21.0).
 - **The folder (FOLDER)**: opening a session older than its folder's files, or another program that takes the same
   folder, keeps each file it replaces or removes in the folder's `.conflicts/`. A full disk leaves the folder's files
   whole, a folder that cannot be read for a moment no longer closes tabs, a file saved as UTF-16 is left alone with a
-  note, and a byte order mark is left out.
+  note, and a byte order mark is left out. A folder whose disk goes away and comes back takes up what you changed and
+  closed meanwhile, and another plugin's files never mix into your program.
 - **The code editor**: a change Claude, the folder or an opened version makes to a file keeps the caret, the selection
   and the scroll where they were. The completion list closes when the caret leaves its word or its file changes, so
   Return no longer writes a completion over other code, and the wheel scrolls it.
@@ -80,8 +81,8 @@ Claude Desktop extension: **0.22.0** (was 0.21.0).
 - **The schematic**: moving, nudging, turning or mirroring several parts moves them as one and keeps their wires; four
   turns or two mirrors put them back where they were; undoing the first gesture on a netlist without a drawing puts
   every part back; a part that cannot be dropped somewhere shows so while you drag it.
-- **The schematic**: a double-click on the probe card, a lane or the toolbar no longer resets a dial or opens a part
-  hidden under it, a value that goes on on a + line is changed whole, stepping a capacitor up from 820mF gives 1 and not
+- **The schematic**: a double-click on the probe card, a lane, its unpin or the toolbar no longer reaches a dial or a
+  part under it, a value that goes on on a + line is changed whole, stepping a capacitor up from 820mF gives 1 and not
   1F (a femtofarad), and a netlist with damaged or very long wires opens at once.
 - **Play this circuit** says so when the netlist's module has a name the program itself uses, and a double-click on it
   plays the circuit instead of playing and undoing it.
@@ -90,10 +91,15 @@ Claude Desktop extension: **0.22.0** (was 0.21.0).
   room for every line, and a control a run hides or changes while you drag it stays where you left it. A right-click
   plays no note and resets no dial.
 - **Screen readers**: moving onto a button, a tab, a row or a cross no longer presses it, in the editor, its cards and
-  the key dialog, and a press on a field puts the keys in it.
-- **The panel**: a double-click on a sample's cross removes that sample alone; Delete and Rename in the chats' menu act
-  only on the chat they asked about; a double-click or the wheel over the website's offer no longer reaches the dial
-  under it; the code window's gear opens Settings, and its explorer has the CLAUDE DESKTOP section.
+  the key dialog, and a press on a field puts the keys in it. EXPORT's boxes and each line of the website's offer can be
+  ticked and unticked with one.
+- **One press, one answer**: a double-click on Delete, Open or Save in PROJECTS, on Open in Compare, on Keep in A/B or
+  on the Git card's Disconnect only asks its question, where its second click answered it and could delete a project for
+  good; a held Return answers none either.
+- **The panel**: a double-click on a sample's cross removes that sample alone and touches nothing that comes up in its
+  place; Delete and Rename in the chats' menu act only on the chat they asked about; a double-click or the wheel over
+  the website's offer no longer reaches the dial under it; the code window's gear opens Settings, and its explorer has
+  the CLAUDE DESKTOP section.
 - **PROJECTS and EXPORT**: Delete always asks first, and a question asked about a project never acts on another one
   after the choice changed. Export keeps a project's tags as they are when nothing was typed, and can be closed when its
   edits cannot be saved, saying why.
@@ -105,6 +111,8 @@ Claude Desktop extension: **0.22.0** (was 0.21.0).
 - **The chat**: the usage record and a reply's cost count one-hour cache writes at their own price and the cached part
   of a summarized conversation, and the line under the message box is the shown chat's. Opening another chat shows its
   end, and line breaks in errors, questions and notes are shown.
+- **The chat**: while its settings file cannot be read, so that the provider you chose is not known, the first message
+  stays in the box and the chat says why, in place of going to Anthropic; sent again, it goes there.
 - **Claude's edits**: a diff puts new lines before the blank line they belong to and never joins two lines, and a search
   of a file with very long lines reads on to the line found.
 - **What Claude measures**: brightness, pitch, distortion and aliasing count both channels, so a sound with one side

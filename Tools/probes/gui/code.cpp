@@ -2420,6 +2420,11 @@ PROBE(gui, code)
             P.eq("ctrl.h_from_the_field", ctrl(K::character, U'h', false) && code.findOpen() && code.replaceOpen() ? 1 : 0, 1);
             host.keys("escape");
         }
+#else
+        for (const char* row : { "ctrl.space_completes", "ctrl.shift_space_signature", "ctrl.g_goes_to_a_line", "ctrl.g_again_closes",
+                                 "ctrl.g_next_match", "ctrl.g_next_from_the_text", "ctrl.shift_g_back", "ctrl.h_row_folded",
+                                 "ctrl.h_from_the_field" })
+            probe::skip(P, row, "one key is Cmd and Ctrl both on Windows and Linux alone");
 #endif
     }
     funkgui::UiPreferences::get().setTheme(0);

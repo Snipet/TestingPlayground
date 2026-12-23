@@ -318,6 +318,8 @@ PROBE(gui, codepanel)
             P.eq("keys.ctrl_j", used && shown && panel.key(ctrlJ) && panel.codePanelHidden() ? 1 : 0, 1);
             host.settle();
         }
+#else
+        probe::skip(P, "keys.ctrl_j", "one key is Cmd and Ctrl both on Windows and Linux alone");
 #endif
         // A screen reader's press on the switch.
         const funkgui::A11yItem* it = switchItem(host.accessibility());

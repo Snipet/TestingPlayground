@@ -146,6 +146,7 @@
 
 #if defined(_WIN32)
 #include <windows.h>                                     // GetProcessTimes, GetThreadTimes (cpuTimes)
+#undef near                                              // windows.h's 16-bit leftovers: the probes' P.near
 #endif
 
 namespace pg = playground;

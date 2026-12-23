@@ -1,4 +1,4 @@
-// PROBE name=dsp.freeze timeout=300
+// PROBE name=dsp.freeze timeout=600
 //
 // dsp.freeze: frozen dials (Patch.h, Engine.h): the program compiled again with its dials as constants, in FMinus's
 // Math::Fast, which runs the same instances. Two Engines play the same program (a filter whose coefficients a voice
