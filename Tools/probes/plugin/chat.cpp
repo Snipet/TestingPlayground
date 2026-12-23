@@ -5,7 +5,9 @@
 //   PARSE    SseParser gives the same events however the stream is cut (every chunk size from 1 to 64; CR LF line
 //            ends); MessageBuilder puts a message back together: a thinking block with its summary and signature, a
 //            text block, a tool_use block whose input streamed in pieces, the stop reason and the usage, and the live
-//            callbacks; a tool input that is not a JSON object is {} with its raw text in invalidToolInputs
+//            callbacks; a tool input that is not a JSON object is {} with its raw text in invalidToolInputs; an escaped
+//            NUL and half a surrogate pair, in a text and in a tool's input, as U+FFFD each with every word beside them, a
+//            whole pair as its character; an event that is no JSON counted, a keep-alive's word not
 //   NOKEY    without a key a message ends at once with an error that asks for one (and for nothing else), and nothing
 //            is sent
 //   TURN     with a key, a message: Claude thinks, writes program.fm (a level control) and runs it, sets its dial, and
@@ -45,7 +47,8 @@
 //            it does not
 //   RETRY    an overloaded API (529, retry-after 1 s) is asked again and the turn completes
 //   ERROR    a key the API refuses (401): the turn ends with the API's message, and the next message joins the
-//            unanswered one (the roles keep alternating)
+//            unanswered one (the roles keep alternating); a proxy's page that is no UTF-8 (403): its words read as
+//            Windows-1252's, a stray byte in a page of UTF-8 alone, and the chat kept with them
 //   REFUSAL  stop_reason refusal: the turn ends with an error entry; the answer stays in the history as text alone
 //   FALLBACK a fallback block: a note; in the history it stays where it appeared, and before it only the text and a web
 //            search with its result stay (no thinking, no call without its result); its beta goes with every request that
@@ -309,6 +312,9 @@
 //            is repaired when it loads, and works; a Stop after a compaction block started and before its summary came
 //            keeps the history as it was (no block without a summary in it or in the next request), and a chat kept
 //            cut at such a block by an earlier build loads without it, its next request valid
+//   WORDS    a model that takes no compaction after a summary: its request has the summary in words after a user's line,
+//            no compaction block, edit or beta, and none of the thinking bound to the block; what follows, on a model
+//            that takes it too, is append-only
 //   LOOP     a scripted API that summarizes on every request: on a model that reads a million, a request right after
 //            a summary that carries most of the trigger raises the conversation's trigger (the next request's shows
 //            it), kept with the chat and opened again with it; the turn's third summary ends it with a note; on one that
@@ -857,6 +863,30 @@ PROBE(plugin, chat)
             taken += listed(raw) == 0 ? 1 : 0;
         P.eq("parse.not_one_object_listed", refused, 6);
         P.eq("parse.one_object_taken", taken, 4);
+        // What JSON allows and JUCE's parser refuses: an escaped NUL, half a surrogate pair (a pair cut in two events).
+        {
+            claude::MessageBuilder m;
+            const auto delta = [&](int i, const std::string& d) {
+                m.event("content_block_delta", "{\"type\":\"content_block_delta\",\"index\":" + std::to_string(i) + ",\"delta\":" + d + "}");
+            };
+            m.event("content_block_start", "{\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}");
+            for (const char* t : { "one ", "two \\ud83d", "\\ude00 three ", "four\\u0000 five ", "\\uD83D\\uDE00 \\\\ud83d six" })
+                delta(0, "{\"type\":\"text_delta\",\"text\":\"" + std::string(t) + "\"}");
+            m.event("content_block_stop", "{\"index\":0}");
+            m.event("content_block_start", "{\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_e\",\"name\":\"write_file\",\"input\":{}}}");
+            delta(1, R"({"type":"input_json_delta","partial_json":"{\"name\":\"a.fm\",\"content\":\"// a\\u0000b \\ud83d c\"}"})");
+            m.event("content_block_stop", "{\"index\":1}");
+            const juce::Array<juce::var> made = arr(m.content());
+            const std::string words = made.isEmpty() ? std::string() : str(made[0], "text");
+            std::printf("INFO     parse: %s\n", words.c_str());
+            P.eq("parse.escapes_keep_words", words == "one two \xEF\xBF\xBD\xEF\xBF\xBD three four\xEF\xBF\xBD five \xF0\x9F\x98\x80 \\ud83d six" ? 1 : 0, 1);
+            P.eq("parse.escapes_in_input", made.size() == 2 && m.invalidToolInputs().empty()
+                                               && str(made[1].getProperty("input", {}), "content") == "// a\xEF\xBF\xBD" "b \xEF\xBF\xBD c" ? 1 : 0, 1);
+            P.eq("parse.escapes_all_read", m.unread(), 0);
+            m.event("", "ping");
+            m.event("", "{\"index\":0,\"delta\":{\"text\":\"gone\"}");
+            P.eq("parse.no_json_counted", m.unread(), 1);
+        }
         // A compaction block, and a usage with its iterations.
         std::size_t summarised = 0;
         claude::MessageBuilder::Callbacks ccb;
@@ -1442,6 +1472,23 @@ PROBE(plugin, chat)
         }
         P.eq("error.next_joins", one && two ? 1 : 0, 1);
         P.eq("error.alternates", alternates(m) ? 1 : 0, 1);
+
+        // A page of a proxy's in Windows-1252, and one in UTF-8 with a stray byte.
+        const auto page = [&](const std::string& body) {
+            script->add(fake::Response{ 403, {}, body, -1, false, 11, {} });
+            agent.send("three");
+            agent.waitIdle();
+            return lastText(agent.chatState(), pg::ChatEntry::Kind::error);
+        };
+        const std::string latin = page("<title>Acc\xE8s refus\xE9</title> Votre demande \xE0 l\x92" "API a \xE9t\xE9 bloqu\xE9" "e " + std::string(400, '.'));
+        std::printf("INFO     error: %s\n", latin.c_str());
+        P.eq("error.page_1252", has(latin, "Acc\xC3\xA8s refus\xC3\xA9</title> Votre demande \xC3\xA0 l\xE2\x80\x99" "API a \xC3\xA9t\xC3\xA9 bloqu\xC3\xA9" "e") ? 1 : 0, 1);
+        P.eq("error.page_utf8", has(page("Acc\xC3\xA8s refus\xC3\xA9 \xE2\x82\xAC \xE9 fin"), "Acc\xC3\xA8s refus\xC3\xA9 \xE2\x82\xAC \xC3\xA9 fin") ? 1 : 0, 1);
+        P.eq("error.page_json", has(page("{\"error\":{\"message\":\"refus\xE9\"}}"), "(refus\xC3\xA9)") ? 1 : 0, 1);
+        P.eq("error.page_kept", has(agent.saveState(true), "refus") && pg::ChatAgent::adoptable(agent.saveState(true)) ? 1 : 0, 1);
+        script->add(fake::Response::ok(fake::Sse().start().text("Through again.").end()));
+        agent.send("four");
+        agent.waitIdle();
     }
 
     // ---- REFUSAL -------------------------------------------------------------------------------------------------------
@@ -6391,6 +6438,37 @@ PROBE(plugin, chat)
             for (const auto& b : arr(message.getProperty("content", {})))
                 gone = gone && str(b, "tool_use_id") != "toolu_gone";
         P.eq("repair.orphan_gone", gone ? 1 : 0, 1);
+        agent.loadState(kept);                     // the conversation the sections below go on with
+    }
+
+    // ---- WORDS: a model that takes no compaction after a summary -------------------------------------------------------
+    {
+        const std::string kept = agent.saveState(), modelBefore = agent.chatState().model;
+        agent.setModel("claude-opus-5-5");
+        script->add(fake::Response::ok(fake::Sse().start().compaction("The user built a tremolo.").thinking("The depth next.", "sig-words")
+                                           .text("On it.").endCompacted(160000, 2500, 3000, 120)));
+        agent.send("sum it up");
+        agent.waitIdle();
+        P.eq("words.summarized", has(agent.saveState(), "\"compaction\"") && has(agent.saveState(), "sig-words") ? 1 : 0, 1);
+        agent.setModel("claude-haiku-5-5");
+        script->add(fake::Response::ok(fake::Sse().start("claude-haiku-5-5").thinking("Small thoughts.", "sig-small").text("Fine.").end()));
+        agent.send("and on the small one");
+        agent.waitIdle();
+        const std::string body = script->body(script->postCount() - 1);
+        const juce::Array<juce::var> m = messagesOf(body);
+        P.eq("words.no_block", !has(body, "\"compaction\"") && !has(body, "context_management")
+                                   && !has(script->lastHeader("POST /v1/messages", "anthropic-beta"), "compact") ? 1 : 0, 1);
+        P.eq("words.said", m.size() == 3 && str(m[0], "role") == "user" && says(m[1], "The user built a tremolo.") && says(m[1], "On it.")
+                               && says(m[2], "and on the small one") ? 1 : 0, 1);
+        P.eq("words.no_thinking_of_the_block", has(body, "sig-words") ? 1 : 0, 0);
+        P.eq("words.valid", alternates(m) && filled(m) ? 1 : 0, 1);
+        agent.setModel("claude-opus-5-5");
+        script->add(fake::Response::ok(fake::Sse().start().text("Back.").end()));
+        agent.send("and back");
+        agent.waitIdle();
+        const std::string later = script->body(script->postCount() - 1);
+        P.eq("words.append_only", extends(messagesOf(later), m) && alternates(messagesOf(later)) && has(later, "sig-small") ? 1 : 0, 1);
+        agent.setModel(modelBefore);
         agent.loadState(kept);                     // the conversation the sections below go on with
     }
 

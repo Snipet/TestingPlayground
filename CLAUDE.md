@@ -1536,15 +1536,20 @@ place (its `products/<key>.cmake`, and its names in the docs).
     its key, its models and its options are the members and the code they were (`model_`, `models_`, `key_`;
     another provider's are `provider_`, `otherModel_`, `otherModels_`, `otherKey_`), and its probes (`plugin.chat`,
     `gui.chat`) are unchanged. The one difference in its requests: `providers::forAnthropic` takes another provider's
-    own fields off the history (a Gemini call's `thought_signature`), and gives the history as it is when there are
-    none: the builder's request (`buildRequest`) and the planner's (`forAnotherModel` starts from it) both.
+    own fields off the history (a Gemini call's `thought_signature`) and gives a call kept under a name it refuses one
+    it takes (`nameInHistory`, below), and gives the history as it is when there are none: the builder's request
+    (`buildRequest`) and the planner's (`forAnotherModel` starts from it) both.
   - **One history, one loop.** The history stays in the Messages API's shape whatever the provider; another provider's
     request is `buildRequest`'s translated (`providers::body`: its model, system, tools and messages; everything else
     is Anthropic's alone and left out) and its streamed answer translated back into the Messages API's events
     (`providers::Stream`, into the same `MessageBuilder`), so the tools, the checks and their nudges, ask_user, a reply
     cut off, the retries and the chats work unchanged. A call's id is made here (`call_` and 24 hex digits), so a
-    chat goes on with another provider. Another model's reasoning shows as thinking and is never kept (a thinking block
-    without Anthropic's signature is refused there).
+    chat goes on with another provider; a call by a name the model made up ("functions.write_file", one with a space)
+    is kept and sent under one every API takes and no tool has (`providers::nameInHistory`: `unknown_` and its
+    letters), so it is answered, never run as the tool it resembles. A chunk of a stream keeps its words where JUCE's
+    parser refuses its JSON for an escaped NUL or half a surrogate pair (`claude::parseJson`: U+FFFD each); one that is
+    no JSON is counted (`MessageBuilder::unread`) and the chat says that words may be missing. Another model's
+    reasoning shows as thinking and is never kept (a thinking block without Anthropic's signature is refused there).
   - **What is Anthropic's alone** is off for another provider, never broken: fast mode, web search, the planner
     (`ask_planner` refuses), the cache marks, compaction, fallbacks; their pills are hidden and their setters refuse.
     `limitNote` is Anthropic's.
@@ -1663,7 +1668,9 @@ place (its `products/<key>.cmake`, and its names in the docs).
   still there (never a request without them while the model takes compaction), a second in a row ending the turn
   (`kMaxNullSummaries`); a reply that did not pause goes back as it came and the files go with what follows; a
   message joining one left last with every file whole drops the state that one held (`addMessage`; `plugin.chat`
-  PAUSE). A compaction block counts only with its summary (`summarized`: its
+  PAUSE). A turn on a model without compaction, whose requests have neither the edit nor its beta, makes the block
+  words for good first (`summaryInWords`: after a user's line, the thinking bound to the block gone; `plugin.chat`
+  WORDS). A compaction block counts only with its summary (`summarized`: its
   content a string with something in it): one whose summary never came (a Stop or a broken stream before its one
   delta, a compaction that made none, content null) cuts nothing and is never kept (`repairHistory` takes it out of a
   loaded chat, and a line stands for a start already lost to it). Blank text never goes into the history (the API

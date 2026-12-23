@@ -279,6 +279,16 @@ namespace playground
 
         bool unsummarized(const juce::var& b) { return str(b, "type") == "compaction" && !summarized(b); }
 
+        // A summary for a model that takes no compaction block, and the user's message a history that starts at one gets.
+        juce::var summaryWords(const juce::var& b)
+        {
+            return text("(A summary of the conversation before this point:)\n" + str(b, "content"));
+        }
+        juce::var conversationSoFar()
+        {
+            return claude::object({ { "role", "user" }, { "content", juce::Array<juce::var>{ text("(The conversation so far.)") } } });
+        }
+
         // A text block with nothing but white space in it (the API refuses one in a history).
         bool blankText(const juce::var& b)
         {
@@ -1157,7 +1167,7 @@ namespace playground
                         || type == "fallback")
                         continue;
                     if (type == "compaction")
-                        kept.add(text("(A summary of the conversation before this point:)\n" + str(b, "content")));
+                        kept.add(summaryWords(b));
                     else if (type == "text" && b.hasProperty("citations"))
                         kept.add(text(str(b, "text")));
                     else
@@ -1168,8 +1178,7 @@ namespace playground
                 out.add(claude::object({ { "role", juce::String(role) }, { "content", kept } }));
             }
             if (!out.isEmpty() && str(out[0], "role") == "assistant")
-                out.insert(0, claude::object({ { "role", "user" },
-                                               { "content", juce::Array<juce::var>{ text("(The conversation so far.)") } } }));
+                out.insert(0, conversationSoFar());
             return out;
         }
 
@@ -2664,6 +2673,32 @@ namespace playground
         }
     }
 
+    // The history for a model that takes no compaction (its requests carry neither the edit nor its beta, which a
+    // compaction block needs): the summary in words, after a user's message, for good, so that what comes after stays
+    // append-only on any model. The thinking goes: it is bound to the block that was there.
+    void ChatAgent::summaryInWords()
+    {
+        bool any = false;
+        for (const auto& message : messages_)
+        {
+            const juce::var content = message.getProperty("content", juce::var());
+            const auto* blocks = content.getArray();
+            if (blocks == nullptr || std::none_of(blocks->begin(), blocks->end(), summarized))
+                continue;
+            juce::Array<juce::var> kept;
+            for (const auto& b : *blocks)
+                kept.add(summarized(b) ? summaryWords(b) : b);
+            if (auto* o = message.getDynamicObject())
+                o->setProperty("content", kept);
+            any = true;
+        }
+        if (!any)
+            return;
+        if (str(messages_[0], "role") == "assistant")
+            messages_.insert(0, conversationSoFar());
+        dropThinking();
+    }
+
     // The max_tokens a request to this model asks for: the model's own limit, at most kMaxTokensCap.
     int ChatAgent::maxTokensFor(const std::string& id) const
     {
@@ -3601,6 +3636,8 @@ namespace playground
                 dropThinking();                    // its thinking was made with the other tools
                 historyWeb_ = turnWeb_;
             }
+            if (model == models_.end() || !model->compaction)
+                summaryInWords();
             maxTokens = maxTokensFor(turnModel_);
             plannerAsks_ = 0;
             turnPlanUsage_.clear();
@@ -3624,6 +3661,7 @@ namespace playground
         int nullSummaries = 0;                     // pauses in a row that brought no summary (content null)
         int checkNudges = 0;                       // times this turn went on because a check failed
         bool worked = false;                       // a tool changed the program, the dials or the checks this turn
+        bool unreadSaid = false;                   // the chat said that part of an answer could not be read
         // The web pages the turn's answers cite (url, title), in order: listed under its last answer.
         std::vector<std::pair<std::string, std::string>> cited;
         std::size_t turnStart = 0;
@@ -3913,6 +3951,9 @@ namespace playground
                                    "misses part of the plugin's instructions. Give the model a longer context in the "
                                    "server's settings (32K tokens or more), or choose a model with one.");
                 }
+                if (builder->unread() > 0 && !std::exchange(unreadSaid, true))
+                    addEntry(ChatEntry::Kind::note, "Part of what the server sent could not be read (it is no JSON), so words of this "
+                                                    "answer may be missing.");
                 touch();
             }
 
@@ -6181,6 +6222,9 @@ namespace playground
                 out += std::string((a & 1u) != 0 ? "; " : "") + "samples beyond +-4 clipped";
             return out + "\n";
         }
+        if (name.rfind(providers::kNoTool, 0) == 0)              // a name no tool may have, mended for the history
+            return fail("There is no tool of the name this call gave: call a tool by its exact name as it is listed "
+                        "(write_file, say), with nothing before or after it.");
         return fail("There is no tool " + name);
     }
 }

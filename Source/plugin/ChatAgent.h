@@ -122,7 +122,9 @@
 // instructions ask for text alone (a tool called while summarizing leaves no summary). A
 // reply with a summary and more after it (the API did not pause) goes back as it came, and the state goes with
 // whatever follows it. A message that joins one left last unanswered (addMessage) with every file whole drops the
-// state that one held, so a chat kept after a pause and opened again sends its files once.
+// state that one held, so a chat kept after a pause and opened again sends its files once. A turn on a model that takes
+// no compaction, whose requests carry neither the edit nor the beta a block needs, turns the block into words for good
+// first (summaryInWords), and the thinking after it, bound to the block, goes.
 //
 // A reply holds max_tokens, thinking included, and at high effort a hard design can think that long. The system prompt
 // says so, and at xhigh and max effort a note with the user's message says it again (the API's advice: at those
@@ -744,6 +746,7 @@ namespace playground
         static constexpr int kPictureWaitSeconds = 30;              // the longest it waits
         void repairHistory();                                       // one the API takes (mutex held)
         void dropThinking();                                        // the history without thinking (mutex held)
+        void summaryInWords();                                      // a history with no compaction block (mutex held)
         int maxTokensFor(const std::string& id) const;              // a request's max_tokens (mutex held)
         int compactTriggerFor(const std::string& id) const;         // when its conversation is summarized (mutex held)
         std::string summariesNote(int64_t carried, int summaries, bool crowded);   // a turn that kept summarizing ends
