@@ -151,6 +151,22 @@ namespace playground::git
     Outcome show(const Context& c, const std::string& rev, const std::string& path, std::string& bytes);
     Outcome files(const Context& c, const std::string& rev, std::vector<std::string>& paths);
 
+    // `rev`'s files, each its mode, its blob's id and its path, as `git ls-tree -r` lists them.
+    struct TreeFile
+    {
+        std::string mode;
+        std::string id;
+        std::string path;
+        friend bool operator==(const TreeFile&, const TreeFile&) = default;
+    };
+    Outcome treeFiles(const Context& c, const std::string& rev, std::vector<TreeFile>& out);
+    // `rev`'s tree with the paths `gone` out of it, then the files `put` in it (each new there or over the one of its path),
+    // made in the object store through an index of its own (a file in .git, gone again afterwards): the working folder, its
+    // index and HEAD untouched. `tree`: its id. No path of `put` may be a folder of what the tree has, nor the other way
+    // round.
+    Outcome treeWith(const Context& c, const std::string& rev, const std::vector<std::string>& gone,
+                     const std::vector<TreeFile>& put, std::string& tree);
+
     // `rev`'s commit ("" when it names none here); treeOf: its tree's id.
     std::string resolve(const Context& c, const std::string& rev);
     std::string treeOf(const Context& c, const std::string& rev);

@@ -3,8 +3,9 @@
 // ProjectLinks.cpp's links, Usage.cpp's usage.json, FactoryStore.cpp's factory.json and its set, UpdateCheck.cpp's
 // app.json, GitRecord.cpp's git.json, ChatStore.cpp's key and chats), written whole or not at all (writeWhole, write;
 // ChatStore.cpp's own writePrivate), read so that a file held by another program is not taken for a missing one
-// (readWhole, missing), a lock between processes (FileLock), and, from fminus/Utf8Path.h, the pair that makes a path of
-// UTF-8 text and back (pathOf, utf8Of). JUCE-free, so any of their sides may take it.
+// (readWhole, missing), known as changed since it was read (Look), a lock between processes (FileLock), and, from
+// fminus/Utf8Path.h, the pair that makes a path of UTF-8 text and back (pathOf, utf8Of). JUCE-free, so any of their sides
+// may take it.
 //
 // POSIX: rename(2), which lands whatever reads the old file (a reader keeps the file it opened). Windows: MoveFileExW
 // with MOVEFILE_REPLACE_EXISTING, which fails while another handle holds the old file without sharing its deletion, as
@@ -58,6 +59,9 @@ namespace playground::files
     // Whether `name` is one of besideFor's for a file whose name ends in `ending`: what a process that ended in the
     // middle of a write leaves, which nothing else removes. Only its caller knows that no such write is under way.
     bool isBeside(std::string_view name, std::string_view ending);
+    // What such a process left in `folder` for files whose names end in `ending`, removed. The caller holds the lock their
+    // writers take (FileLock), so none of them is being written.
+    void removeLeft(const std::filesystem::path& folder, std::string_view ending);
     // Both, and replace: `bytes` written whole beside `to`, then renamed over it. On a failure nothing is left beside it
     // and `to` is as it was. Its folder must be there.
     bool write(const std::filesystem::path& to, std::string_view bytes);
@@ -68,6 +72,20 @@ namespace playground::files
     // it afresh. A file that is there and does not open (held by a scanner or a backup without sharing it, on Windows;
     // another user's) is not a missing one: written over, all it holds would be lost.
     bool missing(const std::filesystem::path& p);
+
+    // A file as a look at it finds it: what a store keeps beside what it last read of the file, to read it again only when
+    // another process has written it since. Its time in full (JUCE gives whole seconds on POSIX) and its identity (POSIX:
+    // its inode; each write renames a new file in): before 6.13 Linux moves a file's time by the kernel's tick, so two
+    // writes of one size may show one time.
+    struct Look
+    {
+        bool there = false;
+        std::uintmax_t size = 0;
+        std::int64_t time = 0;
+        std::uint64_t id = 0;
+        friend bool operator==(const Look&, const Look&) = default;
+    };
+    Look lookAt(const std::filesystem::path& p);
 
     // A lock between processes (and between two copies of the plugin's code in one: an AU and a VST3 in one host), on a
     // small file of its own that is made when it is first taken and never deleted: flock on its own open file, on Windows

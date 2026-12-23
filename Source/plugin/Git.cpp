@@ -13,7 +13,6 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
-#include <mutex>
 #include <optional>
 #include <random>
 #include <sstream>
@@ -45,38 +44,44 @@ namespace playground::git
         }
 
         // An empty folder of the plugin's that core.hooksPath names, so that no hook runs (the repository's, the user's
-        // own core.hooksPath's, a template's): a private one made once a process in the temporary folder, made again
-        // if it went or something was put in it. "" when none could be made.
-        std::string hooksFolder()
+        // own core.hooksPath's, a template's): a private one in the temporary folder, made for one run of git and gone with
+        // it (but one that something was put in: that is not this code's to remove). path() "" when none could be made.
+        class HooksFolder
         {
-            static std::mutex mutex;
-            static std::string made;
-            const std::lock_guard<std::mutex> lock(mutex);
-            std::error_code ec;
-            if (const fs::path m = files::pathOf(made); !made.empty() && fs::is_directory(m, ec) && fs::is_empty(m, ec) && !ec)
-                return made;
-            made.clear();
-            const fs::path tmp = fs::temp_directory_path(ec);
-            if (ec)
-                return {};
-            std::random_device rd;
-            for (int attempt = 0; attempt < 16; ++attempt)
+        public:
+            HooksFolder()
             {
-                char name[64];
-                std::snprintf(name, sizeof name, "%sgit-hooks-%08x%08x", product::kEnvPrefix, static_cast<unsigned>(rd()),
-                              static_cast<unsigned>(rd()));
-                const fs::path folder = tmp / name;
-                if (fs::create_directory(folder, ec) && !ec)
+                std::error_code ec;
+                const fs::path tmp = fs::temp_directory_path(ec);
+                if (ec)
+                    return;
+                std::random_device rd;
+                for (int attempt = 0; attempt < 16 && made_.empty(); ++attempt)
                 {
-#if !defined(_WIN32)
-                    fs::permissions(folder, fs::perms::owner_all, fs::perm_options::replace, ec);
-#endif
-                    made = files::utf8Of(folder);                // run::run reads it as UTF-8
-                    return made;
+                    char name[64];
+                    std::snprintf(name, sizeof name, "%sgit-hooks-%08x%08x", product::kEnvPrefix, static_cast<unsigned>(rd()),
+                                  static_cast<unsigned>(rd()));
+                    if (const fs::path folder = tmp / name; fs::create_directory(folder, ec) && !ec)
+                        made_ = folder;
                 }
+#if !defined(_WIN32)
+                if (!made_.empty())
+                    fs::permissions(made_, fs::perms::owner_all, fs::perm_options::replace, ec);
+#endif
             }
-            return {};
-        }
+            ~HooksFolder()
+            {
+                std::error_code ec;
+                if (!made_.empty())
+                    fs::remove(made_, ec);                       // an empty one alone
+            }
+            HooksFolder(const HooksFolder&) = delete;
+            HooksFolder& operator=(const HooksFolder&) = delete;
+            std::string path() const { return made_.empty() ? std::string() : files::utf8Of(made_); }   // run::run reads it as UTF-8
+
+        private:
+            fs::path made_;
+        };
 
         // Git's last lines on stderr, the hints left out, as they are: at most four, the first that says what failed
         // among them (advice may follow it: a lock's names the file, five lines before the last).
@@ -141,7 +146,8 @@ namespace playground::git
         {
             if (c.git.empty())
                 return refused(notFoundWords());
-            const std::string hooks = hooksFolder();
+            const HooksFolder none;
+            const std::string hooks = none.path();
             if (hooks.empty())
                 return refused("Git was not run: no empty folder for its hooks could be made in the temporary folder.");
             run::Request r;
@@ -757,6 +763,72 @@ namespace playground::git
                 break;
             from = end + 1;
         }
+        return o;
+    }
+
+    Outcome treeFiles(const Context& c, const std::string& rev, std::vector<TreeFile>& out)
+    {
+        out.clear();
+        if (rev.empty() || rev.front() == '-')
+            return refused("A tree needs a commit.");
+        Outcome o = call(c, { "ls-tree", "-r", "-z", rev, "--" });
+        if (o.ok && o.outCut)
+        {
+            o.ok = false;
+            o.why = "The repository has too many files.";
+        }
+        // "<mode> <type> <id>\t<path>", each ending in NUL.
+        for (std::size_t at = 0; o.ok && at < o.out.size();)
+        {
+            const std::size_t end = std::min(o.out.find('\0', at), o.out.size());
+            const std::string line = o.out.substr(at, end - at);
+            at = end + 1;
+            const std::size_t mode = line.find(' '), type = line.find(' ', mode + 1), tab = line.find('\t');
+            if (mode < type && type < tab && tab != std::string::npos)
+                out.push_back({ line.substr(0, mode), line.substr(type + 1, tab - type - 1), line.substr(tab + 1) });
+        }
+        return o;
+    }
+
+    Outcome treeWith(const Context& c, const std::string& rev, const std::vector<std::string>& gone, const std::vector<TreeFile>& put,
+                     std::string& tree)
+    {
+        tree.clear();
+        if (rev.empty() || rev.front() == '-')
+            return refused("A tree needs a commit.");
+        const fs::path index = files::besideFor(files::pathOf(c.folder) / ".git" / "playground-index");
+        const std::vector<std::pair<std::string, std::string>> env{ { "GIT_INDEX_FILE", files::utf8Of(index) } };
+        Outcome o = callWith(c, { "read-tree", rev }, false, env);
+        // So many files a run: Windows takes a command line of 32,767 characters at most.
+        constexpr std::size_t kAtOnce = 100;
+        for (std::size_t at = 0; o.ok && at < gone.size(); at += kAtOnce)
+        {
+            std::vector<std::string> args{ "update-index", "--force-remove", "--" };
+            for (std::size_t i = at; i < std::min(at + kAtOnce, gone.size()); ++i)
+                args.push_back(gone[i]);
+            o = callWith(c, args, false, env);
+        }
+        for (std::size_t at = 0; o.ok && at < put.size(); at += kAtOnce)
+        {
+            std::vector<std::string> args{ "update-index", "--add" };
+            for (std::size_t i = at; i < std::min(at + kAtOnce, put.size()); ++i)
+            {
+                args.push_back("--cacheinfo");
+                args.push_back(put[i].mode + "," + put[i].id + "," + put[i].path);
+            }
+            o = callWith(c, args, false, env);
+        }
+        if (o.ok)
+        {
+            o = callWith(c, { "write-tree" }, false, env);
+            if (o.ok)
+                tree = trimmed(o.out);
+        }
+        std::error_code ec;
+        fs::path lock = index;
+        lock += ".lock";                                 // a git ended by force leaves it
+        fs::remove(index, ec);
+        fs::remove(lock, ec);
         return o;
     }
 

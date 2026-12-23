@@ -13,7 +13,9 @@
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
+#include <map>
 #include <random>
+#include <string_view>
 #include <system_error>
 
 namespace playground::gitprojects
@@ -164,6 +166,10 @@ namespace playground::gitprojects
             return base + "-" + id.substr(0, 8);
         }
 
+        // What works when the working folder cannot be made again: every version kept is in the project.
+        constexpr const char* kStartAgain = "Your versions are in the project: Disconnect, then Connect to an empty repository. Add from "
+                                            "Git makes another project of what the remote has.";
+
         // The working folder of a project's link, checked: a real folder holding a repository.
         bool workingFolder(const projectstore::Link& link, fs::path& folder, std::string& why)
         {
@@ -173,7 +179,8 @@ namespace playground::gitprojects
             if (isLink(root) || isLink(folder) || !fs::is_directory(folder, ec) || !present(folder / ".git"))
             {
                 why = "The working folder " + files::utf8Of(folder)
-                    + " is gone, or is a link, or holds no repository. Disconnect, then Connect again (or Add from Git).";
+                    + " is gone, or is a link, or holds no repository. "
+                    + (link.theirs.empty() ? "With nothing of its name there, Pull makes it again from the remote." : kStartAgain);
                 return false;
             }
             return true;
@@ -184,6 +191,7 @@ namespace playground::gitprojects
             projectstore::Project project;
             projectstore::Link link;
             fs::path folder;
+            bool madeAgain = false;                      // the folder was gone, and this press cloned it again
             // What was committed in the folder, taken in as this press began (takeCommits): its words, the version it is
             // (0: none of its own), and whether two sides apart were settled by it with yours, saved since, on top.
             std::string settled;
@@ -191,7 +199,8 @@ namespace playground::gitprojects
             bool mineOnTop = false;
         };
 
-        bool linkedProject(const std::string& name, Linked& out, std::string& why)
+        // The project and its link.
+        bool linkOfProject(const std::string& name, Linked& out, std::string& why)
         {
             if (isFactoryName(name))
             {
@@ -201,7 +210,11 @@ namespace playground::gitprojects
             std::optional<projectstore::Project> p = projectstore::load(name, &why);
             if (!p)
                 return false;
-            const std::string id = p->id.empty() ? projectstore::idOf(*p, &why) : p->id;
+            // idOf, never the id as the file has it: a copy made in the file manager has the original's until it is given one
+            // of its own (here), and is not the project that is linked.
+            const std::string id = projectstore::idOf(*p, &why);
+            if (id.empty())
+                return false;
             const std::optional<projectstore::Link> l = projectstore::linkOf(id);
             if (!l)
             {
@@ -210,7 +223,59 @@ namespace playground::gitprojects
             }
             out.project = std::move(*p);
             out.link = *l;
-            return workingFolder(out.link, out.folder, why);
+            return true;
+        }
+
+        bool linkedProject(const std::string& name, Linked& out, std::string& why)
+        {
+            return linkOfProject(name, out, why) && workingFolder(out.link, out.folder, why);
+        }
+
+        // The working folder of a link that is gone (tidied away) made again: the remote cloned under its name, on the link's
+        // branch, at the link's commit, so that the press goes on as if it had never gone. Only when nothing of the name is
+        // there, and only when the remote has that commit: one that never reached it went with the folder, and what the
+        // link says is committed would be passed over (so it is with two sides apart, which are not looked at). True when there is nothing to do or it is made; false with `out`, and
+        // nothing left of what this call made.
+        bool folderAgain(const Env& env, Linked& k, Outcome& out)
+        {
+            fs::path root;
+            std::string why;
+            const std::string folder = folderOf(k.link), where = shortRemote(k.link.remote);
+            const fs::path made = files::pathOf(folder);
+            if (k.link.commit.empty() || !k.link.theirs.empty() || present(made))
+                return true;                             // workingFolder says what is there
+            const std::string gone = "The working folder " + folder + " is gone";
+            if (!gitRoot(root, why))
+            {
+                out = failed(gone + ", and was not made again: " + why);
+                return false;
+            }
+            std::error_code ec;
+            if (!fs::create_directory(made, ec) || ec)
+                return true;
+            const auto undo = [&](Outcome o) {
+                removeMade(made);
+                out = std::move(o);
+                return false;
+            };
+            say(env, "The working folder is gone: cloning " + where + " again...");
+            git::Context c = contextOf(env, folder);
+            if (const git::Outcome g = git::clone(c, k.link.remote, folder, k.link.branch); !g.ok)
+                return undo(gitFailed(env, g, gone + ", and could not be made again from " + where + ":"));
+            const bool has = git::isAncestor(c, k.link.commit, "HEAD");
+            git::Outcome back;
+            back.ok = true;
+            if (has && git::resolve(c, "HEAD") != k.link.commit)
+                back = git::call(c, { "reset", "-q", "--hard", k.link.commit });
+            if (cancelled(env))
+                return undo(stopped());
+            if (!has)
+                return undo(failed(gone + ", and with it a commit " + where + " has not (" + sha7(k.link.commit)
+                                   + "). " + kStartAgain));
+            if (!back.ok)
+                return undo(gitFailed(env, back, gone + ", and could not be made again from " + where + ":"));
+            k.madeAgain = true;
+            return true;
         }
 
         void recentOf(git::Context c, projectstore::Link& link)
@@ -419,7 +484,7 @@ namespace playground::gitprojects
             g.ok = true;
             const bool committed = commitNew(env, c, k.project, k.link, made, why, g);
             if (made > 0 || !committed)
-                projectstore::setLink(k.link);
+                projectstore::updateLink(k.link);
             if (!committed)
                 out = !g.ok || cancelled(env) ? gitFailed(env, g, lead) : failed(lead + " " + why + ".");
             return committed;
@@ -582,6 +647,114 @@ namespace playground::gitprojects
             return out;
         }
 
+        // The tree Keep mine and Take theirs make: `kept`, one side, whole, over the other, `left`; but the files in the
+        // repository that are no project's (a licence, the user's notes in the folder) are neither side's to give up, so of
+        // those what `left` made, changed or took away since `base` (the commit both came from; "" none) comes too, where
+        // `kept` has it as `base` does. `projects`: the paths that are a project's, on either side or in `base`. Refused when
+        // one of those files in the folder would be written over and is not committed there. "" with `failure`.
+        std::string sideWhole(const git::Context& c, const std::string& kept, const std::string& left, const std::string& base,
+                              const std::vector<std::string>& projects, git::Outcome& failure)
+        {
+            using Files = std::map<std::string, git::TreeFile>;
+            const auto read = [&](const std::string& rev, Files& into) {
+                std::vector<git::TreeFile> list;
+                failure = git::treeFiles(c, rev, list);
+                for (git::TreeFile& f : list)
+                    into.emplace(f.path, std::move(f));
+                return failure.ok;
+            };
+            Files k, l, b;
+            if (!read(kept, k) || !read(left, l) || (!base.empty() && !read(base, b)))
+                return {};
+            const auto at = [](const Files& in, const std::string& path) {
+                const auto it = in.find(path);
+                return it != in.end() ? &it->second : nullptr;
+            };
+            const auto same = [](const git::TreeFile* x, const git::TreeFile* y) { return x == y || (x != nullptr && y != nullptr && *x == *y); };
+            const auto beside = [&](const std::string& path) {
+                return !git::systemFile(path)
+                    && std::none_of(projects.begin(), projects.end(), [&](const std::string& f) { return projectstore::sameName(f, path); });
+            };
+            // What only `left` did, by path: its file, or none where it took it away.
+            std::map<std::string, const git::TreeFile*> only;
+            for (const Files* side : { &l, &b })
+                for (const auto& [path, file] : *side)
+                {
+                    const git::TreeFile *mine = at(k, path), *other = at(l, path);
+                    if (!same(mine, other) && same(mine, at(b, path)) && beside(path))
+                        only[path] = other;
+                }
+            std::vector<std::string> gone;
+            Files whole = k;
+            for (const auto& [path, other] : only)
+                if (other == nullptr)
+                {
+                    gone.push_back(path);
+                    whole.erase(path);
+                }
+            // One whose name `kept` uses otherwise stays out: a folder's for a file's, or the same name in another case, which
+            // many disks take for one.
+            const auto clashes = [&](const std::string& path) {
+                return std::any_of(whole.begin(), whole.end(), [&](const auto& f) {
+                    const std::string_view x = f.first, y = path;
+                    const std::size_t n = std::min(x.size(), y.size());
+                    return x != y && projectstore::sameName(x.substr(0, n), y.substr(0, n)) && (x.size() == y.size() || (x.size() > n ? x : y)[n] == '/');
+                });
+            };
+            std::vector<git::TreeFile> put;
+            for (const auto& [path, other] : only)
+                if (other != nullptr && !clashes(path))
+                {
+                    put.push_back(*other);
+                    whole[path] = *other;
+                }
+            // Those the folder's own commit has otherwise are written there next.
+            std::vector<std::string> moves, differ;
+            const Files& here = kept == "HEAD" ? k : l;
+            for (const Files* side : std::initializer_list<const Files*>{ &whole, &here })
+                for (const auto& [path, file] : *side)
+                    if (!same(at(whole, path), at(here, path)) && beside(path) && (side == &whole || at(whole, path) == nullptr))
+                        moves.push_back(":(literal)" + path);
+            for (std::size_t from = 0; from < moves.size(); from += 100)      // so many a run, as treeWith's
+            {
+                const auto first = moves.begin() + static_cast<std::ptrdiff_t>(from);
+                std::vector<std::string> some(first, first + static_cast<std::ptrdiff_t>(std::min<std::size_t>(100, moves.size() - from))), found;
+                failure = git::changed(c, some, found);
+                if (!failure.ok)
+                    return {};
+                for (const std::string& path : found)
+                    if (present(files::pathOf(c.folder) / files::pathOf(path)))      // gone: nothing to lose
+                        differ.push_back(path);
+            }
+            std::sort(differ.begin(), differ.end());
+            differ.erase(std::unique(differ.begin(), differ.end()), differ.end());
+            if (!differ.empty())
+            {
+                failure.ok = false;
+                failure.why = listed(differ) + " in the working folder would be written over, and " + (differ.size() == 1 ? "is" : "are")
+                            + " not committed there: commit or move " + (differ.size() == 1 ? "it" : "them") + " first.";
+                return {};
+            }
+            if (gone.empty() && put.empty())
+            {
+                const std::string tree = git::treeOf(c, kept);
+                failure.ok = !tree.empty();
+                return tree;
+            }
+            std::string tree;
+            failure = git::treeWith(c, kept, gone, put, tree);
+            return tree;
+        }
+
+        // The commit both sides came from ("" none in common).
+        git::Outcome mergeBase(const git::Context& c, const std::string& theirs, std::string& base)
+        {
+            git::Outcome o = git::call(c, { "merge-base", "HEAD", theirs });
+            base = o.ok ? o.out.substr(0, o.out.find_first_of("\r\n")) : std::string();
+            o.ok = o.ok || (o.ended == run::Ended::exited && o.code == 1);
+            return o;
+        }
+
         // A commit of `tree` over HEAD and `theirs` (a merge commit made in the object store, its trailer the version it
         // is), then HEAD, the index and the folder fast-forwarded to it. "" with `failure` when it could not. The version is
         // saved by then, so Cancel waits for its commit.
@@ -610,7 +783,7 @@ namespace playground::gitprojects
                 link.behind = n.behind;
             }
             recentOf(c, link);
-            projectstore::setLink(link);
+            projectstore::updateLink(link);
         }
 
         // The link once `commit`, the project's version `number`, is made in the folder and holds both sides.
@@ -777,13 +950,20 @@ namespace playground::gitprojects
             return goesOn;
         }
 
-        // What every press on a linked project begins with: the project and its link, the folder's ignore lines (one linked
-        // before them has none), the folder on the link's branch (a commit made on another would never be pushed), and
+        // What every press on a linked project begins with: the project and its link, its working folder (made again when it is
+        // gone), the folder's ignore lines (one linked before them has none), the folder on the link's branch (a commit made on another would never be pushed), and
         // what was committed there taken in. False with `out` when the press ends here.
         bool begin(const Env& env, const std::string& project, Linked& k, git::Context& c, Outcome& out)
         {
             std::string why;
-            if (!linkedProject(project, k, why))
+            if (!linkOfProject(project, k, why))
+            {
+                out = failed(why);
+                return false;
+            }
+            if (!folderAgain(env, k, out))
+                return false;
+            if (!workingFolder(k.link, k.folder, why))
             {
                 out = failed(why);
                 return false;
@@ -811,6 +991,8 @@ namespace playground::gitprojects
         {
             if (!k.settled.empty())
                 o.words = k.settled + " " + o.words;
+            if (k.madeAgain)
+                o.words = "The working folder was gone, and is made again from " + shortRemote(k.link.remote) + ". " + o.words;
             if (o.version == 0)
                 o.version = k.settledVersion;
             return o;
@@ -863,7 +1045,7 @@ namespace playground::gitprojects
                     k.link.behind = n.behind;
                 }
                 recentOf(c, k.link);
-                projectstore::setLink(k.link);
+                projectstore::updateLink(k.link);
                 Outcome o;
                 o.diverged = true;
                 o.words = m.unsupported
@@ -958,7 +1140,7 @@ namespace playground::gitprojects
         std::optional<projectstore::Project> p = projectstore::load(project, &why);
         if (!p)
             return failed("Not linked: " + why + ".");
-        const std::string id = p->id.empty() ? projectstore::idOf(*p, &why) : p->id;
+        const std::string id = projectstore::idOf(*p, &why);     // a copy's own (linkOfProject)
         if (id.empty())
             return failed("Not linked: " + why + ".");
         if (const auto l = projectstore::linkOf(id))
@@ -1003,7 +1185,19 @@ namespace playground::gitprojects
             return undo(gitFailed(env, a, "Not linked:"));
         say(env, "Pushing to " + shortRemote(remote) + "...");
         if (git::Outcome s = git::push(c, kRemote, branch, true); !s.ok)
-            return undo(gitFailed(env, s, "Not linked: the push to " + shortRemote(remote) + " failed."));
+        {
+            // Git ended (Cancel, the time limit, a line that dropped) may have pushed all the same, and a remote with commits is
+            // refused from then on: it is asked, whatever was cancelled, for a few seconds at most, and with this project's
+            // commit there it is linked.
+            git::Context after = c;
+            after.cancel = nullptr;
+            after.networkMs = std::min(c.networkMs, 5000);
+            bool there = false;
+            std::string theirs;
+            if (!git::remoteHas(after, kRemote, branch, there, &theirs).ok || !there || theirs != link.commit)
+                return undo(gitFailed(env, s, "Not linked: the push to " + shortRemote(remote) + " failed."));
+            (void)git::push(after, kRemote, branch, true);        // nothing to send: what git notes here of a push
+        }
         link.ahead = link.behind = 0;
         link.syncedMs = link.checkedMs = now();
         recentOf(c, link);
@@ -1050,13 +1244,13 @@ namespace playground::gitprojects
                         + " this project has not: pull first. Nothing was pushed, nothing forced.";
             }
             recentOf(c, k.link);
-            projectstore::setLink(k.link);
+            projectstore::updateLink(k.link);
             return o;
         }
         k.link.ahead = k.link.behind = 0;
         k.link.syncedMs = k.link.checkedMs = now();
         recentOf(c, k.link);
-        projectstore::setLink(k.link);
+        projectstore::updateLink(k.link);
         Outcome o;
         o.ok = true;
         o.words = made > 0           ? "Pushed " + plural(made, "version", "versions") + " to " + where + "."
@@ -1088,7 +1282,7 @@ namespace playground::gitprojects
         k.link.behind = n.behind;
         k.link.checkedMs = now();
         recentOf(c, k.link);
-        projectstore::setLink(k.link);
+        projectstore::updateLink(k.link);
         const int pending = toPush(k.link, numbersOf(k.project)) + n.ahead;
         Outcome o;
         o.ok = true;
@@ -1134,7 +1328,7 @@ namespace playground::gitprojects
         if (n.behind == 0 && !unsaved)
         {
             recentOf(c, k.link);
-            projectstore::setLink(k.link);
+            projectstore::updateLink(k.link);
             Outcome o;
             o.ok = true;
             o.words = "Nothing new on " + where + "."
@@ -1153,7 +1347,7 @@ namespace playground::gitprojects
         if (!tree)
         {
             recentOf(c, k.link);
-            projectstore::setLink(k.link);
+            projectstore::updateLink(k.link);
             return failed("Not pulled: what " + where + " has (" + sha7(rev) + ") is not a project to open here: " + why
                           + ". The folder and the project are as they were.");
         }
@@ -1182,7 +1376,7 @@ namespace playground::gitprojects
         if (!saved)
         {
             recentOf(c, k.link);
-            projectstore::setLink(k.link);
+            projectstore::updateLink(k.link);
             return failed("Pulled into the folder, but not saved as a version: " + why + ". Pull again to save it.");
         }
         k.link.committed = committedAt(k, saved->number);
@@ -1193,7 +1387,7 @@ namespace playground::gitprojects
         k.link.ahead = k.link.behind = 0;
         k.link.syncedMs = now();
         recentOf(c, k.link);
-        projectstore::setLink(k.link);
+        projectstore::updateLink(k.link);
         Outcome o;
         o.ok = true;
         o.version = saved->unchanged ? 0 : saved->number;
@@ -1225,11 +1419,39 @@ namespace playground::gitprojects
         return told(k, o);
     }
 
-    // The commit both sides came from: what each had before it changed.
-    static std::optional<projecttree::Tree> lastShared(const git::Context& c, const std::string& theirs)
+    // What Keep mine and Take theirs settle: their side's project, what each side had before it changed, and the tree the
+    // merge commit makes of the side kept (`kept` of `left`: HEAD and the remote's commit, or the other way round).
+    struct Sides
     {
-        const git::Outcome o = git::call(c, { "merge-base", "HEAD", theirs });
-        return o.ok ? sharedAt(c, o.out.substr(0, o.out.find_first_of("\r\n"))) : std::nullopt;
+        std::optional<projecttree::Tree> theirs, base;
+        std::string whole;
+        std::string why;                                 // no `theirs`: why it is no project to open here
+    };
+    static bool readSides(const Env& env, const git::Context& c, const Linked& k, bool mine, Sides& out, Outcome& failure)
+    {
+        const std::string& theirs = k.link.theirs;
+        std::string base;
+        git::Outcome g = mergeBase(c, theirs, base);
+        if (g.ok)
+        {
+            out.theirs = projecttree::read(commitGetter(c, theirs), &out.why);
+            out.base = base.empty() ? std::nullopt : sharedAt(c, base);
+            std::vector<std::string> projects = k.link.written;
+            for (const std::optional<projecttree::Tree>* side : { &out.theirs, &out.base })
+                if (side->has_value())
+                    for (const std::string& f : projecttree::filesOf((*side)->version))
+                        projects.push_back(f);
+            out.whole = sideWhole(c, mine ? "HEAD" : theirs, mine ? theirs : "HEAD", base, projects, g);
+        }
+        if (cancelled(env))
+            failure = stopped();
+        else if (!mine && g.ok && !out.theirs)
+            failure = failed("Their side is not a project to open here: " + out.why + ". Keep mine keeps yours.");
+        else if (out.whole.empty())
+            failure = gitFailed(env, g, "Not settled:");
+        else
+            return true;
+        return false;
     }
 
     Outcome keepMine(const Env& env, const std::string& project)
@@ -1256,17 +1478,16 @@ namespace playground::gitprojects
         const projectstore::Version mine = committed != nullptr ? *committed : k.project.latest();
         const std::vector<projectstore::SampleFile> mineFiles = filesOfVersion(k.project, mine);
         say(env, "Reading " + where + "'s side...");
-        const std::optional<projecttree::Tree> tree = projecttree::read(commitGetter(c, theirs), &why);
-        const std::optional<projecttree::Tree> base = lastShared(c, theirs);
+        Sides sides;
+        if (Outcome o; !readSides(env, c, k, true, sides, o))
+            return o;
+        const std::optional<projecttree::Tree>& tree = sides.theirs;
         const int64_t when = commitTime(c, theirs);
-        const std::string yours = git::treeOf(c, "HEAD");
-        if (cancelled(env))
-            return stopped();
         int theirsNumber = 0;
         Brought in;
         if (tree)
         {
-            in = bringIn(k.project, *tree, base, Bring::keepMine);
+            in = bringIn(k.project, *tree, sides.base, Bring::keepMine);
             const std::optional<projectstore::Saved> t = projectstore::addVersion(project, tree->version, tree->samples, when,
                                                                                   kTheirs + sha7(theirs), in.presets, nullptr, &why);
             if (!t)
@@ -1279,7 +1500,7 @@ namespace playground::gitprojects
             return failed("Not settled: yours could not be saved again: " + why + ".");
         say(env, "Making the merge commit...");
         git::Outcome f;
-        const std::string sha = mergeCommit(c, yours, theirs, "Kept mine over " + sha7(theirs), m->number, f);
+        const std::string sha = mergeCommit(c, sides.whole, theirs, "Kept mine over " + sha7(theirs), m->number, f);
         if (sha.empty())
             return gitFailed(env, f, "Saved, but the merge commit was not made (Keep mine again to make it):");
         settledAt(c, k.link, committedAt(k, m->number), sha);
@@ -1309,22 +1530,19 @@ namespace playground::gitprojects
         // Yours: the version last committed (a second press after one cut off would find theirs the latest).
         const int mine = k.project.version(k.link.committed) != nullptr ? k.link.committed : k.project.latest().number;
         say(env, "Reading " + where + "'s side...");
-        const std::optional<projecttree::Tree> tree = projecttree::read(commitGetter(c, theirs), &why);
-        const std::optional<projecttree::Tree> base = lastShared(c, theirs);
+        Sides sides;
+        if (Outcome o; !readSides(env, c, k, false, sides, o))
+            return o;
+        const std::optional<projecttree::Tree>& tree = sides.theirs;
         const int64_t when = commitTime(c, theirs);
-        const std::string taken = git::treeOf(c, theirs);
-        if (cancelled(env))
-            return stopped();
-        if (!tree)
-            return failed("Their side is not a project to open here: " + why + ". Keep mine keeps yours.");
-        const Brought in = bringIn(k.project, *tree, base, Bring::takeTheirs);
+        const Brought in = bringIn(k.project, *tree, sides.base, Bring::takeTheirs);
         const std::optional<projectstore::Saved> t = projectstore::addVersion(project, tree->version, tree->samples, when,
                                                                               kTook + sha7(theirs), in.presets, &in.info, &why);
         if (!t)
             return failed("Not settled: their side could not be saved as a version: " + why + ".");
         say(env, "Making the merge commit...");
         git::Outcome f;
-        const std::string sha = mergeCommit(c, taken, theirs, "Took theirs, " + sha7(theirs), t->number, f);
+        const std::string sha = mergeCommit(c, sides.whole, theirs, "Took theirs, " + sha7(theirs), t->number, f);
         if (sha.empty())
             return gitFailed(env, f, "Saved, but the merge commit was not made (Take theirs again to make it):");
         k.link.written = projecttree::filesOf(tree->version);
@@ -1462,7 +1680,10 @@ namespace playground::gitprojects
         std::optional<projectstore::Project> p = projectstore::load(project, &why);
         if (!p)
             return failed("Not disconnected: " + why + ".");
-        const std::optional<projectstore::Link> l = p->id.empty() ? std::nullopt : projectstore::linkOf(p->id);
+        const std::string id = projectstore::idOf(*p, &why);     // a copy's own (linkOfProject)
+        if (id.empty())
+            return failed("Not disconnected: " + why + ".");
+        const std::optional<projectstore::Link> l = projectstore::linkOf(id);
         if (!l)
             return failed("\"" + ownName(project) + "\" is not linked to a git repository.");
         if (!projectstore::removeLink(l->id, &why))

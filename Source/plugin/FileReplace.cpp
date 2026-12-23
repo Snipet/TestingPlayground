@@ -16,6 +16,7 @@
 #include <cerrno>
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -123,6 +124,17 @@ namespace playground::files
             && name.ends_with('.') && name.substr(0, name.size() - 1).ends_with(ending);
     }
 
+    void removeLeft(const std::filesystem::path& folder, std::string_view ending)
+    {
+        std::error_code ec;
+        for (std::filesystem::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec))
+            if (isBeside(utf8Of(it->path().filename()), ending))
+            {
+                std::error_code e;
+                std::filesystem::remove(it->path(), e);
+            }
+    }
+
     bool write(const std::filesystem::path& to, std::string_view bytes)
     {
         const std::filesystem::path temp = besideFor(to);
@@ -155,6 +167,25 @@ namespace playground::files
     {
         std::error_code ec;
         return std::filesystem::status(p, ec).type() == std::filesystem::file_type::not_found;
+    }
+
+    Look lookAt(const std::filesystem::path& p)
+    {
+        Look l;
+        std::error_code ec;
+        const std::uintmax_t size = std::filesystem::file_size(p, ec);
+        if (ec)
+            return l;
+        l.there = true;
+        l.size = size;
+        const auto t = std::filesystem::last_write_time(p, ec);
+        l.time = ec ? 0 : static_cast<std::int64_t>(t.time_since_epoch().count());
+#if !defined(_WIN32)
+        struct stat st {};
+        if (::stat(p.c_str(), &st) == 0)
+            l.id = static_cast<std::uint64_t>(st.st_ino);
+#endif
+        return l;
     }
 
     FileLock::FileLock(const std::filesystem::path& file, int waitMs)
