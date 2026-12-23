@@ -41,6 +41,7 @@
 #include "fminus/Numbers.h"
 #include "fminus/Patch.h"
 #include "fminus/Utf8Path.h"
+#include "text/JuceText.h"
 
 #include "Product.h"
 
@@ -321,7 +322,7 @@ namespace
         else if (!readText(fs::path(arg), text, why))
             return false;
         juce::var v;
-        const juce::String json = juce::String::fromUTF8(text.data(), static_cast<int>(text.size()));
+        const juce::String json = pg::juceText(text);
         if (const juce::Result r = juce::JSON::parse(json, v); r.failed())
         {
             why = "the request is not JSON: " + r.getErrorMessage().toStdString();
@@ -772,7 +773,7 @@ namespace
                 value = x;
             if (name.empty() || value.isVoid())
                 return fail(kInputError, "--dial is name=value, the value a number (or true, false): " + d);
-            objectAt(input, "dials").setProperty(juce::Identifier(juce::String::fromUTF8(name.c_str())), value);
+            objectAt(input, "dials").setProperty(juce::Identifier(pg::juceText(name)), value);
         }
         if (!o.fields.empty())
         {
@@ -780,7 +781,7 @@ namespace
             if (!list.isArray())
                 list = juce::var(juce::Array<juce::var>());
             for (const std::string& f : o.fields)
-                list.append(juce::String::fromUTF8(f.c_str()));
+                list.append(pg::juceText(f));
             input.getDynamicObject()->setProperty("fields", list);
         }
         if (!o.every.empty() || o.pcm24)

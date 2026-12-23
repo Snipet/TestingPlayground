@@ -7,6 +7,7 @@
 #include "dsp/Compare.h"
 #include "dsp/SoundView.h"
 #include "fminus/Numbers.h"
+#include "text/JuceText.h"
 
 #include "Product.h"
 
@@ -552,7 +553,7 @@ namespace playground
         juce::var block = claude::object({ { "type", "tool_result" }, { "tool_use_id", use.getProperty("id", "") } });
         if (!picture || isError || take == nullptr || take->samples() == 0)
         {
-            block.getDynamicObject()->setProperty("content", juce::String::fromUTF8(text.c_str()));
+            block.getDynamicObject()->setProperty("content", juceText(text));
             if (isError)
                 block.getDynamicObject()->setProperty("is_error", true);
             return block;
@@ -591,7 +592,7 @@ namespace playground
                                      { "source", claude::object({ { "type", "base64" },
                                                                   { "media_type", "image/png" },
                                                                   { "data", juce::Base64::toBase64(d.png.data(), d.png.size()) } }) } }));
-        content.add(claude::object({ { "type", "text" }, { "text", juce::String::fromUTF8((text + about).c_str()) } }));
+        content.add(claude::object({ { "type", "text" }, { "text", juceText(text + about) } }));
         block.getDynamicObject()->setProperty("content", content);
         // The chat's row has no thumbnail: the session keeps its entries' pictures, and nothing of the recording may land
         // in it (or in the host's project).

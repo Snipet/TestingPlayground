@@ -7,6 +7,7 @@
 
 #include "plugin/Changelog.h"
 #include "plugin/Launch.h"
+#include "text/JuceText.h"
 
 #include "Product.h"
 
@@ -245,7 +246,7 @@ namespace playground
         why = "the browser did not open: " + launchWhy;
         return false;
 #else
-        if (juce::URL(juce::String::fromUTF8(url.c_str())).launchInDefaultBrowser())
+        if (juce::URL(juceText(url)).launchInDefaultBrowser())
             return true;
         why = "the browser did not open";
         return false;

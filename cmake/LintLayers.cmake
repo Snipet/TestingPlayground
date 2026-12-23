@@ -136,6 +136,27 @@ if(_renderBad)
                       "holds no processor, editor or FunkGui code, and of JUCE juce_core alone:\n  ${_msg}")
 endif()
 
+# A std::string's bytes become a juce::String through juceText alone (Source/text/JuceText.h, which says why):
+# juce::String::fromUTF8 only with a literal beside it.
+set(_unsized "")
+foreach(_f IN LISTS _all)
+  if(NOT _f MATCHES "\\.(h|hpp|cpp|cc|mm|inl)$" OR _f MATCHES "/text/JuceText\\.h$")
+    continue()
+  endif()
+  file(STRINGS ${_f} _lines REGEX "fromUTF8[ \t]*\\((\\)|[^\")]|$)")
+  foreach(_l IN LISTS _lines)
+    file(RELATIVE_PATH _rel ${FP_SOURCE_DIR} ${_f})
+    string(REPLACE ";" "" _l "${_l}")
+    string(STRIP "${_l}" _l)
+    list(APPEND _unsized "${_rel}: ${_l}")
+  endforeach()
+endforeach()
+if(_unsized)
+  list(JOIN _unsized "\n  " _msg)
+  message(FATAL_ERROR "lint.layers: juce::String::fromUTF8 with no size writes past its buffer when the bytes are no "
+                      "UTF-8: juceText (text/JuceText.h) takes them:\n  ${_msg}")
+endif()
+
 list(LENGTH _files _n)
 list(LENGTH _sandbox _ns)
 list(LENGTH _cir _nc)

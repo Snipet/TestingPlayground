@@ -7,6 +7,7 @@
 #include "plugin/Json.h"
 #include "fminus/Failure.h"
 #include "fminus/Xdg.h"
+#include "text/JuceText.h"
 
 #include "Product.h"
 
@@ -131,7 +132,7 @@ namespace playground::projectstore
             return out;
         }
 
-        juce::String str(const std::string& s) { return juce::String::fromUTF8(s.c_str()); }
+        juce::String str(const std::string& s) { return juceText(s); }
 
         std::filesystem::path pathOf(const juce::File& f) { return files::pathOf(f.getFullPathName().toStdString()); }
 
@@ -664,7 +665,7 @@ namespace playground::projectstore
                 if (name.size() <= ext.size()
                     || !sameName(name.substr(name.size() - ext.size()), ext))
                     continue;
-                Found x{ dir.getChildFile(juce::String::fromUTF8(e->d_name)), 0, 0, {} };
+                Found x{ dir.getChildFile(juceText(e->d_name)), 0, 0, {} };
                 if (look(x.file, x.modified, x.size, x.id))
                     out.push_back(std::move(x));
             }
@@ -1035,7 +1036,7 @@ namespace playground::projectstore
         // A probe's sandbox (CTest sets <ENV_PREFIX>PREFS_DIR for each, cmake/Probes.cmake): never the user's folder.
         const std::string sandbox = std::string(product::kEnvPrefix) + "PREFS_DIR";
         if (const char* dir = std::getenv(sandbox.c_str()); dir != nullptr && *dir != '\0')
-            return juce::File(juce::String::fromUTF8(dir)).getChildFile("presets");
+            return juce::File(juceText(dir)).getChildFile("presets");
 #if defined(_WIN32)
         // Windows: Documents\Funk\<name> (a user's own files, where a DAW's are).
         return juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
@@ -1043,7 +1044,7 @@ namespace playground::projectstore
             .getChildFile(product::kName);
 #elif !defined(__APPLE__)
         // Linux: $XDG_DATA_HOME (else ~/.local/share)/Funk/<name> (fminus/Xdg.h), the user's data beside the chats'.
-        return juce::File(juce::String::fromUTF8(xdg::dataHome().c_str()))
+        return juce::File(juceText(xdg::dataHome()))
             .getChildFile(product::kCompany)
             .getChildFile(product::kName);
 #else
@@ -2021,7 +2022,7 @@ namespace playground::projectstore
                     if (mine != theirs)
                         copy = copy || theirs;
                     else
-                        copy = copy || madeLater(f, juce::File(juce::String::fromUTF8(other.c_str())));
+                        copy = copy || madeLater(f, juce::File(juceText(other)));
                 }
             }
             if (!copy)
@@ -2213,7 +2214,7 @@ namespace playground::projectstore
         // moved while it polled, so its lists never straddle a read).
         void read(const std::string& path)
         {
-            const juce::File f(juce::String::fromUTF8(path.c_str()));
+            const juce::File f(juceText(path));
             juce::int64 modified = 0, size = 0;
             FileId id;
             if (!look(f, modified, size, id))
@@ -2237,7 +2238,7 @@ namespace playground::projectstore
         // cache, as read() keeps it), unless the table holds them as the file is now.
         void readVersions(const std::string& path, std::vector<int> numbers)
         {
-            const juce::File f(juce::String::fromUTF8(path.c_str()));
+            const juce::File f(juceText(path));
             juce::int64 modified = 0, size = 0;
             FileId id;
             if (!look(f, modified, size, id))

@@ -27,6 +27,7 @@
 #include "fminus/CirDoc.h"
 #include "fminus/Lang.h"
 #include "fminus/Numbers.h"
+#include "text/JuceText.h"
 
 #include "Product.h"
 
@@ -174,7 +175,7 @@ namespace playground
                 }
                 if (path == "~" || path.rfind("~/", 0) == 0 || path.rfind("~\\", 0) == 0)
                     path = juce::File::getSpecialLocation(juce::File::userHomeDirectory).getFullPathName().toStdString() + path.substr(1);
-                if (!juce::File::isAbsolutePath(juce::String::fromUTF8(path.c_str())))
+                if (!juce::File::isAbsolutePath(juceText(path)))
                 {
                     why = std::string(which) + " is " + s + ": wav: takes a file on " + kThisMachine + ", whole (" + kWholePath
                         + "), or a sample's name.";
@@ -187,7 +188,7 @@ namespace playground
                     why = std::string(which) + " is " + s + ", which cannot be read: " + readWhy + ".";
                     return false;
                 }
-                out.words = "the target sound " + juce::File(juce::String::fromUTF8(path.c_str())).getFileName().toStdString() + " ("
+                out.words = "the target sound " + juce::File(juceText(path)).getFileName().toStdString() + " ("
                           + out.target->describe() + ")";
                 return true;
             }
@@ -340,7 +341,7 @@ namespace playground
         juce::var block = claude::object({ { "type", "tool_result" }, { "tool_use_id", use.getProperty("id", "") } });
         const auto done = [&](const std::string& text, bool error) {
             const std::string t = text.size() > kMaxOutput ? std::string(lang::headOf(text, kMaxOutput)) + "\n(cut)" : text;
-            block.getDynamicObject()->setProperty("content", juce::String::fromUTF8(t.c_str()));
+            block.getDynamicObject()->setProperty("content", juceText(t));
             if (error)
                 block.getDynamicObject()->setProperty("is_error", true);
             const std::lock_guard<std::mutex> lock(mutex_);
@@ -554,7 +555,7 @@ namespace playground
                                      { "source", claude::object({ { "type", "base64" },
                                                                   { "media_type", "image/png" },
                                                                   { "data", juce::Base64::toBase64(d.png.data(), d.png.size()) } }) } }));
-        content.add(claude::object({ { "type", "text" }, { "text", juce::String::fromUTF8((out + d.about).c_str()) } }));
+        content.add(claude::object({ { "type", "text" }, { "text", juceText(out + d.about) } }));
         block.getDynamicObject()->setProperty("content", content);
         const std::lock_guard<std::mutex> lock(mutex_);
         addEntry(ChatEntry::Kind::tool, "compared two sounds");

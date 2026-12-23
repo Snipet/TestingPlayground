@@ -1,5 +1,6 @@
 // Source/plugin/Factory.cpp: see Factory.h.
 #include "plugin/Factory.h"
+#include "text/JuceText.h"
 
 #include "plugin/EditorPort.h"
 
@@ -106,7 +107,7 @@ namespace playground::factory
             fail(why, "\"" + name + "\" is no project's name (a name keeps printable ASCII, no / \\ : * ? \" < > |)");
             return std::nullopt;
         }
-        juce::var root = juce::JSON::parse(juce::String::fromUTF8(json.c_str()));
+        juce::var root = juce::JSON::parse(juceText(json));
         juce::DynamicObject* o = root.getDynamicObject();
         const juce::var versions = o != nullptr ? o->getProperty("versions") : juce::var();
         const juce::Array<juce::var>* vs = versions.getArray();
@@ -133,7 +134,7 @@ namespace playground::factory
                 fail(why, "its version names " + (file.empty() ? std::string("a file with no name") : file) + ", which is not beside it");
                 return std::nullopt;
             }
-            fo->setProperty("text", juce::String::fromUTF8(text->text.c_str()));
+            fo->setProperty("text", juceText(text->text));
         }
         std::optional<projectstore::Project> p = projectstore::fromJson(juce::JSON::toString(root, true).toStdString(), name, why);
         if (!p)
@@ -157,7 +158,7 @@ namespace playground::factory
         }
         const std::string text = json.loadFileAsString().toStdString();
         Sources files;
-        if (const juce::var root = juce::JSON::parse(juce::String::fromUTF8(text.c_str())); root.isObject())
+        if (const juce::var root = juce::JSON::parse(juceText(text)); root.isObject())
             if (const juce::Array<juce::var>* vs = root["versions"].getArray(); vs != nullptr && vs->size() == 1)
                 if (const juce::Array<juce::var>* fs = (*vs)[0]["files"].getArray(); fs != nullptr)
                     for (const juce::var& f : *fs)

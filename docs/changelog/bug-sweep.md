@@ -143,6 +143,8 @@ Claude Desktop extension: **0.22.0** (was 0.21.0).
   password go once you have given it.
 - **The headless renderer** writes into `/dev/null`, a pipe or `/dev/stdout` as it is and through a link to the file it
   names, and exits 1, saying why, when it cannot read or write.
+- **Damaged text** from outside (a proxy's error page, a package, a git repository's `project.json`, a file name from
+  another system) no longer crashes the host: each byte that is no character shows as a replacement mark.
 - **`biquad.fm`** keeps its gain and stays stable at corners of a few Hz at high sample rates.
 
 **Changed**

@@ -18,6 +18,7 @@
 #pragma once
 
 #include "mcp/McpProtocol.h"
+#include "text/JuceText.h"
 
 #include "Product.h"
 
@@ -49,7 +50,7 @@ namespace playground::mcp::target
 
     inline juce::File in(const std::string& dir, const std::string& file)
     {
-        return juce::File(juce::String::fromUTF8(dir.c_str())).getChildFile(juce::String::fromUTF8(file.c_str()));
+        return juce::File(juceText(dir)).getChildFile(juceText(file));
     }
 
     // Its number's name: "Synth 2", "Effect 1".
@@ -97,9 +98,9 @@ namespace playground::mcp::target
         const juce::var v(o);
         o->setProperty("token", juce::String(c.token));
         o->setProperty("id", juce::String(c.id));
-        o->setProperty("name", juce::String::fromUTF8(c.name.c_str()));
-        o->setProperty("track", juce::String::fromUTF8(c.track.c_str()));
-        o->setProperty("project", juce::String::fromUTF8(c.project.c_str()));
+        o->setProperty("name", juceText(c.name));
+        o->setProperty("track", juceText(c.track));
+        o->setProperty("project", juceText(c.project));
         o->setProperty("pid", c.pid);
         return writeAtomically(in(dir, c.id + ".json"), juce::JSON::toString(v, true));
     }
@@ -116,7 +117,7 @@ namespace playground::mcp::target
     inline std::vector<Card> cards(const std::string& dir)
     {
         std::vector<std::pair<int, Card>> found;
-        for (const juce::File& f : juce::File(juce::String::fromUTF8(dir.c_str())).findChildFiles(juce::File::findFiles, false, "*.json"))
+        for (const juce::File& f : juce::File(juceText(dir)).findChildFiles(juce::File::findFiles, false, "*.json"))
         {
             const juce::String n = f.getFileNameWithoutExtension();
             if (n.isEmpty() || !n.containsOnly("0123456789"))

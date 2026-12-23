@@ -1,5 +1,6 @@
 // Source/plugin/AssetFiles.cpp: see AssetFiles.h.
 #include "plugin/AssetFiles.h"
+#include "text/JuceText.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
@@ -84,7 +85,7 @@ namespace playground::assetfiles
 
     std::shared_ptr<const assets::Asset> read(const assets::Set* to, const std::string& path, std::string name, std::string& why)
     {
-        const juce::File file(juce::String::fromUTF8(path.c_str()));
+        const juce::File file(juceText(path));
         const std::string own = file.getFileName().toStdString();
         if (name.empty())
             name = assets::tidyName(own);

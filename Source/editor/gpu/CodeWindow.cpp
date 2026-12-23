@@ -5,6 +5,7 @@
 #include "fminus/Numbers.h"
 #include "plugin/EditorPort.h"
 #include "plugin/Processor.h"
+#include "text/JuceText.h"
 
 #include "Product.h"
 
@@ -109,7 +110,7 @@ namespace playground::ui
     {
     public:
         Window(Editor& owner, Processor& processor, std::unique_ptr<Panel> panel)
-            : juce::DocumentWindow(juce::String::fromUTF8(product::kName) + juce::String::fromUTF8(" \xe2\x80\x93 Code"),
+            : juce::DocumentWindow(juceText(product::kName) + juce::String::fromUTF8(" \xe2\x80\x93 Code"),
                                    juce::LookAndFeel::getDefaultLookAndFeel().findColour(
                                        juce::ResizableWindow::backgroundColourId),
                                    juce::DocumentWindow::allButtons, true),

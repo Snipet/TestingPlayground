@@ -1,6 +1,7 @@
 // Source/plugin/FactoryStore.cpp: see FactoryStore.h.
 #include "plugin/FactoryStore.h"
 #include "plugin/FileReplace.h"
+#include "text/JuceText.h"
 
 #include "plugin/ClaudeApi.h"
 #include "plugin/EditorPort.h"
@@ -111,12 +112,12 @@ namespace playground::factorystore
         {
             if (!validUtf8(text))
                 return false;
-            return json::parse(juce::String::fromUTF8(text.data(), static_cast<int>(text.size())), out).wasOk();
+            return json::parse(juceText(text), out).wasOk();
         }
 
         bool isString(const juce::var& v) { return v.isString(); }
         std::string text(const juce::var& v) { return v.toString().toStdString(); }
-        bool stringIs(const juce::var& v, const char* s) { return v.isString() && v.toString() == juce::String::fromUTF8(s); }
+        bool stringIs(const juce::var& v, const char* s) { return v.isString() && v.toString() == juceText(s); }
 
         // String(value) in JavaScript, for the reasons that quote one.
         std::string jsString(const juce::var& v)
@@ -632,7 +633,7 @@ namespace playground::factorystore
         // A probe's sandbox (CTest sets <ENV_PREFIX>PREFS_DIR for each, cmake/Probes.cmake): never the user's folder.
         const std::string sandbox = std::string(product::kEnvPrefix) + "PREFS_DIR";
         if (const char* dir = std::getenv(sandbox.c_str()); dir != nullptr && *dir != '\0')
-            return juce::File(juce::String::fromUTF8(dir)).getChildFile("factory");
+            return juce::File(juceText(dir)).getChildFile("factory");
 #if defined(_WIN32)
         // %LOCALAPPDATA%\Funk\Playground: a cache of the website's, this machine's alone (not the roaming profile).
         return juce::File::getSpecialLocation(juce::File::windowsLocalAppData).getChildFile("Funk").getChildFile("Playground");
@@ -643,7 +644,7 @@ namespace playground::factorystore
             .getChildFile("Playground");
 #else
         // Linux: $XDG_DATA_HOME (else ~/.local/share)/Funk/Playground (fminus/Xdg.h), beside the chats.
-        return juce::File(juce::String::fromUTF8(xdg::dataHome().c_str())).getChildFile("Funk").getChildFile("Playground");
+        return juce::File(juceText(xdg::dataHome())).getChildFile("Funk").getChildFile("Playground");
 #endif
     }
 

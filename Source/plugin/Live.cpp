@@ -21,6 +21,7 @@
 #include "fminus/CirDoc.h"
 #include "fminus/Lang.h"
 #include "fminus/Numbers.h"
+#include "text/JuceText.h"
 
 #include "Product.h"
 
@@ -53,7 +54,7 @@ namespace playground
         juce::var definition(const char* name, const std::string& description, juce::var properties)
         {
             return claude::object({ { "name", name },
-                                    { "description", juce::String::fromUTF8(description.c_str()) },
+                                    { "description", juceText(description) },
                                     { "eager_input_streaming", true },
                                     { "input_schema", claude::object({ { "type", "object" }, { "properties", properties } }) } });
         }
@@ -474,7 +475,7 @@ namespace playground
         }
         juce::var block = claude::object({ { "type", "tool_result" },
                                            { "tool_use_id", use.getProperty("id", "") },
-                                           { "content", juce::String::fromUTF8(result.c_str()) } });
+                                           { "content", juceText(result) } });
         if (isError)
             block.getDynamicObject()->setProperty("is_error", true);
         return block;

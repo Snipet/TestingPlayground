@@ -2,6 +2,7 @@
 // exporting(), cancelExport()): one project's export, or several as a bundle (ProjectExport.h), each project's file
 // read (projectstore::load) and written on a thread of its own, never the message thread.
 #include "plugin/Processor.h"
+#include "text/JuceText.h"
 
 #include "plugin/ProjectExport.h"
 
@@ -46,8 +47,8 @@ namespace playground
                 + std::to_string(projectexport::kMaxBundleProjects) + ")";
             return false;
         }
-        const juce::File to(juce::String::fromUTF8(path.c_str()));
-        if (path.empty() || !juce::File::isAbsolutePath(juce::String::fromUTF8(path.c_str())))
+        const juce::File to(juceText(path));
+        if (path.empty() || !juce::File::isAbsolutePath(juceText(path)))
         {
             why = "the file needs a full path";
             return false;
@@ -89,7 +90,7 @@ namespace playground
                 try
                 {
                     failed = failure::sentence("exporting");
-                    const juce::File target(juce::String::fromUTF8(job.path.c_str()));
+                    const juce::File target(juceText(job.path));
                     target.getSiblingFile("." + target.getFileName() + ".writing").deleteFile();
                 }
                 catch (...)
@@ -161,7 +162,7 @@ namespace playground
                                      + std::to_string(projectexport::kMaxBundleBytes >> 30) + " GB)", false);
             return;
         }
-        const juce::File to(juce::String::fromUTF8(job.path.c_str()));
+        const juce::File to(juceText(job.path));
         Exported out;
         std::string why;
         if (job.names.size() == 1)

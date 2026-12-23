@@ -27,6 +27,7 @@
 #include "plugin/standalone/Devices.h"
 #include "plugin/standalone/NativeWindow.h"
 #include "plugin/standalone/SettingsFile.h"
+#include "text/JuceText.h"
 
 #include "Product.h"
 
@@ -174,7 +175,7 @@ namespace playground::standalone
     {
     public:
         Window(juce::StandalonePluginHolder& holder, Devices& devices)
-            : juce::DocumentWindow(juce::String::fromUTF8(product::kName),
+            : juce::DocumentWindow(juceText(product::kName),
                                    juce::LookAndFeel::getDefaultLookAndFeel().findColour(
                                        juce::ResizableWindow::backgroundColourId),
                                    juce::DocumentWindow::allButtons),
@@ -371,7 +372,7 @@ namespace playground::standalone
     public:
         App() { properties_.setStorageParameters(settingsOptions()); }
 
-        const juce::String getApplicationName() override { return juce::String::fromUTF8(product::kName); }
+        const juce::String getApplicationName() override { return juceText(product::kName); }
         const juce::String getApplicationVersion() override { return product::kVersion; }
         bool moreThanOneInstanceAllowed() override { return true; }
         void anotherInstanceStarted(const juce::String&) override {}

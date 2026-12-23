@@ -3,6 +3,7 @@
 // define (the places, the folders, versions, and "All users").
 #include "installer/Engine.h"
 #include "installer/EnginePlatform.h"
+#include "text/JuceText.h"
 
 #include <juce_core/juce_core.h>
 
@@ -28,7 +29,7 @@ namespace playground::installer
 #if defined(_WIN32)
             return juce::File(juce::String(p.wstring().c_str()));
 #else
-            return juce::File(juce::String::fromUTF8(p.c_str()));
+            return juce::File(juceText(p));
 #endif
         }
 
@@ -231,7 +232,7 @@ namespace playground::installer
             p.error = "This installer holds nothing to install: its payload (" + manifest.string() + ") is missing.";
             return p;
         }
-        const juce::var v = juce::JSON::parse(juce::String::fromUTF8(pf::fileText(manifest).c_str()));
+        const juce::var v = juce::JSON::parse(juceText(pf::fileText(manifest)));
         const juce::var list = v.getProperty("products", {});
         p.project = v.getProperty("project", {}).toString().toStdString();
         if (!list.isArray() || list.size() == 0)

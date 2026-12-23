@@ -3,6 +3,7 @@
 
 #include "plugin/FileReplace.h"
 #include "plugin/Json.h"
+#include "text/JuceText.h"
 
 #include <juce_core/juce_core.h>
 
@@ -31,7 +32,7 @@ namespace playground::projectstore
         LinksFile cached;
         std::atomic<uint64_t> revision{ 1 };
 
-        juce::String str(const std::string& s) { return juce::String::fromUTF8(s.c_str()); }
+        juce::String str(const std::string& s) { return juceText(s); }
 
         void fail(std::string* why, const std::string& text)
         {

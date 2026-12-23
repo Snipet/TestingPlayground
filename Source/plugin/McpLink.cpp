@@ -1,6 +1,7 @@
 // Source/plugin/McpLink.cpp: see McpLink.h.
 #include "plugin/McpLink.h"
 #include "plugin/Json.h"
+#include "text/JuceText.h"
 
 #include "mcp/McpProtocol.h"
 #include "mcp/McpTarget.h"
@@ -37,7 +38,7 @@ namespace playground
             juce::Array<juce::var> a;
             auto* o = new juce::DynamicObject();
             o->setProperty("type", "text");
-            o->setProperty("text", juce::String::fromUTF8(t.c_str()));
+            o->setProperty("text", juceText(t));
             a.add(juce::var(o));
             return a;
         }
@@ -77,9 +78,9 @@ namespace playground
         const std::string dir = mcp::folder();
         if (dir.empty())
             return;
-        const juce::File folder(juce::String::fromUTF8(dir.c_str()));
+        const juce::File folder(juceText(dir));
         writeAtomically(folder.getChildFile("tools.json"), juce::JSON::toString(ChatAgent::mcpTools(), false));
-        writeAtomically(folder.getChildFile("guide.md"), juce::String::fromUTF8(ChatAgent::mcpGuide().c_str()));
+        writeAtomically(folder.getChildFile("guide.md"), juceText(ChatAgent::mcpGuide()));
         int number = 0;
         listen_ = mcp::claim(dir, number, path_);
         if (listen_ < 0)
@@ -174,7 +175,7 @@ namespace playground
 
     bool McpLink::setName(const std::string& name, std::string& why)
     {
-        const std::string trimmed = juce::String::fromUTF8(name.c_str()).trim().toStdString();
+        const std::string trimmed = juceText(name).trim().toStdString();
         if (why = mcp::target::nameRefusal(trimmed, id_); !why.empty())
             return false;
         {
@@ -410,10 +411,10 @@ namespace playground
     {
         try
         {
-            const juce::String text = juce::String::fromUTF8(line.c_str());
+            const juce::String text = juceText(line);
             const juce::var request = json::parse(text);
             juce::var reply = replyTo(request.isObject() ? request.getProperty("id", juce::var()) : idAhead(text));
-            reply.getDynamicObject()->setProperty("error", juce::String::fromUTF8(failure::sentence("answering").c_str()));
+            reply.getDynamicObject()->setProperty("error", juceText(failure::sentence("answering")));
             answer(client, reply);
         }
         catch (...)
@@ -425,7 +426,7 @@ namespace playground
     void McpLink::request(const std::shared_ptr<Client>& client, const std::string& line)
     {
         failure::at("request");
-        const juce::String asked = juce::String::fromUTF8(line.c_str());
+        const juce::String asked = juceText(line);
         const juce::var request = json::parse(asked);
         if (!request.isObject() && json::tooDeep(asked))
         {
@@ -447,7 +448,7 @@ namespace playground
             if (juce::DynamicObject* i = info.getDynamicObject())
             {
                 i->setProperty("id", juce::String(id_));
-                i->setProperty("name", juce::String::fromUTF8(name().c_str()));
+                i->setProperty("name", juceText(name()));
             }
             o.setProperty("result", info);
         }
@@ -461,7 +462,7 @@ namespace playground
             const std::string part = p != nullptr && p->hasProperty("part") ? params["part"].toString().toStdString() : "all";
             bool found = true;
             const std::string text = ChatAgent::mcpGuidePart(part, found);
-            o.setProperty(found ? "result" : "error", juce::String::fromUTF8(text.c_str()));
+            o.setProperty(found ? "result" : "error", juceText(text));
         }
         else if (method == "cancel")
         {

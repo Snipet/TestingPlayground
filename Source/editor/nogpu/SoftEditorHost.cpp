@@ -2,6 +2,7 @@
 // EditorHost's (src/gpu/EditorHost.cpp), the menus and the chooser its HostServicesJuce's, kept the same so that the
 // Panel cannot tell the hosts apart but by the pixels' path.
 #include "editor/nogpu/SoftEditorHost.h"
+#include "text/JuceText.h"
 
 #include <funkgui/canvas/SoftRaster.h>
 #include <funkgui/juce/MenuLook.h>
@@ -61,7 +62,7 @@ namespace playground::ui
             return paths;
         }
 
-        juce::String fromUtf8(std::string_view s) { return juce::String::fromUTF8(s.data(), static_cast<int>(s.size())); }
+        juce::String fromUtf8(std::string_view s) { return juceText(s); }
 
         // A save pattern's one extension ("*.fmpack" -> ".fmpack"), else none.
         juce::String saveExtension(std::string_view pattern)

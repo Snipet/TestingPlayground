@@ -18,6 +18,7 @@
 #include "fminus/Circuits.h"
 #include "fminus/Failure.h"
 #include "fminus/Numbers.h"
+#include "text/JuceText.h"
 
 #include "plugin/SoundPicture.h"
 
@@ -261,7 +262,7 @@ namespace playground
 
         // A text as JUCE's string by its length, its bytes copied: the form without one sizes its buffer by the
         // characters it reads, too small for a text cut inside one.
-        juce::String utf8(const std::string& t) { return juce::String::fromUTF8(t.data(), static_cast<int>(t.size())); }
+        juce::String utf8(const std::string& t) { return juceText(t); }
 
         juce::var text(const std::string& t) { return claude::object({ { "type", "text" }, { "text", utf8(t) } }); }
 
@@ -1042,10 +1043,10 @@ namespace playground
             const auto byName = [](const std::map<std::string, float>& m) {
                 juce::var v = claude::object({});
                 for (const auto& [k, x] : m)
-                    v.getDynamicObject()->setProperty(juce::Identifier(juce::String::fromUTF8(k.c_str())), tidy(x));
+                    v.getDynamicObject()->setProperty(juce::Identifier(juceText(k)), tidy(x));
                 return v;
             };
-            juce::var v = claude::object({ { "label", juce::String::fromUTF8(c.label.c_str()) },
+            juce::var v = claude::object({ { "label", juceText(c.label) },
                                            { "metric", juce::String(c.goal.metric) } });
             auto* o = v.getDynamicObject();
             if (listing || c.dialsFrom != measure::DialsFrom::current)
@@ -1112,7 +1113,7 @@ namespace playground
                 return -1;
             int at = -1, count = 0;
             for (std::size_t i = 0; i < checks.size(); ++i)
-                if (label.equalsIgnoreCase(juce::String::fromUTF8(checks[i].label.c_str())))
+                if (label.equalsIgnoreCase(juceText(checks[i].label)))
                 {
                     at = at < 0 ? static_cast<int>(i) : at;
                     ++count;
@@ -1331,10 +1332,10 @@ namespace playground
             {
                 juce::Array<juce::var> options;
                 for (const ChatOption& o : q.options)
-                    options.add(claude::object({ { "l", juce::String::fromUTF8(o.label.c_str()) },
-                                                 { "d", juce::String::fromUTF8(o.description.c_str()) } }));
-                out.add(claude::object({ { "h", juce::String::fromUTF8(q.header.c_str()) },
-                                         { "q", juce::String::fromUTF8(q.question.c_str()) },
+                    options.add(claude::object({ { "l", juceText(o.label) },
+                                                 { "d", juceText(o.description) } }));
+                out.add(claude::object({ { "h", juceText(q.header) },
+                                         { "q", juceText(q.question) },
                                          { "m", q.multi },
                                          { "o", options } }));
             }
@@ -1797,7 +1798,7 @@ namespace playground
             const std::lock_guard<std::mutex> lock(mutex_);
             for (const std::string& p : paths)
             {
-                const std::string name = juce::File(juce::String::fromUTF8(p.c_str())).getFileName().toStdString();
+                const std::string name = juce::File(juceText(p)).getFileName().toStdString();
                 const int waiting = static_cast<int>(attached_.size()) + attaching_ + static_cast<int>(take.size());
                 if (!isPictureName(p))
                     addEntry(ChatEntry::Kind::note, name + " is not a picture (" + chatimages::kFormats + ").");
@@ -2101,8 +2102,8 @@ namespace playground
                     const bool question = id == asking_;
                     juce::var r = claude::object({ { "type", "tool_result" },
                                                    { "tool_use_id", juce::String(id) },
-                                                   { "content", juce::String::fromUTF8((question ? instead
-                                                                                         : std::string("(The turn ended before this ran.)")).c_str()) } });
+                                                   { "content", juceText(question ? instead
+                                                                                : std::string("(The turn ended before this ran.)")) } });
                     if (!question)
                         r.getDynamicObject()->setProperty("is_error", true);
                     out.add(r);
@@ -2225,12 +2226,12 @@ namespace playground
         juce::Array<juce::var> entries;
         for (const ChatEntry& e : entries_)
         {
-            juce::var entry = claude::object({ { "k", kindName(e.kind) }, { "t", juce::String::fromUTF8(e.text.c_str()) } });
+            juce::var entry = claude::object({ { "k", kindName(e.kind) }, { "t", juceText(e.text) } });
             if (e.kind == ChatEntry::Kind::question)
             {
                 juce::Array<juce::var> answers;
                 for (const std::string& a : e.answers)
-                    answers.add(juce::String::fromUTF8(a.c_str()));
+                    answers.add(juceText(a));
                 auto* o = entry.getDynamicObject();
                 o->setProperty("q", questionsVar(e.questions));
                 o->setProperty("a", answers);
@@ -2241,15 +2242,15 @@ namespace playground
                 entry.getDynamicObject()->setProperty("x", true);
             if (e.kind == ChatEntry::Kind::plan)
             {
-                entry.getDynamicObject()->setProperty("f", juce::String::fromUTF8(e.from.c_str()));
+                entry.getDynamicObject()->setProperty("f", juceText(e.from));
                 entry.getDynamicObject()->setProperty("n", e.answer);
             }
             if (e.kind == ChatEntry::Kind::checks)
             {
                 juce::Array<juce::var> rows;
                 for (const ChatCheck& c : e.checks)
-                    rows.add(claude::object({ { "l", juce::String::fromUTF8(c.label.c_str()) },
-                                              { "d", juce::String::fromUTF8(c.detail.c_str()) },
+                    rows.add(claude::object({ { "l", juceText(c.label) },
+                                              { "d", juceText(c.detail) },
                                               { "m", c.measured },
                                               { "p", c.pass } }));
                 entry.getDynamicObject()->setProperty("c", rows);
@@ -2258,7 +2259,7 @@ namespace playground
             {
                 juce::Array<juce::var> pictures;
                 for (const ChatPicturePtr& p : e.pictures)
-                    pictures.add(claude::object({ { "n", juce::String::fromUTF8(p->name.c_str()) },
+                    pictures.add(claude::object({ { "n", juceText(p->name) },
                                                   { "w", p->width },
                                                   { "h", p->height },
                                                   { "m", juce::String(p->thumbType) },
@@ -3287,7 +3288,7 @@ namespace playground
         // Another provider's model with a small context: the prompt's short form (an Anthropic turn's never is).
         const std::string& prompt = turnShort_ ? shortPrompt() : systemPrompt();
         system.add(claude::object({ { "type", "text" },
-                                    { "text", juce::String::fromUTF8(prompt.c_str()) },
+                                    { "text", juceText(prompt) },
                                     { "cache_control", claude::object({ { "type", "ephemeral" }, { "ttl", "1h" } }) } }));
         const auto model = std::find_if(models_.begin(), models_.end(),
                                         [&](const ChatModel& m) { return m.id == turnModel_; });
@@ -4069,7 +4070,7 @@ namespace playground
                     {
                         // Shown as the answer, in place of any white space that streamed in.
                         if (!entries_.empty() && entries_.back().kind == ChatEntry::Kind::assistant
-                            && !juce::String::fromUTF8(entries_.back().text.c_str()).containsNonWhitespaceChars())
+                            && !juceText(entries_.back().text).containsNonWhitespaceChars())
                             entries_.back().text = "(no answer)";
                         else
                             addEntry(ChatEntry::Kind::assistant, "(no answer)");
@@ -4367,7 +4368,7 @@ namespace playground
         }
         juce::Array<juce::var> system;
         system.add(claude::object({ { "type", "text" },
-                                    { "text", juce::String::fromUTF8(systemPrompt().c_str()) },
+                                    { "text", juceText(systemPrompt()) },
                                     { "cache_control", claude::object({ { "type", "ephemeral" }, { "ttl", "1h" } }) } }));
         juce::var body = claude::object({ { "model", juce::String(planner) },
                                           { "max_tokens", maxTokens },
@@ -4747,7 +4748,7 @@ namespace playground
 
     std::string ChatAgent::mcpTitle(const std::string& name)
     {
-        const Face* f = faceOf(juce::String::fromUTF8(name.c_str()));
+        const Face* f = faceOf(juceText(name));
         return f != nullptr ? std::string(f->title) : name;
     }
 
@@ -4777,7 +4778,7 @@ namespace playground
                 mcp::dropRepeated(schema, described);
                 out.add(claude::object({ { "name", name },
                                          { "title", title },
-                                         { "description", juce::String::fromUTF8(leadOf(t["description"].toString().toStdString()).first.c_str()) },
+                                         { "description", juceText(leadOf(t["description"].toString().toStdString()).first) },
                                          { "inputSchema", schema },
                                          { "annotations", mcp::annotations(f != nullptr && f->readOnly, f != nullptr && f->destructive) } }));
             }
@@ -4883,7 +4884,7 @@ namespace playground
             {
                 juce::Array<juce::var> a;
                 a.add(claude::object({ { "type", "text" },
-                                       { "text", juce::String::fromUTF8(failure::sentence(("running " + name).c_str()).c_str()) } }));
+                                       { "text", juceText(failure::sentence(("running " + name).c_str())) } }));
                 r.content = juce::var(a);
             }
             catch (...)
@@ -5210,9 +5211,9 @@ namespace playground
                 if (what.empty() || !isCircuitFile(what) || !there)
                 {
                     block.getDynamicObject()->setProperty(
-                        "content", juce::String::fromUTF8((cirs.empty() ? std::string("No picture: the plugin has no .cir file to draw")
-                                                                        : "No picture: " + (what.empty() ? std::string("name a netlist") : what + " is not one of its netlists")
-                                                                              + " (its .cir files: " + cirs + ")").c_str()));
+                        "content", juceText(cirs.empty() ? std::string("No picture: the plugin has no .cir file to draw")
+                                                         : "No picture: " + (what.empty() ? std::string("name a netlist") : what + " is not one of its netlists")
+                                                               + " (its .cir files: " + cirs + ")"));
                     block.getDynamicObject()->setProperty("is_error", true);
                     return block;
                 }
@@ -5231,7 +5232,7 @@ namespace playground
             }
             else if (const std::string why = panelState(input, state, defaults); !why.empty())
             {
-                block.getDynamicObject()->setProperty("content", juce::String::fromUTF8(("No picture: " + why).c_str()));
+                block.getDynamicObject()->setProperty("content", juceText("No picture: " + why));
                 block.getDynamicObject()->setProperty("is_error", true);
                 return block;
             }
@@ -5240,7 +5241,7 @@ namespace playground
             const PanelPicture pic = host_.chatPicture(pv, what, state);
             if (pic.png.empty())
             {
-                block.getDynamicObject()->setProperty("content", juce::String::fromUTF8(("No picture: " + pic.why).c_str()));
+                block.getDynamicObject()->setProperty("content", juceText("No picture: " + pic.why));
                 block.getDynamicObject()->setProperty("is_error", true);
                 return block;
             }
@@ -5250,7 +5251,7 @@ namespace playground
                                                                       { "media_type", "image/png" },
                                                                       { "data", juce::Base64::toBase64(pic.png.data(), pic.png.size()) } }) } }));
             content.add(claude::object({ { "type", "text" },
-                                         { "text", juce::String::fromUTF8((scenario::dialsLine(defaults) + pic.about + note).c_str()) } }));
+                                         { "text", juceText(scenario::dialsLine(defaults) + pic.about + note) } }));
             block.getDynamicObject()->setProperty("content", content);
             {
                 const std::lock_guard<std::mutex> lock(mutex_);
@@ -5315,8 +5316,7 @@ namespace playground
             if (!v.compiled)
             {
                 block.getDynamicObject()->setProperty(
-                    "content", juce::String::fromUTF8((scenario::trialLine(trials) + "It did not compile, so nothing was drawn:\n"
-                                                       + capped(v.errors)).c_str()));
+                    "content", juceText(scenario::trialLine(trials) + "It did not compile, so nothing was drawn:\n" + capped(v.errors)));
                 block.getDynamicObject()->setProperty("is_error", true);
                 const std::lock_guard<std::mutex> lock(mutex_);
                 addEntry(ChatEntry::Kind::tool, "looked at the sound: it did not compile");
@@ -5330,9 +5330,8 @@ namespace playground
                                                                       { "media_type", "image/png" },
                                                                       { "data", juce::Base64::toBase64(d.png.data(), d.png.size()) } }) } }));
             content.add(claude::object({ { "type", "text" },
-                                         { "text", juce::String::fromUTF8((scenario::trialLine(trials)
-                                                                           + scenario::dialsLine(defaults && !vr.render.fromCapture)
-                                                                           + d.about).c_str()) } }));
+                                         { "text", juceText(scenario::trialLine(trials)
+                                                            + scenario::dialsLine(defaults && !vr.render.fromCapture) + d.about) } }));
             block.getDynamicObject()->setProperty("content", content);
             {
                 const std::lock_guard<std::mutex> lock(mutex_);
@@ -5837,7 +5836,7 @@ namespace playground
                 return "check " + std::to_string(at + 1) + " (\"" + k.label + "\")";
             };
             const auto sameLabel = [](const juce::String& a, const std::string& b) {
-                return a.equalsIgnoreCase(juce::String::fromUTF8(b.c_str()));
+                return a.equalsIgnoreCase(juceText(b));
             };
             std::vector<measure::Check> checks;
             std::string did;                                 // merge and remove: what changed, in words
@@ -5862,7 +5861,7 @@ namespace playground
                     const juce::var& item = (*arr)[i];
                     std::string why;
                     const std::string label = str(item, "label");
-                    const int at = checkAt(checks, item, juce::String::fromUTF8((label.empty() ? str(item, "metric") : label).c_str()), why);
+                    const int at = checkAt(checks, item, juceText(label.empty() ? str(item, "metric") : label), why);
                     if (at == -2)
                         return fail("Check " + std::to_string(i + 1) + ": " + why + ". Nothing was changed.");
                     measure::Check k;
@@ -5872,7 +5871,7 @@ namespace playground
                     if (at < 0 && static_cast<int>(checks.size()) >= kMaxChecks)
                         return fail("At most " + std::to_string(kMaxChecks) + " checks: remove one first. Nothing was changed.");
                     const std::size_t to = at < 0 ? checks.size() : static_cast<std::size_t>(at);
-                    if (at >= 0 && !sameLabel(juce::String::fromUTF8(k.label.c_str()), checks[to].label))
+                    if (at >= 0 && !sameLabel(juceText(k.label), checks[to].label))
                         did += std::string(did.empty() ? "" : ", ") + "check " + std::to_string(to + 1) + " (\"" + checks[to].label
                              + "\" -> \"" + k.label + "\") replaced";
                     else
@@ -5892,7 +5891,7 @@ namespace playground
                 for (int i = 0; i < arr->size(); ++i)
                 {
                     std::string why;
-                    const juce::String label = juce::String::fromUTF8(str((*arr)[i], "label").c_str());
+                    const juce::String label = juceText(str((*arr)[i], "label"));
                     int at = checkAt(was, (*arr)[i], label, why);
                     if (at == -1)
                         why = label.isEmpty() ? std::string("give the check's label or its index")

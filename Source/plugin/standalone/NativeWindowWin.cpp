@@ -8,6 +8,7 @@
 // none), so no key the editor uses is taken. The Edit items' keys are the editor's own, and App.cpp's window takes
 // Settings...'s.
 #include "plugin/standalone/NativeWindow.h"
+#include "text/JuceText.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -104,7 +105,7 @@ namespace playground::standalone::native
             {
                 juce::StringArray names;
                 for (const Menu& m : menus_)
-                    names.add(juce::String::fromUTF8(m.title.c_str()));
+                    names.add(juceText(m.title));
                 return names;
             }
 
@@ -122,7 +123,7 @@ namespace playground::standalone::native
                     }
                     if (macOnly(it.command))
                         continue;
-                    juce::PopupMenu::Item item(juce::String::fromUTF8(it.title.c_str()));
+                    juce::PopupMenu::Item item(juceText(it.title));
                     item.itemID = idOf(it.command);
                     item.shortcutKeyDescription = shortcutText(it.shortcut);
                     menu.addItem(std::move(item));
@@ -173,8 +174,8 @@ namespace playground::standalone::native
     void showAbout(const char* name, const char* version, const char* credits)
     {
         juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon,
-                                               juce::String("About ") + juce::String::fromUTF8(name),
-                                               juce::String::fromUTF8(name) + " " + juce::String::fromUTF8(version) + "\n\n"
-                                                   + juce::String::fromUTF8(credits));
+                                               juce::String("About ") + juceText(name),
+                                               juceText(name) + " " + juceText(version) + "\n\n"
+                                                   + juceText(credits));
     }
 }

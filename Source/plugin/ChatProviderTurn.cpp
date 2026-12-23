@@ -5,6 +5,7 @@
 
 #include "plugin/ChatStore.h"
 #include "plugin/Providers.h"
+#include "text/JuceText.h"
 
 #include "fminus/Failure.h"
 
@@ -18,7 +19,7 @@ namespace playground
         constexpr std::size_t kListed = 40;       // models the picker lists at most (OpenRouter's has hundreds); the
                                                   // one chosen is always among them
 
-        std::string trimmed(const std::string& s) { return juce::String::fromUTF8(s.c_str()).trim().toStdString(); }
+        std::string trimmed(const std::string& s) { return juceText(s).trim().toStdString(); }
 
         std::string str(const juce::var& v, const char* key) { return v.getProperty(key, "").toString().toStdString(); }
 

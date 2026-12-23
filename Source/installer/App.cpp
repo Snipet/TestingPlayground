@@ -15,6 +15,7 @@
 // it: Stop first (between steps), or the administrator's script to end.
 #include "installer/Engine.h"
 #include "installer/Panel.h"
+#include "text/JuceText.h"
 
 #include "Installer.h"
 
@@ -63,7 +64,7 @@ namespace playground::installer
         {
         public:
             NoProcessor() : juce::AudioProcessor(BusesProperties()) {}
-            const juce::String getName() const override { return juce::String::fromUTF8(info::kName); }
+            const juce::String getName() const override { return juceText(info::kName); }
             void prepareToPlay(double, int) override {}
             void releaseResources() override {}
             void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override {}
@@ -197,7 +198,7 @@ namespace playground::installer
     {
     public:
         Window(juce::AudioProcessor& processor, Engine& engine, Port& port)
-            : juce::DocumentWindow(juce::String::fromUTF8(info::kName), groundOf(funkgui::UiPreferences::get().theme()),
+            : juce::DocumentWindow(juceText(info::kName), groundOf(funkgui::UiPreferences::get().theme()),
                                    juce::DocumentWindow::closeButton | juce::DocumentWindow::minimiseButton),
               port_(port)
         {
@@ -307,7 +308,7 @@ namespace playground::installer
     class App final : public juce::JUCEApplication, private juce::DarkModeSettingListener, private juce::Timer
     {
     public:
-        const juce::String getApplicationName() override { return juce::String::fromUTF8(info::kName); }
+        const juce::String getApplicationName() override { return juceText(info::kName); }
         const juce::String getApplicationVersion() override { return info::kVersion; }
         bool moreThanOneInstanceAllowed() override { return false; }
         void anotherInstanceStarted(const juce::String&) override {}

@@ -16,6 +16,7 @@
 #include "plugin/FactoryStore.h"
 #include "plugin/Launch.h"
 #include "plugin/ProjectStore.h"
+#include "text/JuceText.h"
 
 #include "BuildCommit.h"
 #include "Product.h"
@@ -69,7 +70,7 @@ namespace playground
         std::string shown(const std::filesystem::path& p)
         {
             const std::u8string u = p.u8string();
-            return shown(juce::File(juce::String::fromUTF8(reinterpret_cast<const char*>(u.c_str()))));
+            return shown(juce::File(juceText({ reinterpret_cast<const char*>(u.data()), u.size() })));
         }
 
         const char* statusWords(factorystore::Status s)
@@ -289,7 +290,7 @@ namespace playground
             why = "nothing opens under a probe";
             return false;
         }
-        const juce::File f(juce::String::fromUTF8(full.c_str()));
+        const juce::File f(juceText(full));
         if (!f.isDirectory())
         {
             why = "the folder is not there yet";

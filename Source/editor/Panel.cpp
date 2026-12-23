@@ -17,6 +17,7 @@
 #include "editor/LogoMark.h"
 #include "editor/SchematicView.h"
 #include "editor/TabStrip.h"
+#include "text/JuceText.h"
 
 #include "editor/Theme.h"
 
@@ -8289,10 +8290,10 @@ namespace playground::ui
                                                        : std::string(product::kName) + " Projects";
             // A name no file has where the chooser starts (an export never replaces a file: the plain one taken, a
             // number after it), so the ordinary path never meets the refusal.
-            const juce::File folder(juce::String::fromUTF8(port_.exportFolder().c_str()));
-            juce::File free = folder.getChildFile(juce::String::fromUTF8((base + ext).c_str()));
+            const juce::File folder(juceText(port_.exportFolder()));
+            juce::File free = folder.getChildFile(juceText(base + ext));
             for (int k = 2; free.exists() && k < 1000; ++k)
-                free = folder.getChildFile(juce::String::fromUTF8((base + " " + std::to_string(k) + ext).c_str()));
+                free = folder.getChildFile(juceText(base + " " + std::to_string(k) + ext));
             funkgui::FileRequest request;
             request.mode = funkgui::FileRequest::Mode::save;
             request.title = names.size() == 1 ? "Export " + ownName(names.front()) : "Export " + ExportCard::countText(static_cast<int>(names.size()));
@@ -8334,7 +8335,7 @@ namespace playground::ui
         exportDone_ = -1;
         exportNames_ = projects;
         exportPackage_ = package;
-        const std::string file = juce::File(juce::String::fromUTF8(path.c_str())).getFileName().toStdString();
+        const std::string file = juce::File(juceText(path)).getFileName().toStdString();
         if (export_.isOpen())
             export_.started(projects.size() == 1 ? "Exporting to " + file + "..." : "Exporting 1 of " + std::to_string(projects.size()) + "...");
         syncExport();
@@ -8364,7 +8365,7 @@ namespace playground::ui
             return;
         }
         exportWatched_ = false;
-        const std::string file = juce::File(juce::String::fromUTF8(s.path.c_str())).getFileName().toStdString();
+        const std::string file = juce::File(juceText(s.path)).getFileName().toStdString();
         const auto size = [](int64_t b) { return b < 10240 ? std::to_string(b) + " bytes" : std::to_string((b + 512) / 1024) + " KB"; };
         std::string line, said;
         if (s.ok && !many)
@@ -8661,7 +8662,7 @@ namespace playground::ui
             refused.insert(refused.end(), in.refused.begin(), in.refused.end());
             held.insert(held.end(), in.held.begin(), in.held.end());
             if (!any && in.refused.empty())                // the file itself refused (not an export, damaged)
-                refused.push_back(juce::File(juce::String::fromUTF8(p.c_str())).getFileName().toStdString() + ": " + why);
+                refused.push_back(juce::File(juceText(p)).getFileName().toStdString() + ": " + why);
         }
         projectsAt_ = -100.0;
         // The refused, by name: "<name>: <why>" each, the first few.

@@ -1,6 +1,7 @@
 // The chat's usage ledger (Usage.h).
 #include "plugin/Usage.h"
 #include "plugin/FileReplace.h"
+#include "text/JuceText.h"
 
 #include "fminus/Failure.h"
 #include "fminus/Numbers.h"
@@ -449,7 +450,7 @@ namespace playground::usage
             *unread = !bytes && !files::missing(file);
         if (!bytes)
             return {};
-        const juce::var v = juce::JSON::parse(juce::String::fromUTF8(bytes->data(), static_cast<int>(bytes->size())));
+        const juce::var v = juce::JSON::parse(juceText(*bytes));
         if (!v.isObject() || v.getProperty("format", "").toString() != kFormat
             || static_cast<int>(v.getProperty("version", 0)) < 1)
         {

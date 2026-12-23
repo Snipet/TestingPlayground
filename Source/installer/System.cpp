@@ -3,6 +3,7 @@
 // without a shell, its arguments as they are; the one shell is the administrator's /bin/sh running the engine's script,
 // whose text osascript gets as an argument (never spliced into AppleScript's text, never written to a file root runs).
 #include "installer/Engine.h"
+#include "text/JuceText.h"
 
 #include <juce_core/juce_core.h>
 
@@ -151,7 +152,7 @@ namespace playground::installer
 
     bool MacSystem::moveToTrash(const fs::path& path, std::string& error)
     {
-        if (juce::File(juce::String::fromUTF8(path.c_str())).moveToTrash())
+        if (juce::File(juceText(path)).moveToTrash())
             return true;
         error = "macOS would not move it to the Trash";
         return false;

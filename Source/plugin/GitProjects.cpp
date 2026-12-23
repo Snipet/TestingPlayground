@@ -6,6 +6,7 @@
 #include "plugin/ChatAgent.h"
 #include "plugin/EditorPort.h"
 #include "plugin/ProjectTree.h"
+#include "text/JuceText.h"
 
 #include <juce_core/juce_core.h>
 
@@ -921,7 +922,7 @@ namespace playground::gitprojects
     {
         if (link.folder.empty())
             return {};
-        return projectstore::gitFolder().getChildFile(juce::String::fromUTF8(link.folder.c_str())).getFullPathName().toStdString();
+        return projectstore::gitFolder().getChildFile(juceText(link.folder)).getFullPathName().toStdString();
     }
 
     int toPush(const projectstore::Link& link, const std::vector<int>& versions)

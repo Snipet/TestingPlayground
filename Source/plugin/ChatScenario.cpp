@@ -3,6 +3,7 @@
 
 #include "plugin/ClaudeApi.h"
 #include "plugin/Json.h"
+#include "text/JuceText.h"
 
 #include "fminus/Numbers.h"
 
@@ -449,7 +450,7 @@ namespace playground::scenario
         {
             juce::Array<juce::var> moves;
             for (const measure::DialMove& m : r.automate)
-                moves.add(claude::object({ { "dial", juce::String::fromUTF8(m.dial.c_str()) }, { "at", m.at }, { "to", m.to }, { "over", m.over } }));
+                moves.add(claude::object({ { "dial", juceText(m.dial) }, { "at", m.at }, { "to", m.to }, { "over", m.over } }));
             o->setProperty("automate", moves);
         }
         if (!r.wheels.empty())

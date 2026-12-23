@@ -1,5 +1,6 @@
 // Source/plugin/ClaudeApi.cpp: see ClaudeApi.h.
 #include "plugin/ClaudeApi.h"
+#include "text/JuceText.h"
 
 #include "plugin/Json.h"
 
@@ -27,7 +28,7 @@ namespace playground::claude
     juce::var parseJson(const std::string& text)
     {
         juce::var v;
-        if (json::parse(juce::String::fromUTF8(text.data(), static_cast<int>(text.size())), v).failed())
+        if (json::parse(juceText(text), v).failed())
             return {};
         return v;
     }
@@ -35,7 +36,7 @@ namespace playground::claude
     juce::var parseOwnJson(const std::string& text)
     {
         juce::var v;
-        if (json::parse(juce::String::fromUTF8(text.data(), static_cast<int>(text.size())), v, json::kOwnDepth).failed())
+        if (json::parse(juceText(text), v, json::kOwnDepth).failed())
             return {};
         return v;
     }
@@ -339,7 +340,7 @@ namespace playground::claude
                 juce::WebInputStream stream(url, post);
                 juce::String extra;
                 for (const auto& [k, v] : headers)
-                    extra << juce::String(k) << ": " << juce::String::fromUTF8(v.c_str()) << "\r\n";
+                    extra << juce::String(k) << ": " << juceText(v) << "\r\n";
                 stream.withExtraHeaders(extra).withConnectionTimeout(120000);   // idle time allowed between data
                 // No redirect followed (JUCE follows five by default, keeping the headers): the conversation and the
                 // key go to the host asked for, never to where its answer points (another origin, or plain HTTP).
@@ -729,13 +730,13 @@ namespace playground::claude
                 return;
             if (b.type == "text")
             {
-                bo->setProperty("text", juce::String::fromUTF8(b.text.c_str()));
+                bo->setProperty("text", juceText(b.text));
                 if (!b.citations.isEmpty())
                     bo->setProperty("citations", b.citations);
             }
             else if (b.type == "thinking")
             {
-                bo->setProperty("thinking", juce::String::fromUTF8(b.thinking.c_str()));
+                bo->setProperty("thinking", juceText(b.thinking));
                 if (!b.signature.empty())
                     bo->setProperty("signature", juce::String(b.signature));
             }
@@ -743,7 +744,7 @@ namespace playground::claude
             {
                 // The API's own call: its input as it streamed (valid; kept as the API wrote it).
                 juce::var input;
-                if (b.json.empty() || !json::parse(juce::String::fromUTF8(b.json.c_str()), input).wasOk()
+                if (b.json.empty() || !json::parse(juceText(b.json), input).wasOk()
                     || input.getDynamicObject() == nullptr)
                     input = b.object.getProperty("input", juce::var(new juce::DynamicObject()));
                 bo->setProperty("input", input);
@@ -753,7 +754,7 @@ namespace playground::claude
             else if (b.type == "compaction" && !b.summary.empty())
             {
                 // A compaction that made no summary keeps the content it came with (null): never an empty string.
-                bo->setProperty("content", juce::String::fromUTF8(b.summary.c_str()));
+                bo->setProperty("content", juceText(b.summary));
                 if (cb_.compaction)
                     cb_.compaction(b.summary.size());
             }
@@ -762,7 +763,7 @@ namespace playground::claude
                 // Streamed eagerly: the API did not validate the input, so it is parsed strictly here.
                 juce::var input;
                 const bool ok = b.json.empty()
-                             || (oneObject(b.json) && json::parse(juce::String::fromUTF8(b.json.c_str()), input).wasOk());
+                             || (oneObject(b.json) && json::parse(juceText(b.json), input).wasOk());
                 if (b.json.empty())
                     input = juce::var(new juce::DynamicObject());
                 if (!ok || input.getDynamicObject() == nullptr)
@@ -872,14 +873,14 @@ namespace playground::claude
                 // A block the stream broke off in (no content_block_stop) has what arrived of it.
                 if (b.type == "text")
                 {
-                    o->setProperty("text", juce::String::fromUTF8(b.text.c_str()));
+                    o->setProperty("text", juceText(b.text));
                     if (!b.citations.isEmpty())
                         o->setProperty("citations", b.citations);
                 }
                 else if (b.type == "thinking")
-                    o->setProperty("thinking", juce::String::fromUTF8(b.thinking.c_str()));
+                    o->setProperty("thinking", juceText(b.thinking));
                 else if (b.type == "compaction" && !b.summary.empty())
-                    o->setProperty("content", juce::String::fromUTF8(b.summary.c_str()));
+                    o->setProperty("content", juceText(b.summary));
                 out.add(b.object);
             }
         return juce::var(out);

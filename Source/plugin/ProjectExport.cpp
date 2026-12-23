@@ -7,6 +7,7 @@
 #include "plugin/FileReplace.h"
 #include "plugin/Json.h"
 #include "plugin/XzDecode.h"
+#include "text/JuceText.h"
 
 #include "fminus/Failure.h"
 
@@ -55,7 +56,7 @@ namespace playground::projectexport
         }
         constexpr std::array<uint32_t, 256> kCrc = crcTable();
 
-        juce::String str(const std::string& s) { return juce::String::fromUTF8(s.c_str()); }
+        juce::String str(const std::string& s) { return juceText(s); }
 
         void fail(std::string* why, const std::string& what)
         {

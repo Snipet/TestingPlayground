@@ -11,6 +11,7 @@
 #include "plugin/ChatAgent.h"
 #include "plugin/FileReplace.h"
 #include "plugin/ProjectExport.h"
+#include "text/JuceText.h"
 
 #include "fminus/CirDoc.h"
 
@@ -145,7 +146,7 @@ namespace playground
         {
             const std::string sandbox = std::string(product::kEnvPrefix) + "PREFS_DIR";
             if (const char* dir = std::getenv(sandbox.c_str()); dir != nullptr && *dir != '\0')
-                return juce::File(juce::String::fromUTF8(dir)).getChildFile("programs");
+                return juce::File(juceText(dir)).getChildFile("programs");
             return juce::File::getSpecialLocation(juce::File::userMusicDirectory)
                 .getChildFile(product::kCompany)
                 .getChildFile(product::kName)
@@ -185,10 +186,10 @@ namespace playground
             std::string path = juce::String(given).trim().toStdString();
             if (path == "~" || path.rfind("~/", 0) == 0 || path.rfind("~\\", 0) == 0)   // as kWholePath shows it
                 path = juce::File::getSpecialLocation(juce::File::userHomeDirectory).getFullPathName().toStdString() + path.substr(1);
-            if (path.empty() || !juce::File::isAbsolutePath(juce::String::fromUTF8(path.c_str())))
+            if (path.empty() || !juce::File::isAbsolutePath(juceText(path)))
                 return std::string("from names a file or a folder on ") + kThisMachine + ", whole (" + kWholePath + "): '" + given
                      + "' is not one";
-            const juce::File named(juce::String::fromUTF8(path.c_str()));
+            const juce::File named(juceText(path));
             where = named.getFullPathName().toStdString();
             std::vector<juce::File> files;
             std::set<std::string> copies;
@@ -408,19 +409,19 @@ namespace playground
             if (!base.isDirectory() && !base.createDirectory().wasOk())
                 return fail("Could not make the folder " + base.getFullPathName().toStdString() + ".");
             std::string stem = to;
-            for (int k = 2; base.getChildFile(juce::String::fromUTF8(stem.c_str())).exists(); ++k)
+            for (int k = 2; base.getChildFile(juceText(stem)).exists(); ++k)
                 stem = to + " " + std::to_string(k);
-            const juce::File dir = base.getChildFile(juce::String::fromUTF8(stem.c_str()));
+            const juce::File dir = base.getChildFile(juceText(stem));
             if (!dir.createDirectory().wasOk())
                 return fail("Could not make the folder " + dir.getFullPathName().toStdString() + ".");
             std::string listed;
             for (const Out& f : outs)
             {
-                const juce::File target = dir.getChildFile(juce::String::fromUTF8(f.name.c_str()));
+                const juce::File target = dir.getChildFile(juceText(f.name));
                 // Written whole beside (an empty file too), then moved in by a move that refuses a file there: another of
                 // its name, as this disk compares names, is never replaced.
                 const std::filesystem::path temp = files::besideFor(files::pathOf(target.getFullPathName().toStdString()));
-                const juce::File tempFile(juce::String::fromUTF8(files::utf8Of(temp).c_str()));
+                const juce::File tempFile(juceText(files::utf8Of(temp)));
                 const bool there = target.exists();
                 const bool wrote = !there && files::writeWhole(temp, f.bytes) && projectexport::place(tempFile, target, false);
                 if (!wrote)
@@ -541,7 +542,7 @@ namespace playground
             if (fromDisk)
             {
                 note("brought in " + std::to_string(written.size()) + (written.size() == 1 ? " file" : " files") + " from "
-                     + juce::File(juce::String::fromUTF8(where.c_str())).getFileName().toStdString());
+                     + juce::File(juceText(where)).getFileName().toStdString());
                 out = "Brought " + std::to_string(written.size()) + (written.size() == 1 ? " file" : " files") + " into the editor from "
                     + where + ", as one change the user can undo:" + listed;
                 if (!left.empty())

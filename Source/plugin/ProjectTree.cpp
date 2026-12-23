@@ -5,6 +5,7 @@
 #include "plugin/EditorPort.h"
 #include "plugin/FileReplace.h"
 #include "plugin/Json.h"
+#include "text/JuceText.h"
 
 #include "fminus/Numbers.h"
 
@@ -36,7 +37,7 @@ namespace playground::projecttree
                 *why = text;
         }
 
-        juce::String str(const std::string& s) { return juce::String::fromUTF8(s.c_str()); }
+        juce::String str(const std::string& s) { return juceText(s); }
 
         // A JSON string, as JUCE writes one.
         std::string q(const std::string& s) { return juce::JSON::toString(juce::var(str(s))).toStdString(); }

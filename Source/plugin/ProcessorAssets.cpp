@@ -4,6 +4,7 @@
 // message thread for a drop or the explorer's Add a sample..., Claude's worker for write_file's path, the thread that
 // loads a state or opens a version; never the audio thread, which only reads the tables a Patch holds.
 #include "plugin/Processor.h"
+#include "text/JuceText.h"
 
 #include <algorithm>
 #include <map>
@@ -183,7 +184,7 @@ namespace playground
             auto it = base64_.find(a->hash());
             std::string text = it != base64_.end() ? it->second : assetfiles::toBase64(a->bytes());
             juce::ValueTree t{ kAssetTag };
-            t.setProperty(kAssetName, juce::String::fromUTF8(a->name().c_str()), nullptr);
+            t.setProperty(kAssetName, juceText(a->name()), nullptr);
             t.setProperty(kAssetData, juce::String(text), nullptr);
             tree.appendChild(t, nullptr);
             kept[a->hash()] = std::move(text);

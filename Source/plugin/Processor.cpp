@@ -8,6 +8,7 @@
 #include "plugin/ProjectExport.h"
 #include "plugin/ProjectStore.h"
 #include "plugin/WheelMap.h"
+#include "text/JuceText.h"
 
 #include "editor/ProgramDials.h"
 
@@ -219,8 +220,8 @@ namespace playground
             for (const SourceFile& f : files)
             {
                 juce::ValueTree file{ kFileTag };
-                file.setProperty(kName, juce::String::fromUTF8(f.name.c_str()), nullptr);
-                file.setProperty(kText, juce::String::fromUTF8(f.text.c_str()), nullptr);
+                file.setProperty(kName, juceText(f.name), nullptr);
+                file.setProperty(kText, juceText(f.text), nullptr);
                 tree.appendChild(file, nullptr);
             }
             return tree;
@@ -506,19 +507,19 @@ namespace playground
         o->setProperty("host", juce::PluginHostType().getHostDescription());
         {
             const std::lock_guard<std::mutex> lock(trackMutex_);
-            o->setProperty("track", juce::String::fromUTF8(trackName_.c_str()));
+            o->setProperty("track", juceText(trackName_));
         }
         juce::Array<juce::var> files;
         const Assets samples = assetsNow();
         {
             const std::lock_guard<std::mutex> lock(programMutex_);
-            o->setProperty("project", juce::String::fromUTF8(projectName_.c_str()));
+            o->setProperty("project", juceText(projectName_));
             o->setProperty("version", projectVersion_);
-            o->setProperty("preset", juce::String::fromUTF8(projectPreset_.c_str()));
+            o->setProperty("preset", juceText(projectPreset_));
             o->setProperty("edited", !projectName_.empty()
                                          && (draft_.files != projectFiles_ || !assets::same(samples.get(), projectAssets_.get())));
             for (const SourceFile& f : draft_.files)
-                files.add(juce::String::fromUTF8(f.name.c_str()));
+                files.add(juceText(f.name));
         }
         o->setProperty("files", files);
         o->setProperty("compiled", compiler_.status().ok);
@@ -731,7 +732,7 @@ namespace playground
         if (folder_.on())
         {
             const std::u8string u = folder_.folder().u8string();
-            const juce::String path = juce::String::fromUTF8(reinterpret_cast<const char*>(u.data()), static_cast<int>(u.size()));
+            const juce::String path = juceText({ reinterpret_cast<const char*>(u.data()), u.size() });
             const juce::String home = juce::File::getSpecialLocation(juce::File::userHomeDirectory).getFullPathName();
             shown = (path.startsWith(home + juce::File::getSeparatorString()) ? "~" + path.substring(home.length()) : path)
                         .toStdString();
@@ -803,7 +804,7 @@ namespace playground
                 return true;
             why = "the folder did not open: " + launchWhy;
 #else
-            if (juce::File(juce::String::fromUTF8(path.c_str())).startAsProcess())
+            if (juce::File(juceText(path)).startAsProcess())
                 return true;
             why = "the folder did not open";
 #endif
@@ -836,7 +837,7 @@ namespace playground
             return true;
         why = "VS Code did not open: " + launchWhy;
 #else
-        if (juce::Process::openDocument(juce::String::fromUTF8(url.c_str()), {}))
+        if (juce::Process::openDocument(juceText(url), {}))
             return true;
         why = "VS Code did not open (is it installed?)";
 #endif
@@ -1116,7 +1117,7 @@ namespace playground
     {
         const std::lock_guard<std::mutex> lock(presetsMutex_);
         if (index >= 0 && index < static_cast<int>(heldPresets_.size()))
-            return juce::String::fromUTF8(heldPresets_[static_cast<std::size_t>(index)].name.c_str());
+            return juceText(heldPresets_[static_cast<std::size_t>(index)].name);
         if (heldPresets_.empty() && index == 0)
             return heldProject_.empty() ? "(no project open)" : "(no presets)";
         return "-";
@@ -1664,20 +1665,20 @@ namespace playground
             program.setProperty(kActive, draft_.active, nullptr);
             if (!projectName_.empty())
             {
-                program.setProperty(kProject, juce::String::fromUTF8(projectName_.c_str()), nullptr);
+                program.setProperty(kProject, juceText(projectName_), nullptr);
                 if (!projectId_.empty())
                     program.setProperty(kProjectId, juce::String(projectId_), nullptr);
                 program.setProperty(kProjectVersion, projectVersion_, nullptr);
                 if (!projectPreset_.empty())
-                    program.setProperty(kProjectPreset, juce::String::fromUTF8(projectPreset_.c_str()), nullptr);
+                    program.setProperty(kProjectPreset, juceText(projectPreset_), nullptr);
             }
             else if (factoryWaitingHolds(samplesNow))
             {
                 // A session's factory project this machine's set still lacks: named as the session named it.
-                program.setProperty(kProject, juce::String::fromUTF8(factoryWaiting_.name.c_str()), nullptr);
+                program.setProperty(kProject, juceText(factoryWaiting_.name), nullptr);
                 program.setProperty(kProjectVersion, factoryWaiting_.version, nullptr);
                 if (!factoryWaiting_.preset.empty())
-                    program.setProperty(kProjectPreset, juce::String::fromUTF8(factoryWaiting_.preset.c_str()), nullptr);
+                    program.setProperty(kProjectPreset, juceText(factoryWaiting_.preset), nullptr);
             }
             // While an A/B is on (or its Close or Keep compiles), what played before it began, at the dials Close puts
             // back (stateNorms): a side never kept is not what the session plays. After a state whose program did not
@@ -1719,8 +1720,8 @@ namespace playground
             for (const auto& [key, text] : answers)
             {
                 juce::ValueTree answer{ kAnswerTag };
-                answer.setProperty(kKey, juce::String::fromUTF8(key.c_str()), nullptr);
-                answer.setProperty(kText, juce::String::fromUTF8(text.c_str()), nullptr);
+                answer.setProperty(kKey, juceText(key), nullptr);
+                answer.setProperty(kText, juceText(text), nullptr);
                 tree.appendChild(answer, nullptr);
             }
             program.appendChild(tree, nullptr);
@@ -1751,7 +1752,7 @@ namespace playground
             const auto hex = [](uint64_t h) { return juce::String::toHexString(h).paddedLeft('0', 16); };
             juce::ValueTree mcp{ kMcpTag };
             if (!desktopName.empty())
-                mcp.setProperty(kDesktopName, juce::String::fromUTF8(desktopName.c_str()), nullptr);
+                mcp.setProperty(kDesktopName, juceText(desktopName), nullptr);
             for (const KeptMark& m : marks)
             {
                 juce::ValueTree mark{ kMarkTag };
@@ -1759,7 +1760,7 @@ namespace playground
                 for (const KeptMark::File& f : m.files)
                 {
                     juce::ValueTree file{ kFileTag };
-                    file.setProperty(kName, juce::String::fromUTF8(f.name.c_str()), nullptr);
+                    file.setProperty(kName, juceText(f.name), nullptr);
                     file.setProperty(kHash, hex(f.hash), nullptr);
                     if (f.netlist != 0)
                         file.setProperty(kNetlist, hex(f.netlist), nullptr);
@@ -1812,13 +1813,13 @@ namespace playground
             for (const std::string& title : pages)
             {
                 juce::ValueTree page{ kPageTag };
-                page.setProperty(kTitle, juce::String::fromUTF8(title.c_str()), nullptr);
+                page.setProperty(kTitle, juceText(title), nullptr);
                 editor.appendChild(page, nullptr);
             }
             for (const FileView& v : views)
             {
                 juce::ValueTree file{ kFileViewTag };
-                file.setProperty(kName, juce::String::fromUTF8(v.file.c_str()), nullptr);
+                file.setProperty(kName, juceText(v.file), nullptr);
                 file.setProperty(kView, v.schematic ? "schematic" : "netlist", nullptr);
                 file.setProperty(kZoom, static_cast<double>(v.zoom), nullptr);
                 file.setProperty(kX, static_cast<double>(v.x), nullptr);
@@ -1826,7 +1827,7 @@ namespace playground
                 for (const std::string& node : v.probes)
                 {
                     juce::ValueTree probe{ kProbeTag };
-                    probe.setProperty(kNode, juce::String::fromUTF8(node.c_str()), nullptr);
+                    probe.setProperty(kNode, juceText(node), nullptr);
                     file.appendChild(probe, nullptr);
                 }
                 editor.appendChild(file, nullptr);
@@ -1838,7 +1839,7 @@ namespace playground
             if (folderKept_.on)
             {
                 juce::ValueTree folder{ kFolderTag };
-                folder.setProperty(kName, juce::String::fromUTF8(folderKept_.name.c_str()), nullptr);
+                folder.setProperty(kName, juceText(folderKept_.name), nullptr);
                 if (folderKept_.run)
                     folder.setProperty(kRunOnSave, 1, nullptr);
                 state.appendChild(folder, nullptr);
@@ -1850,7 +1851,7 @@ namespace playground
             for (const midilearn::Mapping& m : maps)
             {
                 juce::ValueTree map{ kMapTag };
-                map.setProperty(kDial, juce::String::fromUTF8(m.dial.c_str()), nullptr);
+                map.setProperty(kDial, juceText(m.dial), nullptr);
                 map.setProperty(kChannel, m.channel, nullptr);
                 map.setProperty(kCc, m.cc, nullptr);
                 if (m.fine)
@@ -3791,7 +3792,7 @@ namespace playground
         const std::optional<projectstore::Project> p = projectstore::load(project, &why);
         if (!p)
             return false;
-        const juce::File to(juce::String::fromUTF8(path.c_str()));
+        const juce::File to(juceText(path));
         if (!juce::File::isAbsolutePath(to.getFullPathName()))
         {
             why = "the file needs a full path";
@@ -3838,7 +3839,7 @@ namespace playground
                 firstWhy = whyNot;
             out.refused.push_back(item.name + ": " + whyNot);
         };
-        if (!projectexport::readAll(juce::File(juce::String::fromUTF8(path.c_str())), take, &why))
+        if (!projectexport::readAll(juce::File(juceText(path)), take, &why))
             return false;
         if (out.names.empty())
         {
@@ -3856,7 +3857,7 @@ namespace playground
         const std::string sandbox = std::string(product::kEnvPrefix) + "PREFS_DIR";
         if (const char* dir = std::getenv(sandbox.c_str()); dir != nullptr && *dir != '\0')
         {
-            const juce::File exports = juce::File(juce::String::fromUTF8(dir)).getChildFile("exports");
+            const juce::File exports = juce::File(juceText(dir)).getChildFile("exports");
             (void)exports.createDirectory();
             return exports.getFullPathName().toStdString();
         }

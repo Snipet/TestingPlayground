@@ -3,6 +3,7 @@
 
 #include "plugin/EditorPort.h"
 #include "plugin/Json.h"
+#include "text/JuceText.h"
 
 #include "fminus/Lang.h"
 #include "fminus/Numbers.h"
@@ -23,7 +24,7 @@ namespace playground::providers
     {
         std::string str(const juce::var& v, const char* key) { return v.getProperty(key, "").toString().toStdString(); }
 
-        juce::String utf8(const std::string& s) { return juce::String::fromUTF8(s.data(), static_cast<int>(s.size())); }
+        juce::String utf8(const std::string& s) { return juceText(s); }
 
         std::string lower(std::string s)
         {

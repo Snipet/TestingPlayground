@@ -6,6 +6,7 @@
 #pragma once
 
 #include "fminus/Xdg.h"
+#include "text/JuceText.h"
 
 #include "Product.h"
 
@@ -18,7 +19,7 @@ namespace playground::standalone
     inline juce::PropertiesFile::Options settingsOptions()
     {
         juce::PropertiesFile::Options o;
-        o.applicationName = juce::String::fromUTF8(product::kName);
+        o.applicationName = juceText(product::kName);
         o.filenameSuffix = ".settings";
         o.osxLibrarySubFolder = "Application Support";
         o.folderName = "";
@@ -29,7 +30,7 @@ namespace playground::standalone
         // A file an earlier build kept in JUCE's default place (~/.<Name>/) moves here once, and its folder goes when
         // nothing else is in it; one that cannot be moved is used where it is.
         const juce::PropertiesFile::Options before = o;
-        o.folderName = juce::String::fromUTF8(config.c_str());
+        o.folderName = juceText(config);
         const juce::File was = before.getDefaultFile(), now = o.getDefaultFile();
         if (was.existsAsFile() && !now.exists())
         {

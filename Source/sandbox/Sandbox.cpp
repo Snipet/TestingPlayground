@@ -10,6 +10,7 @@
 #include "fminus/GuiSpec.h"
 #include "fminus/Lang.h"
 #include "fminus/Utf8Path.h"
+#include "text/JuceText.h"
 
 #include "Product.h"
 
@@ -47,7 +48,7 @@ namespace playground::sandbox
             return juce::var(o);
         }
 
-        juce::String str(const std::string& s) { return juce::String::fromUTF8(s.c_str()); }
+        juce::String str(const std::string& s) { return juceText(s); }
         std::string text(const juce::var& v) { return v.toString().toStdString(); }
 
         juce::var fail(const std::string& why) { return object({ { "ok", false }, { "text", str(why) } }); }
@@ -132,15 +133,15 @@ namespace playground::sandbox
             // Contents/Resources (the user's or the system's VST3 folder), or beside the Standalone's .exe where the
             // installer puts it (the user's or the system's programs, <Company>/<Name>/).
             const std::string given = files::envUtf8(std::string(product::kEnvPrefix) + "SHADERC");
-            if (!given.empty() && juce::File(juce::String::fromUTF8(given.c_str())).existsAsFile())
+            if (!given.empty() && juce::File(juceText(given)).existsAsFile())
                 return given;
-            const juce::String name = juce::String::fromUTF8(product::kName);
-            const juce::String company = juce::String::fromUTF8(product::kCompany);
+            const juce::String name = juceText(product::kName);
+            const juce::String company = juceText(product::kCompany);
             const juce::File local = juce::File::getSpecialLocation(juce::File::windowsLocalAppData);
             const juce::File programs = juce::File::getSpecialLocation(juce::File::globalApplicationsDirectory);
             juce::File common = programs.getChildFile("Common Files");
             if (const std::string c = files::envUtf8("CommonProgramFiles"); !c.empty())
-                common = juce::File(juce::String::fromUTF8(c.c_str()));
+                common = juce::File(juceText(c));
             const auto inVst3 = [&](const juce::File& folder) {
                 return folder.getChildFile(name + ".vst3").getChildFile("Contents/Resources/shaderc.exe");
             };

@@ -5,6 +5,7 @@
 #include "plugin/FactoryStore.h"
 #include "plugin/FileReplace.h"
 #include "plugin/ProjectStore.h"
+#include "text/JuceText.h"
 
 #include <juce_core/juce_core.h>
 
@@ -185,7 +186,7 @@ namespace playground::gitrecord
             juce::var v;
             if (!text || text->size() > 0x7fffffff
                 || !juce::CharPointer_UTF8::isValidString(text->data(), static_cast<int>(text->size()))
-                || !juce::JSON::parse(juce::String::fromUTF8(text->data(), static_cast<int>(text->size())), v).wasOk()
+                || !juce::JSON::parse(juceText(*text), v).wasOk()
                 || !v.isObject() || v["format"].toString() != kFormat)
                 return {};
             return v;
@@ -274,7 +275,7 @@ namespace playground::gitrecord
                 }
                 juce::DynamicObject* o = root.getDynamicObject();
                 if (!o->hasProperty("chosen") && !legacy.empty())
-                    o->setProperty("chosen", juce::String::fromUTF8(legacy.c_str()));   // taken over, once
+                    o->setProperty("chosen", juceText(legacy));   // taken over, once
                 if (!change(*o))
                     return true;                 // nothing to change
                 if (!writeFile(p, juce::JSON::toString(root).toStdString() + "\n"))
@@ -327,7 +328,7 @@ namespace playground::gitrecord
             [&](juce::DynamicObject& o) {
                 if (o.hasProperty("chosen") && str(o.getProperty("chosen")) == path)
                     return false;
-                o.setProperty("chosen", juce::String::fromUTF8(path.c_str()));
+                o.setProperty("chosen", juceText(path));
                 o.removeProperty("found");       // what was found under the choice before: the next look says
                 o.removeProperty("none");
                 return true;
@@ -350,8 +351,8 @@ namespace playground::gitrecord
                         && !o.hasProperty("none"))
                         return false;            // as remembered: nothing written
                     auto* n = new juce::DynamicObject();
-                    n->setProperty("path", juce::String::fromUTF8(found.path.c_str()));
-                    n->setProperty("version", juce::String::fromUTF8(found.version.c_str()));
+                    n->setProperty("path", juceText(found.path));
+                    n->setProperty("version", juceText(found.version));
                     n->setProperty("ms", static_cast<juce::int64>(nowMs));
                     o.setProperty("found", juce::var(n));
                     o.removeProperty("none");
@@ -361,7 +362,7 @@ namespace playground::gitrecord
                 if (was.isObject() && str(was["why"]) == found.why && !o.hasProperty("found"))
                     return false;
                 auto* n = new juce::DynamicObject();
-                n->setProperty("why", juce::String::fromUTF8(found.why.c_str()));
+                n->setProperty("why", juceText(found.why));
                 n->setProperty("ms", static_cast<juce::int64>(nowMs));
                 o.setProperty("none", juce::var(n));
                 o.removeProperty("found");

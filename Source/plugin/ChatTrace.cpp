@@ -23,6 +23,7 @@
 #include "dsp/Export.h"
 #include "fminus/Lang.h"
 #include "fminus/Numbers.h"
+#include "text/JuceText.h"
 
 #include "Product.h"
 
@@ -137,7 +138,7 @@ namespace playground
             // A probe's sandbox (CTest sets <ENV_PREFIX>PREFS_DIR for each, cmake/Probes.cmake): never the user's folder.
             const std::string sandbox = std::string(product::kEnvPrefix) + "PREFS_DIR";
             if (const char* dir = std::getenv(sandbox.c_str()); dir != nullptr && *dir != '\0')
-                return juce::File(juce::String::fromUTF8(dir)).getChildFile("renders");
+                return juce::File(juceText(dir)).getChildFile("renders");
             return juce::File::getSpecialLocation(juce::File::userMusicDirectory)
                 .getChildFile(product::kCompany)
                 .getChildFile(product::kName)
@@ -371,7 +372,7 @@ namespace playground
         const auto done = [&](const std::string& text, bool error, const std::string& tail = {}) {
             const std::string t = (text.size() > kMaxOutput ? std::string(lang::headOf(text, kMaxOutput)) + (tail.empty() ? "\n(cut)" : "\n(cut)\n") : text)
                                 + tail;
-            block.getDynamicObject()->setProperty("content", juce::String::fromUTF8(t.c_str()));
+            block.getDynamicObject()->setProperty("content", juceText(t));
             if (error)
                 block.getDynamicObject()->setProperty("is_error", true);
             const std::lock_guard<std::mutex> lock(mutex_);

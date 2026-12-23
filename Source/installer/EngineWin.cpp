@@ -6,6 +6,7 @@
 // Recycle Bin as this user afterwards.
 #include "installer/Engine.h"
 #include "installer/EnginePlatform.h"
+#include "text/JuceText.h"
 
 #include <juce_core/juce_core.h>
 
@@ -633,7 +634,7 @@ function FpRemove([int]$k, [string]$base, [string[]]$names, [string]$n, [string]
         const fs::path info = bundle / "Contents" / "Resources" / "moduleinfo.json";
         if (pf::nodeOf(info).file)
         {
-            const juce::var v = juce::JSON::parse(juce::String::fromUTF8(pf::fileText(info).c_str()));
+            const juce::var v = juce::JSON::parse(juceText(pf::fileText(info)));
             if (const std::string version = v.getProperty("Version", {}).toString().toStdString(); !version.empty())
                 return version;
         }

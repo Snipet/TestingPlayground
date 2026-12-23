@@ -4,6 +4,7 @@
 #include "fminus/Failure.h"
 #include "plugin/FileReplace.h"
 #include "plugin/Json.h"
+#include "text/JuceText.h"
 
 #include "plugin/ClaudeApi.h"
 #include "plugin/FactoryStore.h"
@@ -158,7 +159,7 @@ namespace playground::updates
         {
             if (text.size() > 0x7fffffff || !juce::CharPointer_UTF8::isValidString(text.data(), static_cast<int>(text.size())))
                 return false;
-            return json::parse(juce::String::fromUTF8(text.data(), static_cast<int>(text.size())), out).wasOk();
+            return json::parse(juceText(text), out).wasOk();
         }
 
         std::string str(const juce::var& v) { return v.isString() ? v.toString().toStdString() : std::string(); }
@@ -223,10 +224,10 @@ namespace playground::updates
         juce::var releaseVar(const Release& r)
         {
             auto* o = new juce::DynamicObject();
-            o->setProperty("version", juce::String::fromUTF8(r.version.c_str()));
-            o->setProperty("tag", juce::String::fromUTF8(r.tag.c_str()));
-            o->setProperty("date", juce::String::fromUTF8(r.date.c_str()));
-            o->setProperty("summary", juce::String::fromUTF8(r.summary.c_str()));
+            o->setProperty("version", juceText(r.version));
+            o->setProperty("tag", juceText(r.tag));
+            o->setProperty("date", juceText(r.date));
+            o->setProperty("summary", juceText(r.summary));
             return juce::var(o);
         }
 
@@ -574,9 +575,9 @@ namespace playground::updates
                     o->setProperty("updates", answerWord(ans));
             }
             if (s)
-                o->setProperty("skipped", juce::String::fromUTF8(skip.c_str()));
+                o->setProperty("skipped", juceText(skip));
             if (w)
-                o->setProperty("seen", juce::String::fromUTF8(seenNow.c_str()));
+                o->setProperty("seen", juceText(seenNow));
             if (r)
             {
                 o->setProperty("checkedMs", juce::var(static_cast<juce::int64>(checked)));

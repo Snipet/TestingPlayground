@@ -16,9 +16,8 @@
 //                     to set one, so its at() never throws.
 #pragma once
 
+#include <array>
 #include <atomic>
-#include <cstddef>
-#include <cstring>
 #include <exception>
 #include <new>
 #include <stdexcept>
@@ -70,7 +69,23 @@ namespace playground::failure
             std::atomic<int> times{ 0 };         // how many more at()s of the stage throw
             std::atomic<int> kind{ 0 };
             std::atomic<int> fired{ 0 };         // how many have thrown since plant()
-            char stage[32] = {};                 // written before `armed` is set (release), read after (acquire)
+            // Written before `armed` is set (release), read after (acquire): atomic, as a thread that saw the stage
+            // before may still be reading it when the next is planted.
+            std::array<std::atomic<char>, 32> stage{};
+
+            bool is(const char* s) const
+            {
+                for (const std::atomic<char>& c : stage)
+                {
+                    const char mine = c.load(std::memory_order_relaxed);
+                    if (mine != *s)
+                        return false;
+                    if (mine == '\0')
+                        return true;
+                    ++s;
+                }
+                return false;
+            }
         };
         inline Planted planted;
 
@@ -92,7 +107,7 @@ namespace playground::failure
         detail::Planted& p = detail::planted;
         if (!p.armed.load(std::memory_order_acquire)) [[likely]]
             return;
-        if (std::strncmp(stage, p.stage, sizeof p.stage) != 0)
+        if (!p.is(stage))
             return;
         for (int left = p.times.load(std::memory_order_relaxed); left > 0;)
             if (p.times.compare_exchange_weak(left, left - 1, std::memory_order_acq_rel))
@@ -109,11 +124,12 @@ namespace playground::failure
     {
         detail::Planted& p = detail::planted;
         p.armed.store(false, std::memory_order_release);
-        std::size_t k = 0;                       // (no strncpy: Windows' runtime calls it deprecated)
-        for (; k + 1 < sizeof p.stage && stage[k] != '\0'; ++k)
-            p.stage[k] = stage[k];
-        for (; k < sizeof p.stage; ++k)
-            p.stage[k] = '\0';
+        for (std::atomic<char>& c : p.stage)
+        {
+            c.store(&c == &p.stage.back() ? '\0' : *stage, std::memory_order_relaxed);
+            if (*stage != '\0')
+                ++stage;
+        }
         p.kind.store(static_cast<int>(kind), std::memory_order_relaxed);
         p.fired.store(0, std::memory_order_relaxed);
         p.times.store(times, std::memory_order_relaxed);

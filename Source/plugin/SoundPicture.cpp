@@ -6,6 +6,7 @@
 #include "dsp/Compare.h"
 #include "dsp/Export.h"
 #include "fminus/Numbers.h"
+#include "text/JuceText.h"
 
 #include "Product.h"
 
@@ -42,7 +43,7 @@ namespace playground::soundpicture
             return buf;
         }
 
-        juce::String js(const std::string& s) { return juce::String::fromUTF8(s.c_str()); }
+        juce::String js(const std::string& s) { return juceText(s); }
 
         // A plot's title at its top left, on a dark backdrop so that it reads over the plot.
         void title(juce::Graphics& g, const juce::String& text, int x, int y)

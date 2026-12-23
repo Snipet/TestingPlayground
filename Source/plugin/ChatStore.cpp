@@ -3,6 +3,7 @@
 #include "plugin/FileReplace.h"
 #include "plugin/SecretStore.h"
 #include "fminus/Xdg.h"
+#include "text/JuceText.h"
 
 #include "Product.h"
 
@@ -340,7 +341,7 @@ namespace playground::chatstore
         // A probe's sandbox (CTest sets <ENV_PREFIX>PREFS_DIR for each, cmake/Probes.cmake): never the user's folder.
         const std::string sandbox = std::string(product::kEnvPrefix) + "PREFS_DIR";
         if (const char* dir = std::getenv(sandbox.c_str()); dir != nullptr && *dir != '\0')
-            return juce::File(juce::String::fromUTF8(dir)).getChildFile("chat");
+            return juce::File(juceText(dir)).getChildFile("chat");
 #if defined(_WIN32)
         // %APPDATA%\Funk\Playground (userApplicationDataDirectory is %APPDATA% there).
         return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
@@ -353,7 +354,7 @@ namespace playground::chatstore
             .getChildFile("Playground");
 #else
         // Linux: $XDG_DATA_HOME (else ~/.local/share)/Funk/Playground (fminus/Xdg.h), beside the projects' folders.
-        return juce::File(juce::String::fromUTF8(xdg::dataHome().c_str())).getChildFile("Funk").getChildFile("Playground");
+        return juce::File(juceText(xdg::dataHome())).getChildFile("Funk").getChildFile("Playground");
 #endif
     }
 
@@ -1092,7 +1093,7 @@ namespace playground::chatstore
             o->setProperty("format", "funk-playground-chat");
             o->setProperty("version", 1);
             o->setProperty("id", juce::String(m.id));
-            o->setProperty("title", juce::String::fromUTF8(m.title.c_str()));
+            o->setProperty("title", juceText(m.title));
             o->setProperty("named", m.named);
             o->setProperty("created", static_cast<juce::int64>(m.createdMs));
             o->setProperty("updated", static_cast<juce::int64>(m.updatedMs));
@@ -1148,7 +1149,7 @@ namespace playground::chatstore
             {
                 if (fromMeta != nullptr)
                     *fromMeta = true;
-                const juce::var v = juce::JSON::parse(juce::String::fromUTF8(text->c_str()));
+                const juce::var v = juce::JSON::parse(juceText(*text));
                 if (v.getDynamicObject() != nullptr && v["format"].toString() == "funk-playground-chat")
                 {
                     m.title = tidyTitle(v["title"].toString().toStdString());

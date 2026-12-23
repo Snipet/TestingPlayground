@@ -1,4 +1,5 @@
 #include "plugin/ChatImages.h"
+#include "text/JuceText.h"
 
 #include <juce_graphics/juce_graphics.h>
 
@@ -370,7 +371,7 @@ namespace playground::chatimages
     Prepared fromFile(const std::string& path)
     {
         Prepared out;
-        const juce::File f(juce::String::fromUTF8(path.c_str()));
+        const juce::File f(juceText(path));
         const std::string name = f.getFileName().toStdString();
         if (!f.existsAsFile())
         {

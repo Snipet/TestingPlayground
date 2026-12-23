@@ -36,6 +36,7 @@
 #include "mcp/McpSchema.h"
 #include "mcp/McpTarget.h"
 #include "sandbox/SandboxProtocol.h"
+#include "text/JuceText.h"
 
 #include "Library.h"
 #include "Product.h"
@@ -147,7 +148,7 @@ namespace
         return juce::var(o);
     }
 
-    juce::String str(const std::string& s) { return juce::String::fromUTF8(s.c_str()); }
+    juce::String str(const std::string& s) { return pg::juceText(s); }
 
     juce::var textContent(const std::string& text, bool error = false)
     {
@@ -197,7 +198,7 @@ namespace
     std::string lower(const std::string& s)
     {
         juce::String out;
-        for (const juce::juce_wchar c : juce::String::fromUTF8(s.c_str()))
+        for (const juce::juce_wchar c : pg::juceText(s))
             out += foldChar(c);
         return out.toStdString();
     }
@@ -1053,7 +1054,7 @@ namespace
                 w.clear();
             };
             // By code point: a letter or a digit of any script is a word's (a track named "Бас" is the word "бас").
-            for (const juce::juce_wchar ch : juce::String::fromUTF8(text.c_str()))
+            for (const juce::juce_wchar ch : pg::juceText(text))
             {
                 if (wordChar(ch))
                     w += foldChar(ch);
