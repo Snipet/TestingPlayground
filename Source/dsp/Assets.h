@@ -53,6 +53,7 @@ namespace playground::assets
         int channels = 0;                           // 1 or 2
         int frames = 0;                             // each channel's
         std::vector<float> data;
+        int broken = 0;                             // how many of the file's values were NaN or infinite: 0 in data
         double seconds() const noexcept { return rate > 0.0 ? static_cast<double>(frames) / rate : 0.0; }
     };
 
@@ -86,7 +87,8 @@ namespace playground::assets
         const Audio& audio() const noexcept;
         // The sound at `rate` (resample()'s), made the first time a rate is asked for: off the audio thread.
         std::shared_ptr<const Audio> at(double rate) const;
-        // "0.42 s, mono, 44.1 kHz, 37 KB"
+        // "0.42 s, mono, 44.1 kHz, 37 KB", and how many of its values were broken (Audio) when any was: ", 1 value that
+        // is not finite read as 0"
         std::string describe() const;
 
     private:

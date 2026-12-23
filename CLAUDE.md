@@ -593,7 +593,8 @@ place (its `products/<key>.cmake`, and its names in the docs).
   RANDOM keep them. Caps (`refusal`, in words): 8 MB a file as added, 32 MB a program's in all, sixteen samples, two
   channels, 1 to 768 kHz, 60 s and 64 MB decoded each, a project's files 64 MB; a file's header checked before anything
   is read or allocated (JUCE's readers take its rate and length as given and give silence for what the bytes lack), and
-  a WAV's or AIFF's sound within its bytes (a damaged or cut-short file refused). A state's or a version's second
+  a WAV's or AIFF's sound within its bytes (a damaged or cut-short file refused); a float file's NaN or infinity is
+  read as 0, and `Asset::describe` says how many (`Audio::broken`). A state's or a version's second
   sample of a name takes the first's place (`assets::with`). Claude lists them in get_status's and plugin_state's
   Samples line, adds one with write_file's `path` (a property: the tool budget), and rename_file and delete_file take a
   sample's name. `assetfiles::decodes()` and `assets::resamples()` count, and `plugin.samples` holds processBlock to

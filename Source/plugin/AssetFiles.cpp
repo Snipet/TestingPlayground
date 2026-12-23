@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 
 namespace playground::assetfiles
 {
@@ -67,6 +68,14 @@ namespace playground::assetfiles
             why = n + " could not be read to its end (a damaged file?)";
             return std::nullopt;
         }
+        // A float file may hold a NaN or an infinity (a render of a sound that blew up), which every sum over it and the
+        // resampler would spread: silence there, counted for Asset::describe.
+        for (float& v : a.data)
+            if (!std::isfinite(v))
+            {
+                v = 0.0f;
+                ++a.broken;
+            }
         return a;
     }
 
