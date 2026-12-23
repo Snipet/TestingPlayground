@@ -210,8 +210,8 @@ place (its `products/<key>.cmake`, and its names in the docs).
   the table holds the newest `kKeptVersions`, 32, asked (more than the sides of the cards open at once: one put out
   while a card shows it would be read again, putting another's out), by the file's path, time and size and the number
   asked, 0 the newest), which the editor reads through `EditorPort::versionPolled` (`read` false until `projectsRead`
-  moves; a factory project's at once; `missing` for a version or project there is none of) and the editor's own side through
-  `editorContent` (the draft, the dials as they are, the samples: no read); `Processor`'s side is
+  moves; a factory project's at once; `missing` for a version or project there is none of) and the editor's own side
+  through `editorContent` (the draft, the dials as they are, the samples: no read); `Processor`'s side is
   `plugin/ProcessorVersions.cpp`, the dials said as the panel says them (`dialText` by the program that plays). COMPARE
   reads both sides so, never a project's file on the message thread (plugin.projects VERSION, gui.diff READING); a
   package that needs a version's content (a preview, a history) takes the same reader. **The Projects card's preview**
@@ -262,12 +262,12 @@ place (its `products/<key>.cmake`, and its names in the docs).
   project's name starts with a dot) read again only when its look changes (`files::Look`: its size, its time in full and
   its identity, never JUCE's whole seconds), so every instance shares it and a
   probe's folder has its own (package 05's links to git remotes are another, `kLinksFile`, `.git-links.json`, keyed by
-  the project's id; the working folders are the folder's `Git/`, which no listing reads). Each of the two is read, changed
-  and written under a lock of its own between the processes (`kViewLockFile`, `.projects-view-lock`; `kLinksLockFile`,
-  `.git-links-lock`: hidden, empty, never deleted, apart from the projects' so that neither waits for a save), refused in
-  words when another holds it, and what a process that ended mid-write left beside it goes with its next write
-  (`files::removeLeft`); `setView` writes what its caller changed of the view as this process last read it over the file
-  as it is then (plugin.projects LOCK, plugin.git LINKS). `remove` unstars. The
+  the project's id; the working folders are the folder's `Git/`, which no listing reads). Each of the two is read,
+  changed and written under a lock of its own between the processes (`kViewLockFile`, `.projects-view-lock`;
+  `kLinksLockFile`, `.git-links-lock`: hidden, empty, never deleted, apart from the projects' so that neither waits for
+  a save), refused in words when another holds it, and what a process that ended mid-write left beside it goes with its
+  next write (`files::removeLeft`); `setView` writes what its caller changed of the view as this process last read it
+  over the file as it is then (plugin.projects LOCK, plugin.git LINKS). `remove` unstars. The
   categories live in the files, never as subfolders (a project's name is its file's, unique in the one folder: the
   cache, the Reader and the migration all key on it). A preset has a category too (`Preset::category`, an added field
   written only when set; `setPresetCategory`; a preset saved over one of its name keeps it), and the cache's
@@ -488,13 +488,13 @@ place (its `products/<key>.cmake`, and its names in the docs).
   functions (process, start, stop) and sets parameters. Never call a program function through another type than its
   declaration's: the appended lines (Patch.cpp) are what make the types right, so a new call needs its own line.
 - **A compile runs on a stack of its own** (`fminus/DeepStack.h`): FMinus and LLVM recurse with the program's nesting (a
-  sum of a thousand terms, a chain of `?:`), and running past the asking thread's stack (512 KB for a thread of the plugin's
-  on macOS, 1 MB for a Windows host's main thread) is a signal, which ends the host, never an exception. So each of
-  Patch's compiles (compile, check, freeze, ir, frozenIr) and the circuits' self-test runs on a thread made for it with
-  a stack of 64 MB (reserved, committed as it is used), which the caller waits for (`deepstack::run`; work inside it
-  makes no second thread; an exception comes back; the caller's floating-point mode, locale and priority go along). A
-  new way into FMinus that compiles goes through it, and what runs there takes no lock its caller holds. Its CPU time
-  is none of the caller's: `deepstack::lentMs`, which `probe::threadMs` adds. `fminus.contract` DEEP checks.
+  sum of a thousand terms, a chain of `?:`), and running past the asking thread's stack (512 KB for a thread of the
+  plugin's on macOS, 1 MB for a Windows host's main thread) is a signal, which ends the host, never an exception. So
+  each of Patch's compiles (compile, check, freeze, ir, frozenIr) and the circuits' self-test runs on a thread made for
+  it with a stack of 64 MB (reserved, committed as it is used), which the caller waits for (`deepstack::run`; work
+  inside it makes no second thread; an exception comes back; the caller's floating-point mode, locale and priority go
+  along). A new way into FMinus that compiles goes through it, and what runs there takes no lock its caller holds. Its
+  CPU time is none of the caller's: `deepstack::lentMs`, which `probe::threadMs` adds. `fminus.contract` DEEP checks.
 - **The instances' memory is bounded** (`Patch::kMaxMemory`, 1 GB): the synth makes 32 instances whole and zeroes them,
   so a program whose instances and Shared would take more together is refused before anything is allocated, in compile()
   and check(), at its largest field's declaration (`tooLarge`: the sizes counted without FMinus's, which wrap past what
@@ -505,8 +505,8 @@ place (its `products/<key>.cmake`, and its names in the docs).
   or a new piece of work on one, keeps that; a probe plants an exception at `failure::at`'s seam (`plant`, `FP_PROBES`
   only). Text a user's file holds is walked without recursion its depth drives, in time linear in its length; JSON from
   outside (a project's file, an export, a git tree, a download, a line the MCP server or the sandbox's helper reads, the
-  renderer's request) goes through `json::parse` (`text/Json.h`, which refuses it nested past 64, or past the depth it is
-  given, or past its `kMaxValues`, `kMaxLookups` or `kMaxNames`: far above any file of ours),
+  renderer's request) goes through `json::parse` (`text/Json.h`, which refuses it nested past 64, or past the depth it
+  is given, or past its `kMaxValues`, `kMaxLookups` or `kMaxNames`: far above any file of ours),
   never straight to `juce::JSON::parse`, which recurses with it and takes time in the square of an object's members, but
   after `json::boundOf` said `within` (`tooDeep` says nothing of a text's width). What is brought in (an import, a git
   tree) is refused when it is no UTF-8 or has more presets or versions than `kMaxPresetsTaken`, `kMaxVersionsTaken`; a
@@ -515,9 +515,10 @@ place (its `products/<key>.cmake`, and its names in the docs).
   their names become paths; what writes a file under a name it was given (a shader's build, a git tree) refuses one
   `validFileName` does all the same. What the plugin wrote with a tool call's input in it (a chat's file, a copy of a
   message) is read by `claude::parseOwnJson`, to `json::kOwnDepth` (256): such an input may nest 64 on its own, and a
-  chat that did not parse would open empty and be written over. A saved state's XML is read by `statexml::read` (`plugin/StateXml.h`), never by JUCE's parser, which
-  recurses, expands a document type's entities and takes the square of a text's length: any `<!` and more than 64
-  levels refuse the state, the plugin staying as it was (`plugin.state` XML holds it to JUCE's reading).
+  chat that did not parse would open empty and be written over. A saved state's XML is read by `statexml::read`
+  (`plugin/StateXml.h`), never by JUCE's parser, which recurses, expands a document type's entities and takes the square
+  of a text's length: any `<!` and more than 64 levels refuse the state, the plugin staying as it was (`plugin.state`
+  XML holds it to JUCE's reading).
 - The Engine's handovers are two atomic pointers (`pending_`, `retired_`): offer, take at a block's start once the last
   swap is over (and while `holdPending` does not hold it: the A/B's trim, at most a 20 ms ramp), hand back.
   run_function's copy of the state that plays is a third (`snapshot_`): the asker's `Engine::Snapshot`, claimed by an
@@ -530,12 +531,12 @@ place (its `products/<key>.cmake`, and its names in the docs).
   options) would give an old value another meaning. A dial of the name its slot had keeps its value in its units
   (clamped; an int or a bool its value's name, `panel.options`), a new one starts at its default, and so from the new
   program's first block: just before every offer the Compiler asks the processor's carrier (`carryFor`, under
-  `meaningMutex_`) and the carry travels in the Patch (for the audio thread) and the status (for `apply`). A request that
-  brings dials of its own (a version's or a preset's, a fresh start's defaults, an A/B side's, those a program that ends
-  an A/B takes) has them in its carry (`brings_`, which `bring()` makes from the message thread's `dialsRequest_` and its
-  siblings, set before the request can compile: `Compiler::request`'s `asked`), so they play from the first block too;
-  `poll()`'s `given` writes the same ones. So has the program played again after an A/B's side stopped (`abStopped`),
-  which answers no request. A new kind of request that brings dials goes into both. The Engine
+  `meaningMutex_`) and the carry travels in the Patch (for the audio thread) and the status (for `apply`). A request
+  that brings dials of its own (a version's or a preset's, a fresh start's defaults, an A/B side's, those a program that
+  ends an A/B takes) has them in its carry (`brings_`, which `bring()` makes from the message thread's `dialsRequest_`
+  and its siblings, set before the request can compile: `Compiler::request`'s `asked`), so they play from the first
+  block too; `poll()`'s `given` writes the same ones. So has the program played again after an A/B's side stopped
+  (`abStopped`), which answers no request. A new kind of request that brings dials goes into both. The Engine
   plays a slot's carried value while `setControls`' meaning is the carry's `from` and the slot's value is still
   `fromNorm`; `apply` writes the carried values (one gesture each; a slot the host or the user moved since left as it
   is, one that plays its value already not written; only the newest carry writes, and only once: a program applied while
@@ -543,9 +544,9 @@ place (its `products/<key>.cmake`, and its names in the docs).
   `meaningProgram_` (release; `readParameters` and `chatDialValue` read it before the values): keep that order. No lock
   is held while the host is told of a dial (another of its threads may hold the host's own in a state load);
   `goingIn_` says what is being written, and a carrier waits for it a quarter second at most. A program that landed
-  since the last `poll()` and is hidden behind a RUN that failed after it is taken from `offers_`. The carrier never calls
-  the Compiler (a refine asks under its mutex), and it takes `programMutex_`: so nothing that holds that one calls the
-  Compiler or takes `assetsMutex_`, under which a change of the samples calls it (`assetsNow()` comes first).
+  since the last `poll()` and is hidden behind a RUN that failed after it is taken from `offers_`. The carrier never
+  calls the Compiler (a refine asks under its mutex), and it takes `programMutex_`: so nothing that holds that one calls
+  the Compiler or takes `assetsMutex_`, under which a change of the samples calls it (`assetsNow()` comes first).
   chatDialValue says the carried value until `apply` has run, so run_program reports what plays. Projects and presets
   keep a value's name with its number (`projectstore::Dial::label`, an added field; a version saved again unchanged
   gains the names it lacked). `plugin.state` CARRY and OPENED and `plugin.projects` LABEL check.
@@ -887,8 +888,8 @@ place (its `products/<key>.cmake`, and its names in the docs).
   loop that never ends: what LLVM may take for impossible it deletes, and the call runs on past the function's code, in
   the host. So no `llvm.loop.mustprogress` and no `nsw` under the loop budget, `/` and `%` and a float made an int
   defined for every operand, in every compile alike (the frozen copy's dials are constants, which the optimiser folds: a
-  `1000 / dial` at 0 is infinite there at compile time). A new construct of FMinus's, or a pin moved, is looked at for the
-  same: `dsp.defined` and `dsp.budget` count the `unreachable`s left in the IR. What stays the program's own to get
+  `1000 / dial` at 0 is infinite there at compile time). A new construct of FMinus's, or a pin moved, is looked at for
+  the same: `dsp.defined` and `dsp.budget` count the `unreachable`s left in the IR. What stays the program's own to get
   right: a pointer, a recursion deeper than the thread's stack, a local array larger than it.
 - **The bounds checks** (Patch.h's "Bounds checks"): every compile that plays as the program is written (compile()'s
   second pass: RUN's, a refine's, every tool's render; and ir()) has FMinus's `Options::boundsCheck`; the frozen copy
@@ -2334,9 +2335,9 @@ place (its `products/<key>.cmake`, and its names in the docs).
   JPEG's first SOFn, a GIF's first image descriptor and its screen, read step for step as their decoders read them;
   ImageIO's properties for the rest on macOS), as is one of those three whose header says none (`chatimages::decodes()`
   counts the decodes). Off macOS a JPEG and a GIF never go to JUCE's loaders, which a damaged file can make write past
-  their memory: `PictureDecode.h` has JUCE's libjpeg once more with an error that leaves it (`PictureDecodeJpeg.cpp`) and
-  a GIF decoder of our own (`PictureDecodeGif.cpp`), whose pictures of a whole file are JUCE's pixel for pixel. A saved
-  thumbnail's header is read so too (`decodeThumb`: at most `kThumbMost`, 1024 px, a side),
+  their memory: `PictureDecode.h` has JUCE's libjpeg once more with an error that leaves it (`PictureDecodeJpeg.cpp`)
+  and a GIF decoder of our own (`PictureDecodeGif.cpp`), whose pictures of a whole file are JUCE's pixel for pixel. A
+  saved thumbnail's header is read so too (`decodeThumb`: at most `kThumbMost`, 1024 px, a side),
   as a state may be anyone's. A message sent while some are read shows at once and goes with them: the turn's worker
   waits for the reads asked before it (`takePending`: Stop ends the wait, `kPictureWaitSeconds` bounds it), never the
   panel. The editor draws thumbnails through FunkGui's image registry (`funkgui::images`, v0.20.0):
@@ -2582,12 +2583,13 @@ place (its `products/<key>.cmake`, and its names in the docs).
   version to commit has them already (a program file by its text as the editor holds it, `leftAs`, as
   `projecttree::write` leaves such a file), the newest version saved since again on top and the press ended there; a
   commit the plugin adds to HEAD keeps `Link::commit` with it, or the next press takes it for the user's.
-- **Whose link:** a press finds its project's link by `projectstore::idOf`, never by the id as the file has it (a copy made
-  in the file manager has the original's until it gets its own), and at its end writes it with `updateLink`, only over the
-  link it began with, so a Disconnect meanwhile stands; `setLink` is Connect's and Add's.
+- **Whose link:** a press finds its project's link by `projectstore::idOf`, never by the id as the file has it (a copy
+  made in the file manager has the original's until it gets its own), and at its end writes it with `updateLink`, only
+  over the link it began with, so a Disconnect meanwhile stands; `setLink` is Connect's and Add's.
 - **Connect again:** Connect's commits are the same ones each time (the project's text, a version's save time; keep them
   so), so the remote's branch is refused as not empty only when its tip is none of those just made: a Connect that ended
-  once the remote had its push (Cancel, a line that dropped, a links file held) leaves nothing here and is pressed again.
+  once the remote had its push (Cancel, a line that dropped, a links file held) leaves nothing here and is pressed
+  again.
 - **Never forced:** `push` names its refspec without `+` and has no `--force` of any kind; a remote that moved refuses
   it, said as `Outcome::behind` ("pull first"). `fastForward` is `--ff-only`.
 - **Who commits:** git's own `user.name` and `user.email`. Unset, the commit fails and `why` gives the two commands
@@ -2599,13 +2601,14 @@ place (its `products/<key>.cmake`, and its names in the docs).
   the listing and the card's link to running no git).
 - **Nothing deleted that the call did not make** (`plugin/GitProjects.h`): Connect, Add from Git and a press that makes
   a working folder again (`folderAgain`, by Push, Pull and Check alone: gone, its name free, and the remote has
-  `Link::commit`; else nothing is made and the words say what works) remove a folder only when that very call made it and
-  then failed or was cancelled; a folder there already is left (a new one beside it); a link where a folder should be is
-  refused, never followed; a write of the tree removes only what the plugin's own last write of that project listed; Keep
-  mine and Take theirs take a side whole for the project's files alone (`sideWhole`: of the other files each side's
-  changes since the merge base stay), refused before anything is saved when a file of the user's, not committed, stands
-  where one of those other files, or a folder of the tree's, goes. A pull reads the remote's project from the fetched
-  commit (`git show`) before it moves the folder, so one that is no project leaves the folder as it was.
+  `Link::commit`; else nothing is made and the words say what works) remove a folder only when that very call made it
+  and then failed or was cancelled; a folder there already is left (a new one beside it); a link where a folder should
+  be is refused, never followed; a write of the tree removes only what the plugin's own last write of that project
+  listed; Keep mine and Take theirs take a side whole for the project's files alone (`sideWhole`: of the other files
+  each side's changes since the merge base stay), refused before anything is saved when a file of the user's, not
+  committed, stands where one of those other files, or a folder of the tree's, goes. A pull reads the remote's project
+  from the fetched commit (`git show`) before it moves the folder, so one that is no project leaves the folder as it
+  was.
 - **Fail soft:** git's own words in the card, with `gitprojects::advice` (a sandboxed host: the Standalone can push and
   pull; an SSH key to add to the agent; a credential helper). No git: said, and nothing else changes.
 - **The probes:** `plugin.git` works in its sandbox alone: bare repositories as `file://` remotes, git's configuration

@@ -530,11 +530,11 @@ module Voice
   samples, two channels, 1 to 768 kHz and 60 s each, 64 MB each decoded; past those a file is refused, saying why, and
   so is a damaged one whose header names more sound than the file holds (checked before anything is read). A float
   file's value that is no number (NaN), infinite or past 1e15 is read as 0, and the sample's line says how many there
-  were. The session keeps the samples as they were added, and so does each project version (below). Claude's renders take a
-  program's own samples: the editor's files the samples as they are, the program that plays and compare's previous_run
-  those they compiled with, a version its own; A/B's loudness and a recording's replay take the samples as they are now,
-  and run_function too (on the program that plays, those it compiled with). The headless renderer has none, so it refuses
-  a program that reads one ("The headless renderer").
+  were. The session keeps the samples as they were added, and so does each project version (below). Claude's renders
+  take a program's own samples: the editor's files the samples as they are, the program that plays and compare's
+  previous_run those they compiled with, a version its own; A/B's loudness and a recording's replay take the samples as
+  they are now, and run_function too (on the program that plays, those it compiled with). The headless renderer has
+  none, so it refuses a program that reads one ("The headless renderer").
 - **The host: tempo, position, wheels.** `#include "host.fm"` (the plugin provides it: no tab of its own) and declare
   `Host* host;` in the main module (Shared may have one too): the plugin points it at one `Host`, filled before every
   call (process; the synth's start and stop too). It holds the host's tempo (`bpm`), the song's position at the call's
@@ -1186,21 +1186,21 @@ To add one, add a file there whose first line is `// <Title>: what it is`.
   address (`https://...`, `ssh://...` or `you@host:path`) and a branch (`main` unless you say), and **Connect** makes a
   working folder, one commit for each version the project keeps (its note the message, its save time the date, a
   `Playground-Version: N` trailer), and pushes them: an empty repository only (one with commits is refused: use **Add
-  from Git**; a Connect that was cut off as it pushed can be pressed again). Linked, the card shows the remote and branch, what there is to do ("3 versions to push", "2 commits to
-  pull", "Up to date, checked 14:02"), the folder and the last eight commits. **Push** commits each version saved since
-  and pushes, never forcing: when the remote has moved it says so ("pull first") and pushes nothing. **Pull** fetches
-  and, when only the remote moved, reads the remote's project from its commit (one that is not a project of this
-  playground is refused, the folder left as it was), moves the folder to it and saves it as a new version ("Pulled
-  1a2b3c4: ..."); when that project is open and you have changed nothing, the new version opens, else it waits in the
-  versions list. When both sides moved, the versions not yet committed are committed and the two sides merged
-  in git itself, the folder untouched until it is done: when they changed different files, or different lines of one,
-  the merge is saved as a new version ("Merged with 1a2b3c4") for you to push. When both changed the same lines git
-  cannot merge them, and the card offers three ways, none of which loses anything: **Keep mine** (their side saved as a
-  version, yours again on top of it, and a merge commit of yours), **Take theirs** (their side saved as the newest
-  version, yours the one before) and **Compare...**, the Compare card with your newest version against theirs, read
-  from the remote's commit and shown from memory (no Open or A/B for it): nothing is written until you choose. The
-  files in the repository that are not the project's (a licence, your notes) keep both sides' changes whichever you
-  choose; where both changed one, it is the kept side's. A merge
+  from Git**; a Connect that was cut off as it pushed can be pressed again). Linked, the card shows the remote and
+  branch, what there is to do ("3 versions to push", "2 commits to pull", "Up to date, checked 14:02"), the folder and
+  the last eight commits. **Push** commits each version saved since and pushes, never forcing: when the remote has moved
+  it says so ("pull first") and pushes nothing. **Pull** fetches and, when only the remote moved, reads the remote's
+  project from its commit (one that is not a project of this playground is refused, the folder left as it was), moves
+  the folder to it and saves it as a new version ("Pulled 1a2b3c4: ..."); when that project is open and you have changed
+  nothing, the new version opens, else it waits in the versions list. When both sides moved, the versions not yet
+  committed are committed and the two sides merged in git itself, the folder untouched until it is done: when they
+  changed different files, or different lines of one, the merge is saved as a new version ("Merged with 1a2b3c4") for
+  you to push. When both changed the same lines git cannot merge them, and the card offers three ways, none of which
+  loses anything: **Keep mine** (their side saved as a version, yours again on top of it, and a merge commit of yours),
+  **Take theirs** (their side saved as the newest version, yours the one before) and **Compare...**, the Compare card
+  with your newest version against theirs, read from the remote's commit and shown from memory (no Open or A/B for it):
+  nothing is written until you choose. The files in the repository that are not the project's (a licence, your notes)
+  keep both sides' changes whichever you choose; where both changed one, it is the kept side's. A merge
   you left under way in the folder yourself is never touched: finish or abort it there first. What you commit in the
   folder yourself (that merge, an edit, a `git pull`) is taken in by the next button you press, as a version ("From the
   working folder, 1a2b3c4: ..."); a version you saved in the plugin meanwhile goes on top of it again, and the press
@@ -1237,13 +1237,13 @@ To add one, add a file there whose first line is `// <Title>: what it is`.
   (`.DS_Store`, `Thumbs.db`, `desktop.ini`) is never committed. Two files whose names differ only in case are refused,
   as a Mac's or a Windows disk keeps one of them. The links are kept in `.git-links.json` in the
   projects folder (hidden, as are the empty files `.git-links-lock`, `.projects-view-lock` and `.projects-lock` there,
-  by which two hosts take turns at writing); nothing about git goes into the project's file or its exports. What a pull brings is a program
-  that plays when opened, as an imported project's: pull only from repositories you trust. Settings' **Projects** page
-  says which git runs (**Look for git**, **Choose git...**, **Use the one found**), and where the folders are. The git
-  chosen and what the last look found are remembered for this computer, the effect's and the synth's alike, in
-  `git.json` in the folder both share (beside `app.json` and `factory.json`): every launch shows them at once, with no
-  git run to show them; each press that runs git looks again and brings them up to date, and a git found before that is
-  no longer there is said so the first time a press needs it. A host that keeps plugins in a
+  by which two hosts take turns at writing); nothing about git goes into the project's file or its exports. What a pull
+  brings is a program that plays when opened, as an imported project's: pull only from repositories you trust. Settings'
+  **Projects** page says which git runs (**Look for git**, **Choose git...**, **Use the one found**), and where the
+  folders are. The git chosen and what the last look found are remembered for this computer, the effect's and the
+  synth's alike, in `git.json` in the folder both share (beside `app.json` and `factory.json`): every launch shows them
+  at once, with no git run to show them; each press that runs git looks again and brings them up to date, and a git
+  found before that is no longer there is said so the first time a press needs it. A host that keeps plugins in a
   sandbox may not let git start, read `~/.ssh` or reach the network: the card shows git's own words and the Standalone
   app can push and pull. An SSH key with a passphrase and no agent fails at once (add it to the agent, or use https
   with a credential helper). The history is the repository's: a version the project lets go (it keeps 100) stays a
@@ -2100,11 +2100,11 @@ answer stays in front of you; one Claude Desktop opens is as if you had opened i
     instance. Its arguments are numbers, true or false, and arrays for a pointer (given back as the function left
     them, with a word when it wrote past them or before them; each as long as the largest number given too, with room
     before it, so that C's (buffer, n) or an index stays inside it, since nothing checks an access through a pointer); a
-    method runs on a fresh instance of the editor's files (init run, the dials as they are; a module the program holds by its
-    field's path, `filter.tick`; any other on a zeroed instance of its own, refused when it holds a pointer, as nothing
-    has allocated for it; the program's own `end` is refused too, as the plugin calls it), or on a copy of the state
-    that plays now (the effect's, or the newest sounding voice's), which the audio thread makes between two calls, once
-    the call is checked and only for a method, so that what plays is never written: a
+    method runs on a fresh instance of the editor's files (init run, the dials as they are; a module the program holds
+    by its field's path, `filter.tick`; any other on a zeroed instance of its own, refused when it holds a pointer, as
+    nothing has allocated for it; the program's own `end` is refused too, as the plugin calls it), or on a copy of the
+    state that plays now (the effect's, or the newest sounding voice's), which the audio thread makes between two calls,
+    once the call is checked and only for a method, so that what plays is never written: a
     state that holds a block its init allocated is refused, since a copy would share it, and so is a copy of a program
     other than the one whose files it compiled (a run on its way in: call it again). It compiles a program of its own
     off the audio thread, never touching the one that plays, and the loop budget and the bounds checks apply (a loop
@@ -2262,9 +2262,9 @@ answer stays in front of you; one Claude Desktop opens is as if you had opened i
     refused is checked against a server of the probe's own on this Mac only. Try each once with a small request
     before relying on it.
 - **Editing side by side**: what Claude writes lands in the editor's tabs while you work in them. The tab you are typing
-  in stays the one shown, while you click, select and scroll in it too; the file Claude edited shows once you have paused
-  for two seconds. When you and Claude change one file at the same moment, both changes stay where they are in different
-  lines; in the same line Claude's shows, the status says so, and Cmd-Z gives yours back.
+  in stays the one shown, while you click, select and scroll in it too; the file Claude edited shows once you have
+  paused for two seconds. When you and Claude change one file at the same moment, both changes stay where they are in
+  different lines; in the same line Claude's shows, the status says so, and Cmd-Z gives yours back.
 - **Large work**: a complete synthesizer is a few hundred lines in several files (up to sixteen tabs). Claude plans,
   takes building blocks from the library, writes its own files together, gives the dials a panel, runs them until
   they compile, then **measures** the result (a render made offline: levels, pitch, aliasing, the release and whether
