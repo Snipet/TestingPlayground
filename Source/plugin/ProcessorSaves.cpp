@@ -311,7 +311,7 @@ namespace playground
                 if (name.empty())
                     return fail("No project is open: name the new project (name). Nothing was saved.");
                 const bool another = !st.name.empty() && !isFactoryName(name) && !projectstore::sameName(projectstore::projectName(name), st.name)
-                                  && projectstore::exists(name);
+                                  && projectstore::exists(projectstore::projectName(name));
                 const std::string note = projectstore::noteLead(call.note);
                 SavedVersion saved;
                 if (!saveVersionAs(name, note.empty() ? std::string("Claude") : "Claude: " + note, who, saved, why))

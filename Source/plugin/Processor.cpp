@@ -3606,7 +3606,7 @@ namespace playground
         }
         job.samples = assetsNow();
         // A factory project is never written: its name, or a new project's while one is open, saves the user's own copy.
-        if (isFactoryName(name) || (isFactoryName(job.open) && !projectstore::exists(name)))
+        if (isFactoryName(name) || (isFactoryName(job.open) && !projectstore::exists(projectstore::projectName(name))))
         {
             job.copy = true;
             job.copyFrom = isFactoryName(name) ? name : job.open;

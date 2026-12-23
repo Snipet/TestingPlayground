@@ -191,23 +191,92 @@ namespace playground
                 f.text.replace(at, was.size(), now);
     }
 
+    // The name beside `name`, which Windows keeps for a device or which ends with '.', and which no file of `files` has:
+    // offDevice's, without the '.' at its end, its extension kept (so its kind) and the rest cut to fit kMaxNameLength
+    // ("aux.fm": "aux_.fm"), a number after it while a file has it ("aux_-2.fm"). It may still be no valid file name, when
+    // `name` was wrong in another way too.
+    inline std::string nameBeside(const std::string& name, const Sources& files)
+    {
+        const auto undotted = [](std::string s) {
+            while (!s.empty() && s.back() == '.')
+                s.pop_back();
+            return s;
+        };
+        std::string stem = undotted(name), ext;
+        if (const std::size_t dot = stem.rfind('.'); dot != std::string::npos && stem.size() - dot <= kMaxNameLength / 2)
+        {
+            ext = stem.substr(dot);
+            stem.resize(dot);
+        }
+        stem = offDevice(std::move(stem));
+        for (int n = 1;; ++n)
+        {
+            const std::string tail = (n > 1 ? "-" + std::to_string(n) : std::string()) + ext;
+            std::string to = undotted(stem.substr(0, kMaxNameLength - tail.size())) + tail;
+            if (findFile(files, to) == nullptr)
+                return to;
+        }
+    }
+
+    // The netlist `text` with the name its module takes from its file's, `fileName` (FMinus's rule: what stands before the
+    // extension, its first letter a capital), written as a .title before its first line that is no comment; as it is when
+    // it has a .title, no line that says anything, or a file's name that names no module. So one that goes by another file
+    // name keeps its module's.
+    inline std::string withTitle(std::string text, std::string_view fileName)
+    {
+        std::string module(fileName.substr(0, fileName.rfind('.')));
+        const auto letter = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); };
+        if (module.empty() || !letter(module[0])
+            || !std::all_of(module.begin(), module.end(), [&](char c) { return letter(c) || (c >= '0' && c <= '9'); }))
+            return text;
+        if (module[0] >= 'a')
+            module[0] = static_cast<char>(module[0] - 'a' + 'A');
+        const auto is = [](std::string_view word, std::string_view directive) {
+            return std::equal(word.begin(), word.end(), directive.begin(), directive.end(),
+                              [](char a, char b) { return (a >= 'A' && a <= 'Z' ? static_cast<char>(a - 'A' + 'a') : a) == b; });
+        };
+        std::size_t first = std::string::npos;
+        for (std::size_t start = 0, end = 0; start < text.size(); start = end + 1)
+        {
+            end = std::min(text.find('\n', start), text.size());
+            std::string_view line = std::string_view(text).substr(start, end - start);
+            line = line.substr(0, line.find_first_of(";\r"));
+            const std::size_t i = line.find_first_not_of(" \t");
+            if (i == std::string_view::npos || line[i] == '*')
+                continue;
+            const std::string_view word = line.substr(i, line.find_first_of(" \t", i) - i);
+            if (is(word, ".title"))
+                return text;
+            if (first == std::string::npos)
+                first = start;
+            if (is(word, ".end"))
+                break;
+        }
+        if (first != std::string::npos)
+            text.insert(first, ".title " + module + "\n");
+        return text;
+    }
+
     // `files` as the editor can show them (a session's, which may be damaged or crafted): at most kMaxFiles, each name
     // valid and none twice (the program's, when it is not, kProgramName; another's a fresh one), the texts as they
     // are. Empty stays empty. One of a name that was a file's before Windows' devices were refused, or that ends with '.',
-    // goes by the name beside it instead (offDevice: its kind stays), and so do the files that name it, so that the program
-    // is the one it was.
+    // goes by the name beside it instead (nameBeside: its kind stays), and so do the files that name it, a netlist keeping
+    // its module's name (withTitle), so that the program is the one it was.
     inline Sources tidyFiles(Sources files)
     {
         if (files.size() > kMaxFiles)
             files.resize(kMaxFiles);
         for (std::size_t i = 0; i < files.size(); ++i)
         {
-            std::string to = offDevice(files[i].name);
-            while (!to.empty() && to.back() == '.')
-                to.pop_back();
-            if (to == files[i].name || !validFileName(to) || findFile(files, to) != nullptr)
+            const std::string was = files[i].name;
+            if (!isDeviceName(was) && (was.empty() || was.back() != '.'))
                 continue;
-            const std::string was = std::exchange(files[i].name, to);
+            const std::string to = nameBeside(was, files);
+            if (!validFileName(to))
+                continue;
+            if (isCircuitFile(was))
+                files[i].text = withTitle(std::move(files[i].text), was);
+            files[i].name = to;
             renameQuoted(files, was, to);
         }
         Sources out;

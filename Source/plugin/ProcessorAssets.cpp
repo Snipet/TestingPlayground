@@ -196,22 +196,20 @@ namespace playground
 
     // Each file in by its name: a second of a name (a damaged or hand-edited state) takes the first's place, as
     // make()'s caps counted it (assets::with), so a set never holds two of one name. One whose name Windows keeps for a
-    // device goes by the name beside it, in the state's programs too (`run`, `draft`), as tidyFiles does with a file.
+    // device goes by another, in the state's programs too (`run`, `draft`: assets::heldNames).
     Assets Processor::assetsOfState(const juce::ValueTree& state, Sources& run, Sources& draft, std::vector<std::string>& refused)
     {
         Assets set = std::make_shared<const assets::Set>();
         const juce::ValueTree tree = state.getChildWithName(kAssetsTag);
+        std::vector<std::string> names;                   // each child's, in turn ("" one that is no sample)
+        for (int k = 0; tree.isValid() && k < tree.getNumChildren(); ++k)
+            names.push_back(tree.getChild(k).hasType(kAssetTag)
+                                ? tree.getChild(k).getProperty(kAssetName).toString().substring(0, 64).toStdString() : std::string());
+        names = assets::heldNames(names, { &run, &draft });
         for (int k = 0; tree.isValid() && k < tree.getNumChildren(); ++k)
             if (const juce::ValueTree t = tree.getChild(k); t.hasType(kAssetTag))
             {
-                std::string name = t.getProperty(kAssetName).toString().substring(0, 64).toStdString();
-                if (isDeviceName(name))
-                    if (const std::string to = assets::tidyName(name); !to.empty())
-                    {
-                        renameQuoted(run, name, to);
-                        renameQuoted(draft, name, to);
-                        name = to;
-                    }
+                const std::string& name = names[static_cast<std::size_t>(k)];
                 const std::optional<std::string> bytes = assetfiles::fromBase64(t.getProperty(kAssetData).toString().toStdString());
                 std::string why;
                 if (!bytes)

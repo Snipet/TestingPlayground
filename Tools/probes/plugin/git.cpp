@@ -40,8 +40,9 @@
 //            a process whose LC_NUMERIC writes a decimal comma; a second write removes
 //            what the first listed and the second has not, never a file it did not write nor one the list leaves out;
 //            a path that is a link refused, nothing written; a project.json nested 200,000 deep refused, and so are one with
-//            bytes that are no UTF-8 (an overlong NUL, 200 KB after it) and one of more presets than a project can have; a
-//            dial of 1e39 (past a float) read as 0
+//            bytes that are no UTF-8 (an overlong NUL, 200 KB after it) and one of more presets than a project can have; one
+//            with a file of a name Windows keeps for a device (an older build's) refused, saying what works; a dial of
+//            1e39 (past a float) read as 0
 //   LINKS    the links file round-trips; a project renamed on disk keeps its link (by its id); on a full disk (DiskFaults.h)
 //            a link is refused in words and the file as it was; one that is there and does not open is not written over:
 //            the links read stand, and another's is there afterwards; another process's write of the same size is seen, and
@@ -1329,6 +1330,10 @@ namespace
                 presets += (k > 0 ? ",{\"name\":\"p" : "{\"name\":\"p") + std::to_string(k) + "\"}";
             const bool many = pt::read(treeWith("\"presets\": [" + presets + "]"), &why).has_value();
             P.eq("tree.presets_refused", !many && why.find("more presets") != std::string::npos ? 1 : 0, 1);
+            const bool device = pt::read(treeWith("\"files\": [\"program.fm\", \"aux.fm\"]"), &why).has_value();
+            std::printf("tree: a file named aux.fm: %d (%s)\n", device ? 1 : 0, why.c_str());
+            P.eq("tree.device_refused", !device && why.find("\"aux.fm\" cannot be one (Windows keeps that name for a device") != std::string::npos
+                                            && why.find("change something in it") != std::string::npos ? 1 : 0, 1);
             const std::optional<pt::Tree> far = pt::read(treeWith("\"dials\": [{\"name\": \"a\", \"value\": 1e39}]"), &why);
             P.eq("tree.dial_finite", far && far->version.dials.size() == 1 && far->version.dials[0].value == 0.0f ? 1 : 0, 1);
         }

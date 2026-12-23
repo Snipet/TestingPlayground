@@ -42,7 +42,7 @@
 //            untouched; the map's fourth column (a
 //            category) over the project's own, one the plugin would change refused; a project holding an email
 //            address, a path in /Users and a key is refused, nothing written, and so is one whose latest version plays
-//            samples; a map naming a hand-made folder refused; no --factory refused (it has no default), nothing written;
+//            samples, or has a file of a name Windows keeps for a device; a map naming a hand-made folder refused; no --factory refused (it has no default), nothing written;
 //            each project's largest text said (a dry run of one over 64 KB says so, and writes nothing)
 #include "FactorySet.h"
 #include "Probe.h"
@@ -620,6 +620,15 @@ PROBE(plugin, factory)
         a.settle();
         P.eq("copy.into_mine", pa.saveVersion(own, saved, why) && !saved.copied && saved.name == own ? 1 : 0, 1);
         std::printf("into the user's own: v%d%s\n", saved.number, saved.unchanged ? " (unchanged)" : "");
+        // One that Windows keeps for a device: the copy saved beside it, then a version of that project.
+        bool device = true;
+        for (const bool copied : { true, false })
+        {
+            (void)pa.openProject(fkey, 0, why);
+            a.settle();
+            device = pa.saveVersion("Nul", saved, why) && saved.copied == copied && saved.name == "Nul_" && device;
+        }
+        P.eq("copy.into_mine_device", device && !ps::load("Nul_ 2").has_value() ? 1 : 0, 1);
     }
 
     // ---- SESSION -------------------------------------------------------------------------------------------------------
@@ -809,6 +818,20 @@ PROBE(plugin, factory)
             std::printf("samples: %d\n%s", code, out.c_str());
             P.eq("import.samples_refused", code == 1 && !product.getChildFile("Sampled").exists() && out.find("kick.wav") != std::string::npos
                                                ? 1 : 0, 1);
+        }
+
+        // A file of a name Windows keeps for a device, which no tab may have: refused, nothing written.
+        {
+            juce::var device = madeUp("");
+            juce::Array<juce::var>* versions = device["versions"].getArray();
+            if (juce::Array<juce::var>* files = versions->getReference(versions->size() - 1)["files"].getArray())
+                files->getReference(files->size() - 1).getDynamicObject()->setProperty("name", "Aux.fm");
+            folder.getChildFile("device.fmproject").replaceWithText(juce::JSON::toString(device));
+            map.replaceWithText(juce::String(keyWord) + "\tdevice\tDevice\n");
+            code = runImport(src, map, fac, out);
+            std::printf("a device's name: %d\n%s", code, out.c_str());
+            P.eq("import.device_refused", code == 1 && !product.getChildFile("Device").exists() && out.find("'Aux.fm' is no name a tab may have") != std::string::npos
+                                              ? 1 : 0, 1);
         }
 
         // Something private: refused, nothing written.

@@ -145,10 +145,12 @@ namespace playground::projecttree
             return s;
         }
 
-        // Why a name with nothing else wrong cannot be a file's.
+        // Why a name with nothing else wrong cannot be a file's, and what works: a version saved by a build that takes no such
+        // name holds the file under another (tidyFiles), and its commit removes this one.
         std::string deviceWords(const std::string& name)
         {
-            return isDeviceName(name) ? " (Windows keeps that name for a device: rename it where it was made, and push)" : "";
+            return isDeviceName(name) ? " (Windows keeps that name for a device: where the project was made, change something in it "
+                                        "with this version of the plugin, save and push)" : "";
         }
 
         bool validPath(const std::string& path)

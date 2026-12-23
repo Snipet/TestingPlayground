@@ -111,6 +111,25 @@ namespace playground::assets
         return validName(name) ? name : std::string();
     }
 
+    std::vector<std::string> heldNames(const std::vector<std::string>& names, std::initializer_list<Sources*> programs)
+    {
+        std::vector<std::string> out = names;
+        for (std::size_t i = 0; i < names.size(); ++i)
+        {
+            if (!isDeviceName(names[i]))
+                continue;
+            if (const auto first = std::find(names.begin(), names.end(), names[i]) - names.begin(); static_cast<std::size_t>(first) < i)
+                out[i] = out[static_cast<std::size_t>(first)];
+            else if (const std::string to = tidyName(names[i], out); !to.empty())
+            {
+                for (Sources* files : programs)
+                    renameQuoted(*files, names[i], to);
+                out[i] = to;
+            }
+        }
+        return out;
+    }
+
     Audio resample(const Audio& from, double rate)
     {
         resampled.fetch_add(1, std::memory_order_relaxed);

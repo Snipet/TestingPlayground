@@ -205,7 +205,8 @@ namespace playground::projectstore
                 if (other == juce::File() && sameName(f.getFileNameWithoutExtension().toStdString(), tidy))
                     other = f;
             }
-            return other == juce::File() && spelt.existsAsFile() ? spelt : other;
+            // (A device's name is never asked for by its path: Windows says that the device is there.)
+            return other == juce::File() && !isDeviceName(tidy) && spelt.existsAsFile() ? spelt : other;
         }
 
         juce::var dialsVar(const std::vector<Dial>& dials)
@@ -391,27 +392,27 @@ namespace playground::projectstore
             return out;
         }
 
-        // A version's samples. One whose name Windows keeps for a device goes by the name beside it, in the version's
-        // `files` too, as tidyFiles does with a file.
+        // A version's samples. One whose name Windows keeps for a device goes by another, in the version's `files` too
+        // (assets::heldNames).
         std::vector<SampleRef> samplesOf(const juce::var& v, Sources& files)
         {
             std::vector<SampleRef> out;
             if (const juce::Array<juce::var>* a = v.getArray())
+            {
+                std::vector<std::string> names;
                 for (const juce::var& e : *a)
+                    names.push_back(e["name"].toString().toStdString());
+                names = assets::heldNames(names, { &files });
+                for (int k = 0; k < a->size(); ++k)
                 {
-                    SampleRef r{ e["name"].toString().toStdString(), e["hash"].toString().toStdString() };
-                    if (isDeviceName(r.name))
-                        if (const std::string to = assets::tidyName(r.name); !to.empty())
-                        {
-                            renameQuoted(files, r.name, to);
-                            r.name = to;
-                        }
+                    SampleRef r{ names[static_cast<std::size_t>(k)], a->getReference(k)["hash"].toString().toStdString() };
                     const bool hex = r.hash.size() == 16
                                   && std::all_of(r.hash.begin(), r.hash.end(), [](char c) { return std::isxdigit(static_cast<unsigned char>(c)) != 0; });
                     if (assets::validName(r.name) && hex && out.size() < assets::kMaxAssets
                         && std::none_of(out.begin(), out.end(), [&](const SampleRef& o) { return o.name == r.name; }))
                         out.push_back(std::move(r));
                 }
+            }
             return out;
         }
 

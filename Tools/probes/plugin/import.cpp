@@ -313,7 +313,7 @@ PROBE(plugin, import)
         t = call(object({ { "to", ".hidden" } }), &error);
         P.eq("to.dot_refused", error ? 1 : 0, 1);
         const bool device = (call(object({ { "to", "con" } }), &error), error), ends = (call(object({ { "to", "My Song." } }), &error), error);
-        P.eq("to.windows_names_refused", device && ends && !programs.getChildFile("con").exists() ? 1 : 0, 1);
+        P.eq("to.windows_names_refused", device && ends && programs.findChildFiles(juce::File::findDirectories, false, "con*").isEmpty() ? 1 : 0, 1);
         pg::Draft cased = d;
         cased.files.push_back({ "filters.fm", "// one\n" });
         cased.files.push_back({ "Filters.fm", "// two\n" });

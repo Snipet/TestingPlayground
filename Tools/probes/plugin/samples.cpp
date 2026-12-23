@@ -22,7 +22,7 @@
 //             (prepareToPlay resamples, off the audio thread) and processBlock adds no decode and no resample
 //   SESSION   a state keeps the samples, as added; a processor that loads it plays them (one of two of a name, in a
 //             damaged state; a sample and a file saved under names Windows keeps for devices, "aux.wav" and "con.fm", by
-//             the names beside them, the program with them); a sample removed plays on in the program that has it until its
+//             the names beside them, the program with them, by another where a sample has that one); a sample removed plays on in the program that has it until its
 //             next run
 //   PROJECT   a version keeps its samples (two versions, one file), its note says what changed (new, changed, gone),
 //             saving it as it is adds none, opening it makes them the plugin's, the edited mark follows them; compare's
@@ -670,7 +670,25 @@ PROBE(plugin, samples)
             const std::unique_ptr<juce::XmlElement> xml = juce::AudioProcessor::getXmlFromBinary(state.getData(), static_cast<int>(state.getSize()));
             const juce::String text = xml != nullptr ? xml->toString() : juce::String();
             const std::unique_ptr<juce::XmlElement> renamed = juce::parseXML(text.replace("kick.wav", "aux.wav").replace("sample.fm", "con.fm"));
-            juce::MemoryBlock devices;
+            // Beside a sample that has the first one's new name already: another, neither lost.
+            const std::unique_ptr<juce::XmlElement> taken = renamed != nullptr ? std::make_unique<juce::XmlElement>(*renamed) : nullptr;
+            juce::MemoryBlock devices, beside;
+            if (juce::XmlElement* set = taken != nullptr ? taken->getChildByName("ASSETS") : nullptr; set != nullptr && set->getFirstChildElement() != nullptr)
+            {
+                auto* other = new juce::XmlElement(*set->getFirstChildElement());
+                other->setAttribute("name", "aux_.wav");
+                set->addChildElement(other);
+                juce::AudioProcessor::copyXmlToBinary(*taken, beside);
+            }
+            {
+                pg::Processor d;
+                d.setRateAndBufferSizeDetails(48000.0, kBlock);
+                d.prepareToPlay(48000.0, kBlock);
+                d.setStateInformation(beside.getData(), static_cast<int>(beside.getSize()));
+                d.settle();
+                const std::vector<pg::AssetEntry> two = d.editorPort().assets();
+                P.eq("session.device_name_taken", two.size() == 2 && two[0].name == "aux_-2.wav" && two[0].used && two[1].name == "aux_.wav" && !two[1].used ? 1 : 0, 1);
+            }
             if (renamed != nullptr)
                 juce::AudioProcessor::copyXmlToBinary(*renamed, devices);
             pg::Processor d;
