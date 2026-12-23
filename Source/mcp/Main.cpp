@@ -218,12 +218,13 @@ namespace
     // pair and an empty key, all of which a client may send as JSON (a tool call's arguments are the model's words).
     struct Refused
     {
-        std::string why;                                 // "" when it is no JSON at all
+        std::string why;
         juce::Array<juce::var> ids;
         bool batch = false;
     };
 
-    Refused refusedLine(const std::string& line)
+    // `read`: what the parser said, the reason given when it is none of those.
+    Refused refusedLine(const std::string& line, const juce::Result& read)
     {
         Refused r;
         const std::size_t size = line.size();
@@ -293,7 +294,7 @@ namespace
               : nul   ? "a string holds a NUL (\\u0000), which no text here may hold"
               : half  ? "a string holds half of a surrogate pair (a \\ud800 to \\udfff without its other half)"
               : noKey ? "an object has an empty key"
-                      : "";
+                      : read.getErrorMessage().toStdString();
         return r;
     }
 
@@ -684,9 +685,9 @@ namespace
 
         // A line that does not read: its request answered by its id, saying why, or each of a batch's, in one array. The
         // id is null when the line has none, or when it is another request's still open, whose own answer is to come.
-        void refuse(const std::string& line)
+        void refuse(const std::string& line, const juce::Result& read)
         {
-            const Refused r = refusedLine(line);
+            const Refused r = refusedLine(line, read);
             const auto error = [&](const juce::var& id) {
                 return object({ { "jsonrpc", "2.0" }, { "id", stillOpen(id) ? juce::var() : id },
                                 { "error", object({ { "code", -32700 },
@@ -713,7 +714,7 @@ namespace
                 return;
             const juce::String text = str(line);
             juce::var msg;
-            pg::json::parse(text, msg, kLineDepth);
+            const juce::Result read = pg::json::parse(text, msg, kLineDepth);
             if (const juce::Array<juce::var>* items = msg.getArray())
             {
                 batch(*items);
@@ -721,12 +722,14 @@ namespace
             }
             if (!msg.isObject())
             {
-                // JSON that is no request (a number, a string) is an invalid request; what does not read, a parse error.
+                // JSON that is no request (a number, a string) is an invalid request; what does not read, a parse error:
+                // an object or an array that json::parse refused above, never parsed again without its limits.
                 const juce::String trimmed = text.trim();
-                if (!pg::json::tooDeep(text, kLineDepth) && (!juce::JSON::fromString(trimmed).isVoid() || trimmed == "null"))
+                const bool nests = trimmed.startsWithChar('{') || trimmed.startsWithChar('[');
+                if (!nests && (!juce::JSON::fromString(trimmed).isVoid() || trimmed == "null"))
                     send(invalidRequest());
                 else
-                    refuse(line);
+                    refuse(line, read);
                 return;
             }
             handle(msg);
@@ -1004,9 +1007,9 @@ namespace
                 if (!it->second.reader->take(line))
                     return;
                 juce::var r;
-                if (!pg::json::parse(str(line), r, kLineDepth).wasOk())
+                if (const juce::Result read = pg::json::parse(str(line), r, kLineDepth); read.failed())
                 {
-                    const Refused bad = refusedLine(line);   // answered at once, not at its deadline
+                    const Refused bad = refusedLine(line, read);   // answered at once, not at its deadline
                     r = object({ { "id", bad.ids.isEmpty() ? juce::var() : bad.ids[0] },
                                  { "error", str("its answer does not read" + (bad.why.empty() ? std::string() : ": " + bad.why)) } });
                 }

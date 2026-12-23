@@ -89,7 +89,8 @@
 //            2025-03-26) a batch answered as one array (a request, a notification, an unknown method, a number), and
 //            JSON that is no request an invalid request, alone or in a batch (an array too); a call with a NUL, half of
 //            a surrogate pair or an empty key in its arguments, or nested 200,000 deep, answered by its id with a parse
-//            error that says which, a batch with one by each of its ids, and the next request as usual
+//            error that says which, one cut short with where it ends, a batch with one by each of its ids, and the next
+//            request as usual
 //   TARGET   Claude Desktop's target (mcp/McpTarget.h): two open and none chosen, a call naming none is refused with
 //            both described, never guessed (though the server's calls went to the second just before), and
 //            list_instances says none is; the second chosen in its plugin (EditorPort::chooseDesktop), such calls go
@@ -1705,6 +1706,9 @@ PROBE(plugin, mcp)
                     refusedCall("server.refused_half_pair", "\"nine\"", "\"find\":\"\\ud83d\\ude00 \\ud83d\"", "half of a surrogate pair");
                     refusedCall("server.refused_empty_key", "903", "\"\":1", "an empty key");
                     refusedCall("server.refused_deep", "904", "\"find\":" + std::string(200000, '[') + std::string(200000, ']'), "nested too deeply");
+                    const juce::var cut = lineOf("{\"id\":908,\"method\":\"ping\",\"params\":{");   // no JSON: where, as the parser says
+                    P.eq("server.refused_cut", static_cast<int>(cut["id"]) == 908 && static_cast<int>(cut["error"]["code"]) == -32700
+                                                   && has(cut["error"]["message"].toString().toStdString(), "Parse error: 1:") ? 1 : 0, 1);
                     const juce::var two = lineOf("[{\"id\":905,\"method\":\"ping\"},{\"method\":\"notifications/initialized\"},"
                                                  "{\"id\":\"b906\",\"method\":\"ping\",\"params\":{\"id\":1,\"x\":\"\\u0000\"}}]");
                     P.eq("server.refused_batch", two.size() == 2 && static_cast<int>(two[0]["id"]) == 905 && two[1]["id"].toString() == "b906"
