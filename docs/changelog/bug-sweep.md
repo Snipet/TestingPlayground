@@ -124,7 +124,8 @@ Claude Desktop extension: **0.22.0** (was 0.21.0).
 - **Tuning dials**: the search goes on until its renders are spent when most settings measure alike, starts from silence
   too, and counts only the goals it searched for.
 - **Claude's `run_function`** refuses the program's own `end`, and a method of a module that holds a pointer on an
-  instance of its own: both could crash the host.
+  instance of its own: both could crash the host. So could an `export` given to `trace` as thousands of nested
+  brackets, now refused.
 - **Claude Desktop**: after your DAW restarts, Claude reaches the plugin at once, also while a program the DAW had
   started still runs; on Linux it finds the open plugins from a client that passes few environment variables, and a DAW
   that is stopped no longer keeps the server from answering.

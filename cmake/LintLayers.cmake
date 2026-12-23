@@ -105,9 +105,9 @@ endif()
 # Source/render/** (the headless renderer, CMakeLists.txt's FP_RENDER_SHARED) renders with the DSP library and reads the
 # tools' JSON with Source/plugin/ChatScenario.cpp, which it compiles too: of the plugin it includes
 # plugin/ChatScenario.h alone, of JUCE juce_core alone, nothing of the editor or of FunkGui. ChatScenario.cpp in turn
-# includes of the plugin its own header and plugin/ClaudeApi.h (for its inline JSON helper) alone, so what reaches the
-# processor (the host's rate, the recording) stays in ChatCaptured.cpp; a link that needed more would fail anyway, and
-# this names the line.
+# includes of the plugin its own header, plugin/ClaudeApi.h (for its inline JSON helper) and plugin/Json.h (all inline,
+# juce_core) alone, so what reaches the processor (the host's rate, the recording) stays in ChatCaptured.cpp; a link that
+# needed more would fail anyway, and this names the line.
 file(GLOB_RECURSE _render ${FP_SOURCE_DIR}/Source/render/*)
 list(APPEND _render ${FP_SOURCE_DIR}/Source/plugin/ChatScenario.cpp)
 set(_renderBad "")
@@ -116,7 +116,7 @@ foreach(_f IN LISTS _render)
     continue()
   endif()
   if(_f MATCHES "/plugin/ChatScenario\\.cpp$")
-    set(_allowed "plugin/(ChatScenario|ClaudeApi)\\.h")
+    set(_allowed "plugin/(ChatScenario|ClaudeApi|Json)\\.h")
   else()
     set(_allowed "plugin/ChatScenario\\.h")
   endif()

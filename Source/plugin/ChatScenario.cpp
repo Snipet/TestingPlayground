@@ -2,6 +2,7 @@
 #include "plugin/ChatScenario.h"
 
 #include "plugin/ClaudeApi.h"
+#include "plugin/Json.h"
 
 #include "fminus/Numbers.h"
 
@@ -618,7 +619,8 @@ namespace playground::scenario
         const auto off = [](const juce::var& x) { return x.isVoid() || x.isUndefined() || (x.isBool() && !static_cast<bool>(x)); };
         if (off(v))
             return true;
-        if (v.isString() && off(v = juce::JSON::fromString(v.toString())) && !v.isVoid())   // any JSON value, "false" too
+        if (v.isString() && !json::tooDeep(v.toString())                                    // (Json.h: left a string, refused)
+            && off(v = juce::JSON::fromString(v.toString())) && !v.isVoid())                // any JSON value, "false" too
             return true;
         ask.on = true;
         if (v.isBool())

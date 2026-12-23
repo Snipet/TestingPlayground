@@ -247,9 +247,10 @@
 //            result says; the CSV inline 32 rows (the first and the last) within its bytes, and `rows` fewer; the same
 //            name again numbered ("probe export 2"), the first files untouched, and "probe pair" after "probe pair
 //            input" never touching that one's WAV (the effect's "probe pair 2", whose input would be it); 24-bit reads
-//            as 24 bits; a bad wav word, a list with it and a render of the recording refused, export "false" (a JSON
-//            string) off, and nothing written for them; a trace with export cancelled as it renders writes nothing;
-//            one onto a full disk (DiskFaults.h: the WAV's last bytes cut short) says so and leaves no file
+//            as 24 bits; a bad wav word, a list with it, a render of the recording and a string of 200,000 brackets
+//            refused, export "false" (a JSON string) off, and nothing written for them; a trace with export cancelled as
+//            it renders writes nothing; one onto a full disk (DiskFaults.h: the WAV's last bytes cut short) says so and
+//            leaves no file
 //   PLANNER  a planning model (setPlanner): none at first, one the models do not list refused; chosen, a message's
 //            first request goes to it (its model, tool_choice none, the tools defined, no thinking block in its
 //            history, the brief after the user's words), its plan streams into a plan entry, and the builder's first
@@ -5149,6 +5150,10 @@ PROBE(plugin, chat)
                 const pg::ChatAgent::McpResult no = sa.mcpCall("trace", declined);
                 std::printf("export \"false\": %s\n", toolText(no).substr(0, 400).c_str());
                 P.eq("export.false_string_off", !no.isError && has(toolText(no), "Traced offline") && !has(toolText(no), "Exported") ? 1 : 0, 1);
+                // A string nested far deeper than a thread's stack takes is refused as no export, never parsed (Json.h).
+                const pg::ChatAgent::McpResult nested = sa.mcpCall("trace", input({ { "export", juce::String::repeatedString("[", 200000) } }));
+                std::printf("export nested: %s\n", toolText(nested).substr(0, 200).c_str());
+                P.eq("export.deep_string_refused", nested.isError && has(toolText(nested), "export is true, or {wav, every, rows, name}") ? 1 : 0, 1);
                 P.eq("export.refused_write_nothing", folder.findChildFiles(juce::File::findFiles, false).size() == filesBefore.size() ? 1 : 0, 1);
             }
             if (const std::string no = probe::noFullDisk(); no.empty())
