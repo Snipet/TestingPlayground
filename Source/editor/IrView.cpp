@@ -203,7 +203,7 @@ namespace playground::ui::irview
         if (st.revision > 0 && st.stopped)               // Compiler.h, "A program that stops"
         {
             const std::string why = st.bounds ? "an index outside its array" : "a loop that never ends?";
-            comment(out, playing && st.program != st.stoppedProgram
+            comment(out, playing && !st.silent && st.program != st.stoppedProgram
                              ? "The last program stopped as it played (" + why + ", listed under the text): this is the IR "
                                "of the program that plays now."
                              : "The last program stopped as it played (" + why + ", listed under the text), and nothing "
@@ -213,8 +213,9 @@ namespace playground::ui::irview
         {
             const int errors = errorsIn(st.errors);
             const std::string count = std::to_string(errors) + (errors == 1 ? " error" : " errors");
-            comment(out, playing ? "The last RUN did not compile (" + count + ", listed under the text): the program before it "
-                                   "plays on, and this is its IR."
+            comment(out, playing ? "The last RUN did not compile (" + count + ", listed under the text): "
+                                       + (st.silent ? "nothing plays, as the program before it had stopped; this is that one's IR."
+                                                    : "the program before it plays on, and this is its IR.")
                                  : "The program did not compile (" + count + ", listed under the text), and none compiled "
                                    "before it: there is no IR to show.");
         }

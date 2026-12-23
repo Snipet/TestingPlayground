@@ -38,6 +38,11 @@
 //            before plays again (restored: its files, its dials, a new id, the Engine's, sounding); one that stops while
 //            compileNow (a host's state load) compiles on another thread: the program compileNow offers plays, the
 //            compiler is free after it, and the next RUN compiles
+//   TWO      the program that plays stops (its dial turned) while the next RUN compiles, and that RUN's stops at its first
+//            block: the program before both plays again, sounding, and the status is of the RUN (its files, its stop)
+//   SILENT   a program compileNow brought (no RUN's before it to go back to) stops: the status says nothing plays
+//            (CompileStatus::silent), and so does a RUN after it that does not compile, or that stops in its init; one
+//            that compiles plays
 //   WORDS    the message at the method's line ("program.fm:L:C: error: process() ran past its budget: a loop that never
 //            ends?"), Shared's init()'s; measure_output's report begins with it and says when; trace's lines too
 //   COST     each example with and without the budget (an instrument's eight voices, two seconds): the same bits, its
@@ -1047,6 +1052,76 @@ PROBE(dsp, budget)
         P.eq("run.stop_while_loading_frees", free ? 1 : 0, 1);
         P.eq("run.stop_while_loading_plays", loadedPlay, 2);
         P.eq("run.stop_while_loading_next_run", landed, 2);
+
+        // TWO. The RUN's compile is long enough (the functions) for the program that plays to stop meanwhile; a try in
+        // which it did not is made again.
+        {
+            pg::Sources next = slow("two", 40);
+            const std::string end = "            seen = y;\n        }\n";
+            next[0].text.insert(next[0].text.find(end) + end.size(), "        while (1)\n            seen = seen + 1.0f;\n");
+            pg::CompileStatus after;
+            bool premise = false;
+            for (int attempt = 0; attempt < 5 && !premise; ++attempt)
+            {
+                compiler.request(fa);
+                compiler.wait();
+                compiler.request(fc);
+                compiler.wait();
+                const uint64_t playing = compiler.status().program;
+                settle();
+                const uint64_t id = compiler.request(next);
+                blow.store(1.0f);
+                for (const auto until = std::chrono::steady_clock::now() + probe::kWorkWait;
+                     !engine.hasStopped(playing) && compiler.status().request != id && std::chrono::steady_clock::now() < until;)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                premise = engine.hasStopped(playing) && compiler.status().request != id;
+                compiler.wait();
+                for (const auto until = std::chrono::steady_clock::now() + probe::kWorkWait;
+                     (after = compiler.status()).restored.empty() && std::chrono::steady_clock::now() < until;)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                blow.store(0.0f);
+            }
+            P.eq("two.it_stopped_meanwhile", premise ? 1 : 0, 1);
+            P.eq("two.status_of_the_run", !after.ok && after.stopped && after.sources == next && after.stoppedProgram == after.request ? 1 : 0, 1);
+            P.eq("two.last_that_worked_again", after.restored == fa ? 1 : 0, 1);
+            P.eq("two.not_silent", after.silent ? 0 : 1, 1);
+            settle();
+            P.eq("two.engine_plays_it", metersNow(m) && m.program == after.program ? 1 : 0, 1);
+            P.ge("two.sounding_db", probe::dbFromLin(level.load()), -30.0);
+        }
+
+        // SILENT
+        {
+            const auto until = [&](auto&& said) {
+                for (const auto by = std::chrono::steady_clock::now() + probe::kWorkWait; std::chrono::steady_clock::now() < by;)
+                {
+                    if (said(compiler.status()))
+                        return true;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
+                return false;
+            };
+            const pg::CompileStatus loaded = compiler.compileNow(fc, false);
+            P.eq("silent.plays_at_first", loaded.ok && !loaded.silent ? 1 : 0, 1);
+            settle();
+            blow.store(1.0f);
+            P.eq("silent.stop_says_so", until([](const pg::CompileStatus& s) { return s.stopped && s.silent && s.restored.empty(); }) ? 1 : 0, 1);
+            blow.store(0.0f);
+            compiler.request(pg::singleFile("module"));
+            compiler.wait();
+            const pg::CompileStatus broken = compiler.status();
+            P.eq("silent.failed_run_says_so", !broken.ok && !broken.stopped && broken.silent ? 1 : 0, 1);
+            compiler.request(pg::singleFile(program(kSpinField, "", "    void init(float rate)\n    {\n" + std::string(kSpin) + "    }\n\n")));
+            compiler.wait();
+            const pg::CompileStatus init = compiler.status();
+            P.eq("silent.stopped_run_says_so", !init.ok && init.stopped && init.silent && init.program != init.stoppedProgram ? 1 : 0, 1);
+            compiler.request(fa);
+            compiler.wait();
+            P.eq("silent.then_plays", compiler.status().ok && !compiler.status().silent ? 1 : 0, 1);
+            compiler.request(pg::singleFile("module"));
+            compiler.wait();
+            P.eq("silent.not_when_one_plays_on", !compiler.status().ok && !compiler.status().silent ? 1 : 0, 1);
+        }
         done.store(true);
         audio.join();
     }

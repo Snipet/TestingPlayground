@@ -792,7 +792,14 @@ namespace playground
         {
             return s.program == s.stoppedProgram ? "stopped as it played, and nothing plays now"
                  : !s.restored.empty()          ? "stopped as it played; the program before it plays again, with its dials"
+                 : s.silent                     ? "stopped as it began, and nothing plays now"
                                                 : "stopped as it began; the program before it plays on";
+        }
+
+        // Why nothing plays after a RUN that does not compile (CompileStatus::silent).
+        const char* silentWhy(const CompileStatus& s)
+        {
+            return s.program == 0 ? "nothing plays: no program has compiled yet" : "nothing plays: the program before it had stopped";
         }
 
         std::string compileLine(const CompileStatus& s)
@@ -803,7 +810,8 @@ namespace playground
                 return "compiled in " + number(std::round(s.ms)) + " ms and plays\n" + s.notes;
             if (s.stopped)                             // Compiler.h, "A program that stops"
                 return stopWords(s) + ":\n" + s.errors;
-            return "did not compile (the program before it plays on):\n" + s.errors + s.notes;
+            return "did not compile (" + std::string(s.silent ? silentWhy(s) : "the program before it plays on") + "):\n" + s.errors
+                 + s.notes;
         }
 
         juce::var tool(const char* name, const char* description, juce::var properties,
@@ -5686,7 +5694,8 @@ namespace playground
             for (std::size_t p = s.errors.find(": error:"); p != std::string::npos; p = s.errors.find(": error:", p + 1))
                 ++errors;
             note("ran it: " + std::to_string(std::max(errors, 1)) + " error" + (errors == 1 ? "" : "s"));
-            return "It did not compile; the program that played before plays on.\n" + capped(s.errors + s.notes);
+            return "It did not compile; " + std::string(s.silent ? silentWhy(s) : "the program that played before plays on") + ".\n"
+                 + capped(s.errors + s.notes);
         }
         if (name == "set_dial")
         {

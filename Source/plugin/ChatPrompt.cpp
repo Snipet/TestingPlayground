@@ -70,7 +70,7 @@ module Effect
     param float gain [[fminus::range(-24, 12)]] [[fminus::default(0)]];   // dB: a dial
     float level;                                                          // state: the module's fields
 
-    void init(float rate)       // optional: before the first block and whenever the sample rate changes (off the audio thread)
+    void init(float rate)       // optional: before the first block and whenever the host prepares again (off the audio thread)
     {
         level = 1;
     }
@@ -109,7 +109,7 @@ module Voice
     float rate, phase, step, env;                                              // state: the module's fields
     bool held;
 
-    void init(float sampleRate)       // optional: before the first note, and when the sample rate changes (off the audio thread)
+    void init(float sampleRate)       // optional: before the first note, and when the host prepares again (off the audio thread)
     {
         rate = sampleRate;
     }

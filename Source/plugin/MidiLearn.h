@@ -25,6 +25,11 @@
 //               slot (controlChange: atomics, no lock, no allocation); the message thread takes them (tick) and
 //               writes them through the ports, a touch a gesture: it begins with a value that moves the dial and ends
 //               kTouchMs after the last control change.
+//   offline     while the host renders faster than the clock (a bounce), ticks would come late or not at all, so the
+//               audio thread plays the controls itself (playOffline): each block, a mapped control's newest value in
+//               place of its dial's, until that dial's own value moves (the host's automation: the last writer wins),
+//               other dials or mappings are bound or the render ends. No port is written, no gesture made: the render
+//               leaves the dials where they stood.
 //
 // Threads: controlChange() and listening() on the audio thread; everything else under the class's mutex on any thread
 // (the message thread, a host's state calls). The probes call tick() with a clock of their own.
@@ -95,8 +100,13 @@ namespace playground::midilearn
         Learn& operator=(const Learn&) = delete;
 
         // ---- the audio thread ----------------------------------------------------------------------------------------
-        // A control change: `channel` 0 to 15, `cc` and `value` 0 to 127.
-        void controlChange(int channel, int cc, int value) noexcept;
+        // A control change: `channel` 0 to 15, `cc` and `value` 0 to 127; `offline`: of an offline render's block (above),
+        // for playOffline() and never for tick().
+        void controlChange(int channel, int cc, int value, bool offline = false) noexcept;
+        // An offline block's dials (above), after its control changes: `norms`, each slot's own value as the parameter has
+        // it, gets the controls' in its place. endOffline(): no such render goes on (any other block, prepareToPlay).
+        void playOffline(std::array<float, kMaxControls>& norms) noexcept;
+        void endOffline() noexcept { offlineOn_ = offlineNew_ = 0; }
         // Whether a control change can matter (a dial learning, or a mapping bound): else the audio thread skips them.
         bool listening() const noexcept { return listening_.load(std::memory_order_acquire); }
 
@@ -143,7 +153,8 @@ namespace playground::midilearn
         static constexpr uint16_t kSeven = 0, kMsb = 1, kLsbKind = 2;
         static int index(int channel, int cc) noexcept { return channel * kControls + cc; }
         void rebuild();                                  // routes_ from mappings_ and names_ (mutex held)
-        void rebind();                                   // ... for other dials: waiting values dropped, touches ended
+        void rebind(bool others);                        // ... for a program or mappings set: touches ended, and, when a
+                                                         // slot may mean another dial (others), waiting values dropped
         void changed();                                  // a new revision (mutex held)
         void updateListening();                          // (mutex held)
 
@@ -165,7 +176,7 @@ namespace playground::midilearn
         std::array<uint8_t, kChannels * kPairs> msb_{};  // the audio thread's own: each pair's MSB as it last came
         std::atomic<bool> listening_{ false };
         std::atomic<bool> deaf_{ false };                // it began to listen: msb_ is of before
-        std::atomic<uint32_t> binding_{ 0 };             // moves once the routes are a new program's, or new mappings'
+        std::atomic<uint32_t> binding_{ 0 };             // moves once the routes are of other dials, or other mappings
         std::atomic<bool> armed_{ false };
         std::atomic<bool> wheel_{ false };
         std::atomic<uint32_t> first_{ 0 };              // learning's first control: 1 << 16 | channel << 8 | cc
@@ -173,5 +184,14 @@ namespace playground::midilearn
         std::array<std::atomic<uint64_t>, kChannels * kControls / 64> seen_{};   // the controls seen while learning
         std::array<std::atomic<uint64_t>, kMaxControls> values_{};   // binding_ as it came << 32 | the float's bits
         std::atomic<uint64_t> fresh_{ 0 };               // the slots whose value moved since the last tick
+        // An offline render's, the audio thread's own: each slot's control's value, the dial's own when the control last
+        // moved, and the binding it came under; the slots that play theirs, and those whose control moved in this block.
+        struct Offline
+        {
+            float value = 0.0f, dial = 0.0f;
+            uint32_t binding = 0;
+        };
+        std::array<Offline, kMaxControls> offline_{};
+        uint64_t offlineOn_ = 0, offlineNew_ = 0;
     };
 }

@@ -45,7 +45,9 @@
 //   CANCEL  two cancels before a listen starts: the first one's listen still stops at once
 //   NEWCHAT New chat while a call of Claude Desktop's runs: the chat stays busy until it ends
 //   STOPPED the journal's words for a run whose program stopped as it played (runWords): what plays now, as get_status
-//           says it (nothing; the program before again; the program before on)
+//           says it (nothing; the program before again; the program before on); a run that does not compile says so too
+//   SILENT  a program that stopped with none before it to go back to: get_status says nothing plays, and after a run that
+//           does not compile it and run_program say nothing plays, as the program before it had stopped
 //   JOURNAL a program that stopped as it played is a change, never the output guard's alert (which the guard's is);
 //           an edit after a run is a line after the run's, never merged into the edit before it; a token cut short,
 //           with more after it or before it, or too large is not known
@@ -990,6 +992,46 @@ PROBE(plugin, live)
         P.eq("stopped.plays_again", again == said + "the program before plays again" ? 1 : 0, 1);
         P.eq("stopped.plays_on", on == said + "the program before plays on" ? 1 : 0, 1);
         std::printf("stopped: %s | %s | %s\n", nothing.c_str(), again.c_str(), on.c_str());
+        s.silent = true;                                 // stopped in its init, the program before stopped already
+        P.eq("stopped.silent", pg::runWords(s) == said + "nothing plays" ? 1 : 0, 1);
+        s.stopped = false;
+        P.eq("stopped.failed_silent", pg::runWords(s) == "ran it: it did not compile (1 error; nothing plays)" ? 1 : 0, 1);
+        s.silent = false;
+        P.eq("stopped.failed_plays_on", pg::runWords(s) == "ran it: it did not compile (1 error; the program before plays on)" ? 1 : 0, 1);
+    }
+
+    // ---- SILENT ----------------------------------------------------------------------------------------------------
+    {
+        pg::Processor q;
+        q.setRateAndBufferSizeDetails(kFs, kBlock);
+        // As a state load compiles one: no program before it to go back to.
+        const pg::CompileStatus made = q.compiler().compileNow(pg::singleFile(
+            std::string("module ") + (kInstrument ? "Voice" : "Effect") + "\n{\n    int spins;\n"
+            + (kInstrument ? "    void start(float note, float velocity) {}\n    bool" : "    void")
+            + " process(float* restrict left, float* restrict right, int n)\n    {\n        while (1)\n            spins = spins + 1;\n"
+            + (kInstrument ? "        return true;\n" : "") + "    }\n};\n"), false);
+        q.prepareToPlay(kFs, kBlock);
+        juce::AudioBuffer<float> buffer(2, kBlock);
+        buffer.clear();
+        juce::MidiBuffer midi;
+        if (kInstrument)
+            midi.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(100)), 0);
+        q.processBlock(buffer, midi);
+        const auto by = std::chrono::steady_clock::now() + probe::kWorkWait;
+        while (!q.compiler().status().stopped && std::chrono::steady_clock::now() < by)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        q.poll();
+        const juce::var none(new juce::DynamicObject());
+        const std::string first = textOf(q.chatAgent().mcpCall("get_status", none));
+        P.eq("silent.status_stopped", made.ok && has(first, "Last compile: stopped as it played, and nothing plays now:") ? 1 : 0, 1);
+        pg::Draft d = q.editorPort().draft();
+        d.files[0].text = "module";
+        q.editorPort().setDraft(d);
+        const std::string ran = textOf(q.chatAgent().mcpCall("run_program", none));
+        const std::string second = textOf(q.chatAgent().mcpCall("get_status", none));
+        std::printf("silent: %s\n%s\n", ran.c_str(), second.substr(second.find("Last compile:"), 160).c_str());
+        P.eq("silent.run_says_so", has(ran, "It did not compile; nothing plays: the program before it had stopped.\n") ? 1 : 0, 1);
+        P.eq("silent.status_says_so", has(second, "Last compile: did not compile (nothing plays: the program before it had stopped):") ? 1 : 0, 1);
     }
 
     // ---- JOURNAL ---------------------------------------------------------------------------------------------------

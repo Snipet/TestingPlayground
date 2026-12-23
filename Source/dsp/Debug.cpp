@@ -849,7 +849,7 @@ namespace playground::measure
                             down[ev.note] = 0;
                             --downCount;
                         }
-                        else if (ev.kind == EventKind::allNotesOff)
+                        else if (ev.kind == EventKind::allNotesOff || ev.kind == EventKind::reset)
                         {
                             down.fill(0);
                             downCount = 0;

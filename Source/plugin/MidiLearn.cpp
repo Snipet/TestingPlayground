@@ -101,7 +101,7 @@ namespace playground::midilearn
     }
 
     // ---- the audio thread --------------------------------------------------------------------------------------------
-    void Learn::controlChange(int channel, int cc, int value) noexcept
+    void Learn::controlChange(int channel, int cc, int value, bool offline) noexcept
     {
         if (channel < 0 || channel >= kChannels || cc < 0 || cc >= kControls)
             return;
@@ -148,8 +148,36 @@ namespace playground::midilearn
         }
         if (slot < 0 || slot >= kMaxControls)
             return;
+        if (offline)
+        {
+            offline_[static_cast<std::size_t>(slot)].value = v;
+            offline_[static_cast<std::size_t>(slot)].binding = binding;
+            offlineNew_ |= slotBit(slot);
+            return;
+        }
         values_[static_cast<std::size_t>(slot)].store(uint64_t{ binding } << 32 | std::bit_cast<uint32_t>(v), std::memory_order_relaxed);
         fresh_.fetch_or(slotBit(slot), std::memory_order_release);
+    }
+
+    void Learn::playOffline(std::array<float, kMaxControls>& norms) noexcept
+    {
+        const uint32_t binding = binding_.load(std::memory_order_acquire);
+        for (uint64_t m = offlineOn_ | offlineNew_; m != 0; m &= m - 1)
+        {
+            const int c = std::countr_zero(m);
+            Offline& o = offline_[static_cast<std::size_t>(c)];
+            float& norm = norms[static_cast<std::size_t>(c)];
+            if ((offlineNew_ & slotBit(c)) != 0)
+                o.dial = norm;                           // the control moved last, whatever moved the dial before it
+            if (o.binding == binding && norm == o.dial)
+            {
+                offlineOn_ |= slotBit(c);
+                norm = o.value;
+            }
+            else
+                offlineOn_ &= ~slotBit(c);               // the dial moved since, or the slot may be another dial's
+        }
+        offlineNew_ = 0;
     }
 
     // ---- under the mutex --------------------------------------------------------------------------------------------
@@ -192,23 +220,28 @@ namespace playground::midilearn
         updateListening();
     }
 
-    // The routes as the names and mappings are now. A slot may mean another dial, so a value that came through a route of
-    // before is no move of this one's: each value carries the binding the audio thread read before its route, and tick()
-    // drops one of an older binding, whether it was waiting or came while the routes moved.
-    void Learn::rebind()
+    // The routes as the names and mappings are now. A slot may mean another dial (`others`), so a value that came through a
+    // route of before is no move of this one's: each value carries the binding the audio thread read before its route, and
+    // tick() and playOffline() drop one of an older binding, whether it was waiting or came while the routes moved. The
+    // same dials again (a program refined or run again) keep it.
+    void Learn::rebind(bool others)
     {
         endAll_ |= touching_;
         rebuild();
-        binding_.store(binding_.load(std::memory_order_relaxed) + 1, std::memory_order_release);
+        if (others)
+            binding_.store(binding_.load(std::memory_order_relaxed) + 1, std::memory_order_release);
     }
 
     void Learn::bind(const Controls& controls)
     {
         const std::lock_guard<std::mutex> lock(mutex_);
+        bool others = false;
         for (int c = 0; c < kMaxControls; ++c)
         {
             const Control& k = controls[static_cast<std::size_t>(c)];
-            names_[static_cast<std::size_t>(c)] = k.used ? std::string(k.name, strnlen(k.name, sizeof k.name)) : std::string();
+            std::string name = k.used ? std::string(k.name, strnlen(k.name, sizeof k.name)) : std::string();
+            others = others || name != names_[static_cast<std::size_t>(c)];
+            names_[static_cast<std::size_t>(c)] = std::move(name);
         }
         if (learning_ >= 0)
         {
@@ -223,7 +256,7 @@ namespace playground::midilearn
             else
                 learning_ = static_cast<int>(at - names_.begin());
         }
-        rebind();
+        rebind(others);
         changed();
     }
 
@@ -235,7 +268,7 @@ namespace playground::midilearn
         learning_ = -1;
         learningDial_.clear();
         note_.clear();
-        rebind();
+        rebind(true);
         changed();
     }
 

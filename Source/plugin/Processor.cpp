@@ -563,7 +563,9 @@ namespace playground
         journalPrepare(sampleRate, std::max(1, maximumExpectedSamplesPerBlock));
         maxBlock_ = std::max(1, maximumExpectedSamplesPerBlock);
         largestCall_ = 0;
-        engine_.prepare(sampleRate, maxBlock_);
+        engine_.prepare(sampleRate, maxBlock_);                  // the program as new, no key held (Engine.h, "The host's stop")
+        resetAsked_.store(false, std::memory_order_relaxed);     // so nothing sounds for a reset asked before
+        learn_.endOffline();                                     // a render's MIDI controls: the next starts on the dials
         capture_.prepare(engine_.rate(), maxBlock_);             // a recording under way ends here
         wet_.prepare(engine_.rate());                            // fsdsp::kFadeMs, 20 ms
         wetSet_ = false;
@@ -579,8 +581,11 @@ namespace playground
 
     void Processor::releaseResources() {}
 
+    // Any thread, blocks running or not: the next block's to do (play()), so nothing is waited for here or there.
+    void Processor::reset() { resetAsked_.store(true, std::memory_order_release); }
+
     // ---- the audio thread --------------------------------------------------------------------------------------------
-    void Processor::readParameters() noexcept
+    void Processor::readParameters(bool offline) noexcept
     {
         // Whose controls the values are in first (apply() stores it after its writes), then the values (Engine.h, "The
         // dials' carry"). A host can write a NaN (JUCE's ranges pass it through): such a value keeps the last good one.
@@ -588,6 +593,10 @@ namespace playground
         for (std::size_t c = 0; c < raw_.size(); ++c)
             if (const float v = raw_[c]->load(std::memory_order_relaxed); std::isfinite(v))
                 values_[c] = std::clamp(v, 0.0f, 1.0f);
+        if (offline)                                             // MIDI learn's, as pollMidi plays them otherwise
+            learn_.playOffline(values_);
+        else
+            learn_.endOffline();
         engine_.setControls(values_, meaning);
     }
 
@@ -624,9 +633,17 @@ namespace playground
             done = end;
         };
 
+        const bool reset = resetAsked_.load(std::memory_order_relaxed) && resetAsked_.exchange(false, std::memory_order_acquire);
         if constexpr (product::kIsInstrument)
         {
-            // The panel's keyboard first, at the block's start (at most kUiNotes: events_ holds far more).
+            if (reset)                                           // the host's: what sounds ends, before anything new
+            {
+                Event e;
+                e.kind = EventKind::reset;
+                capture_.event(0, e);
+                events_[numEvents++] = e;
+            }
+            // The panel's keyboard, at the block's start (at most kUiNotes: events_ holds far more).
             const uint32_t head = uiNoteHead_.load(std::memory_order_acquire);
             uint32_t tail = uiNoteTail_.load(std::memory_order_relaxed);
             for (; tail != head; ++tail)
@@ -661,7 +678,7 @@ namespace playground
         }
         else
         {
-            juce::ignoreUnused(midi, bypassed);
+            juce::ignoreUnused(midi, bypassed, reset);           // (an effect's memory is prepareToPlay's to clear)
         }
         while (n - done > maxBlock_)
             playTo(done + maxBlock_);
@@ -1036,7 +1053,8 @@ namespace playground
         hostBlocks_.store(hostBlocks_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
         if (buffer.getNumSamples() > largestHostBlock_.load(std::memory_order_relaxed))
             largestHostBlock_.store(buffer.getNumSamples(), std::memory_order_relaxed);
-        midiControls(midi);                                      // MIDI learn's (bypassed or not, as automation)
+        const bool offline = isNonRealtime();                    // the host renders: no message thread keeps up with it
+        midiControls(midi, offline);                             // MIDI learn's (bypassed or not, as automation)
         if (!prepared_)
         {
             runUnprepared(buffer);
@@ -1049,7 +1067,7 @@ namespace playground
             wet_.lin.cur = target;
             wetSet_ = true;
         }
-        readParameters();
+        readParameters(offline);
         // The host's transport, for the program's Host block (host.fm): its tempo, position, signature, playing.
         Transport t;
         if (juce::AudioPlayHead* head = getPlayHead())
@@ -1073,13 +1091,13 @@ namespace playground
     }
 
     // The block's control changes to MIDI learn (MidiLearn.h), while it listens: a dial learning, or a mapping bound.
-    void Processor::midiControls(const juce::MidiBuffer& midi) noexcept
+    void Processor::midiControls(const juce::MidiBuffer& midi, bool offline) noexcept
     {
         if (!learn_.listening())
             return;
         for (const juce::MidiMessageMetadata m : midi)
             if (m.numBytes >= 3 && (m.data[0] & 0xf0) == 0xb0)
-                learn_.controlChange(m.data[0] & 0x0f, m.data[1] & 0x7f, m.data[2] & 0x7f);
+                learn_.controlChange(m.data[0] & 0x0f, m.data[1] & 0x7f, m.data[2] & 0x7f, offline);
     }
 
     void Processor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
@@ -2788,6 +2806,8 @@ namespace playground
             syncWheel();                                         // switched on or off while a dial learns
         midilearn::Learn::Tick t;
         learn_.tick(nowMs, t);
+        if (isNonRealtime())                                     // an offline render plays its controls itself (MidiLearn.h),
+            t.moves.clear();                                     // and a move from before it would end one of them
         if (t.learned)
             journal_.note(Journal::Who::user, "learned MIDI " + midilearn::describe(t.mapping) + " for " + t.mapping.dial);
         // The touches that ended close their gestures first, so a slot's next touch is a gesture of its own; then the

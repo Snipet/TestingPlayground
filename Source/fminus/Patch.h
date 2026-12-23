@@ -4,8 +4,9 @@
 //
 //   an effect: module Effect
 //       param ...;                                              the dials (Controls.h), at most kMaxControls
-//       void init(float rate);                                  optional: when the program starts, and again when the
-//                                                               sample rate changes, off the audio thread
+//       void init(float rate);                                  optional: when the program starts, and again (the state
+//                                                               at 0 first) when the host prepares the plugin again,
+//                                                               off the audio thread
 //       void process(float* restrict left, float* restrict right, int n);
 //                                                               n samples of both channels, in place, on the audio
 //                                                               thread (a mono bus: `right` a copy of the left, unheard)
@@ -28,7 +29,7 @@
 //   either kind, optionally: module Shared, made once for the program, which every field of the main module of type
 //   Shared* points at: what an instrument's voices share (wavetables, lookup tables, a sample), built once
 //       void init(float rate);                                  optional: before the main module's instances' init,
-//                                                               off the audio thread (again when the rate changes)
+//                                                               off the audio thread (again with theirs)
 //       void end();                                             optional: after theirs
 //     and an instrument's, optionally (below, "Shared on its own"), on the audio thread:
 //       void tick(int n);                                       every 16 samples (n = 16), whether or not a voice sounds

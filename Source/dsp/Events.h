@@ -17,6 +17,8 @@ namespace playground
                                           // its value 0..1 (the 7-bit value / 127)
         pitchBend,                        // `velocity` -1..1, 0 at rest
         pressure,                         // channel pressure (aftertouch): `velocity` 0..1
+        reset,                            // the host's reset (Processor::reset): every key and the pedal up, and what
+                                          // sounds fades out over 2 ms (Engine.h, "The host's stop")
     };
 
     struct Event

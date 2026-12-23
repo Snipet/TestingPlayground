@@ -909,6 +909,7 @@ namespace playground
             if (recipe_.program != st.program && recipe_.program != s.program)
                 return;                            // a RUN landed meanwhile: its status stands
         }
+        s.silent = recipe_.program == stoppedProgram_;   // no program before it plays again
         s.revision = status_.revision + 1;
         status_ = std::move(s);
         revision_.store(status_.revision, std::memory_order_release);
@@ -919,7 +920,8 @@ namespace playground
         const std::lock_guard<std::mutex> lock(mutex_);
         if (!s.ok)
         {
-            s.program = recipe_.program;           // the program that played plays on
+            s.program = recipe_.program;           // the program that played plays on, unless it had stopped
+            s.silent = recipe_.program == 0 || recipe_.program == stoppedProgram_ || engine_.hasStopped(recipe_.program);
             s.circuits = recipe_.pins;
             s.circuitDials = recipe_.bindings;
             s.probes = recipe_.probes;
@@ -1168,14 +1170,15 @@ namespace playground
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             // The program before, to play again should this one stop (above, "A program that stops"): one of other files
-            // (a refine's are the same), never one that stopped.
-            Engine::Stopped st;                    // (one that stopped since this thread looked: the newest stop)
-            const bool stopped = recipe_.program == stoppedProgram_
-                              || (engine_.lastStop(st) && st.program == recipe_.program && !st.reverted);
+            // (a refine's are the same), never one that stopped, since this thread looked too (while this one compiled,
+            // or as it went out), whatever stopped after it.
+            const bool stopped = recipe_.program == stoppedProgram_ || engine_.hasStopped(recipe_.program);
             if (!previous)
                 previous_ = {};
             else if (recipe_.program != 0 && !stopped && !cir::sameProgram(recipe_.files, recipe.files))
                 previous_ = recipe_;
+            else if (stopped && cir::sameProgram(previous_.files, recipe.files))
+                previous_ = {};                    // the one kept is this one: none of other files
             recipe_ = std::move(recipe);
             playing_ = jobs;
             landedSeen_ = landed;                  // an answer that lands from now on is looked at (checkLanded)

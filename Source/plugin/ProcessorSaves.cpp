@@ -213,8 +213,8 @@ namespace playground
             else
             {
                 const std::string first = s.errors.substr(0, s.errors.find('\n'));
-                out.text += "\nIt did not compile, so the program before it plays on (" + first
-                          + "): run_program gives every message once its files are fixed.";
+                out.text += "\nIt did not compile, so " + std::string(s.silent ? "nothing plays" : "the program before it plays on")
+                          + " (" + first + "): run_program gives every message once its files are fixed.";
             }
             if (!juce::MessageManager::existsAndIsCurrentThread())
                 for (int k = 0; k < 5 && !chat_.stopping(); ++k)

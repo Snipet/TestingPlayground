@@ -26,6 +26,11 @@
 //           processor that never freezes (finite, the difference 80 dB under the signal: the copy's math is
 //           Math::Fast); a host's write drops it that block, and it comes back after the delay
 //   MIDI    (an instrument) a note-on at velocity 0 is a note-off; All Notes Off (CC 123) releases every note
+//   STOP    the host stopping and preparing again at the settings it had: an effect's delay line gives nothing of what it
+//           held (exactly silent), an instrument's held note is gone and its keys are up. The host's reset() alone: an
+//           instrument's held notes, one under the pedal and one released, are silent a block later, a key pressed then
+//           sounds and ends as it is let go; called on another thread while blocks run, it never leaves one sounding; an
+//           effect's memory stays (prepareToPlay clears it)
 //   HOSTDATA the host's playhead (100 BPM, 7/8, from beat 8, playing) reaches the Engine's Host block; an
 //           instrument's mod wheel (CC 1), pitch wheel (both ends), channel pressure and sustain pedal (CC 64) too,
 //           and the keyboard's wheels through EditorPort::playWheel
@@ -41,6 +46,7 @@
 #include <funkgui/panel/HeadlessGuiScope.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -328,6 +334,90 @@ PROBE(plugin, process)
         const auto tailDb = [&](const probe::Stereo& x) { return probe::rmsDb(x.l, n - 4800, 4800); };
         P.le("midi.velocity0_releases_db", tailDb(a), -100.0);
         P.le("midi.cc123_releases_db", tailDb(b), -100.0);
+    }
+    // STOP: the host's stop, and its reset
+    {
+        pg::Processor p;
+        p.compiler().setFreezing(false);
+        // An effect: its input a tenth of a second later; an instrument: 0.1 a voice, half a second more once let go.
+        const std::string text = kInstrument
+            ? "module Voice\n{\n    int left0;\n    bool held;\n    void start(float note, float velocity) { held = true; }\n"
+              "    void stop()\n    {\n        held = false;\n        left0 = 24000;\n    }\n"
+              "    bool process(float* restrict left, float* restrict right, int n)\n    {\n        for (int i = 0; i < n; ++i)\n        {\n"
+              "            left[i] += 0.1f;\n            right[i] += 0.1f;\n        }\n        if (!held)\n            left0 -= n;\n"
+              "        return held || left0 > 0;\n    }\n};\n"
+            : "module Effect\n{\n    float line[4800];\n    int at;\n    void process(float* restrict left, float* restrict right, int n)\n    {\n"
+              "        for (int i = 0; i < n; ++i)\n        {\n            const float y = line[at];\n            line[at] = left[i];\n"
+              "            at = at + 1 == 4800 ? 0 : at + 1;\n            left[i] = y;\n            right[i] = y;\n        }\n    }\n};\n";
+        p.editorPort().run(pg::singleFile(text));
+        p.settle();
+        P.eq("stop.compiles", p.compiler().status().ok ? 1 : 0, 1);
+        p.setRateAndBufferSizeDetails(kFs, kBlock);
+        p.prepareToPlay(kFs, kBlock);
+        // `count` blocks of the constant `given`, the events in the first: the largest sample out of them.
+        const auto blocks = [&p](int count, float given, const std::vector<juce::MidiMessage>& first = {}) {
+            double most = 0.0;
+            for (int k = 0; k < count; ++k)
+            {
+                juce::AudioBuffer<float> buffer(2, kBlock);
+                for (int c = 0; c < 2; ++c)
+                    juce::FloatVectorOperations::fill(buffer.getWritePointer(c), given, kBlock);
+                juce::MidiBuffer midi;
+                if (k == 0)
+                    for (const juce::MidiMessage& m : first)
+                        midi.addEvent(m, 0);
+                p.processBlock(buffer, midi);
+                most = std::max(most, static_cast<double>(buffer.getMagnitude(0, kBlock)));
+            }
+            return most;
+        };
+        const auto stopped = [&p] {
+            p.releaseResources();
+            p.prepareToPlay(kFs, kBlock);
+        };
+        if constexpr (kInstrument)
+        {
+            const juce::MidiMessage down = juce::MidiMessage::controllerEvent(1, 64, 127), up = juce::MidiMessage::controllerEvent(1, 64, 0);
+            const auto off = [](int note) { return juce::MidiMessage::noteOff(1, note); };
+            const auto playThree = [&] {                         // one held, one the pedal holds, one released
+                return blocks(4, 0.0f, { noteOn(60, 100), noteOn(62, 100), noteOn(64, 100), off(64), down, off(62) });
+            };
+            P.near("stop.sounding", playThree(), 0.3, 1e-6);
+            stopped();
+            P.near("stop.silent", blocks(8, 0.0f), 0.0, 0.0);
+            (void)blocks(1, 0.0f, { noteOn(67, 100), off(67) });
+            (void)blocks(96, 0.0f);                              // its half second, no pedal holding it
+            P.eq("stop.no_pedal_held", p.engine().activeVoices(), 0);
+            P.near("reset.sounding", playThree(), 0.3, 1e-6);
+            p.reset();
+            (void)blocks(1, 0.0f);
+            P.near("reset.silent_a_block_later", blocks(8, 0.0f), 0.0, 0.0);
+            P.eq("reset.voices_free", p.engine().activeVoices(), 0);
+            P.near("reset.then_a_key_sounds", blocks(4, 0.0f, { up, noteOn(60, 100) }), 0.1, 1e-6);
+            (void)blocks(1, 0.0f, { off(60) });
+            (void)blocks(96, 0.0f);
+            P.eq("reset.and_ends", p.engine().activeVoices(), 0);
+            std::atomic<bool> done{ false };
+            std::thread other([&] {
+                while (!done.load())
+                    p.reset();
+            });
+            for (int k = 0; k < 200; ++k)
+                (void)blocks(1, 0.0f, { noteOn(40 + k % 40, 100) });
+            done.store(true);
+            other.join();
+            p.reset();
+            (void)blocks(1, 0.0f);
+            P.near("reset.from_another_thread", blocks(8, 0.0f), 0.0, 0.0);
+        }
+        else
+        {
+            P.near("stop.sounding", blocks(40, 0.5f), 0.5, 1e-6);
+            p.reset();
+            P.near("reset.keeps_the_memory", blocks(4, 0.0f), 0.5, 1e-6);
+            stopped();
+            P.near("stop.silent", blocks(40, 0.0f), 0.0, 0.0);
+        }
     }
     // HOSTDATA: the host's playhead and an instrument's controllers reach the program's Host block (host.fm)
     {
