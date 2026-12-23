@@ -22,7 +22,9 @@
 //            that stopped it, and the other's measured, whichever comes first, and with no check but those there still says so
 //            (never that it does not compile); a value that misses its bound, or a target's tolerance, by less than the text's
 //            usual decimals is said with as many as tell the two apart (tune_dials' outcome and a sweep's column too), and
-//            one that meets it as ever
+//            one that meets it as ever; one that no decimals tell apart in the usual ones, and asking none of a column's
+//            others; a value just the tolerance from its target meets it, whatever the doubles' difference rounds to (an
+//            instrument's release of 0.4 s, 0.1 from 0.3)
 //   TUNE     tune_dials finds a level for an RMS, a release for a release time (an instrument), a gain for a gain and
 //            a drive for a THD+N (an effect), each goal met within its budget; two dials at once; goals met already
 //            take one render; an int, a name the program has not and an empty request are refused; progress can stop
@@ -313,8 +315,6 @@ namespace
 };
 )";
 
-    // tune_dials' hard starts. `clear` over 0.8: the sound steps no more (a step to 0.4 at 0.5 s below it), the same
-    // everywhere under it; `level` (0 at its default: silence) a gain; a tremolo of 3 Hz as deep as `depth`.
     // Its output is its dial, a constant: the DC and the peaks are the level.
     const char* kLevelVoice = R"(module Voice
 {
@@ -347,6 +347,29 @@ namespace
 };
 )";
 
+    // Its voice ends 0.4 s after its note-off at 48 kHz.
+    [[maybe_unused]] const char* kEndingVoice = R"(module Voice
+{
+    int rest;
+    bool held;
+    void start(float note, float velocity) { held = true; rest = 19200; }
+    void stop() { held = false; }
+    bool process(float* restrict left, float* restrict right, int n)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            left[i] = 0.1f;
+            right[i] = 0.1f;
+        }
+        if (!held)
+            rest -= n;
+        return rest > 0;
+    }
+};
+)";
+
+    // tune_dials' hard starts. `clear` over 0.8: the sound steps no more (a step to 0.4 at 0.5 s below it), the same
+    // everywhere under it; `level` (0 at its default: silence) a gain; a tremolo of 3 Hz as deep as `depth`.
     const char* kHardVoice = R"(module Voice
 {
     param float clear [[fminus::range(0, 1)]] [[fminus::default(0.1)]];
@@ -712,6 +735,26 @@ PROBE(dsp, tune)
         // Far off, still a slope: 30 tolerances costs more than 25.
         P.eq("goals.far_still_slopes", ms::penalty(t, 2000.0 + 30.0 * 100.0) > ms::penalty(t, 2000.0 + 25.0 * 100.0) ? 1 : 0, 1);
         P.eq("goals.within_bounds_zero", ms::penalty(most, 1.0) == 0.0 ? 1 : 0, 1);
+        // Every value from 0.01 to 2.00 against every target there, the tolerance their distance as it is written: met, and
+        // not a hundredth of it farther.
+        int64_t pairs = 0, wrong = 0;
+        for (int v = 1; v <= 200; ++v)
+            for (int at = 1; at <= 200; ++at)
+                if (v != at)
+                {
+                    const double value = v / 100.0, tolerance = std::abs(v - at) / 100.0;
+                    const ms::Goal g = target(sec, at / 100.0, tolerance);
+                    ++pairs;
+                    wrong += ms::met(g, value) && !ms::met(g, value + (v > at ? 0.01 : -0.01) * tolerance) ? 0 : 1;
+                }
+        std::printf("goals: %lld of %lld values just the tolerance from their target judged wrong\n", static_cast<long long>(wrong),
+                    static_cast<long long>(pairs));
+        P.eq("goals.a_tolerance_away_met", wrong, 0);
+        // Past its bound by less than any decimals show: the usual ones, and the others of a column still theirs.
+        const double hair = 2.0 + 1e-13;
+        const std::vector<double> alone{ hair }, column{ 1.0, hair, 2.004 };
+        P.eq("goals.no_decimals_tell", !ms::met(most, hair) ? ms::moreDecimals(most, alone) : -1, 0);
+        P.eq("goals.no_decimals_tell_in_column", ms::moreDecimals(most, column), 1);
         ms::Goal bad;
         bad.metric = "loudness";
         bad.hasMax = true;
@@ -852,6 +895,16 @@ PROBE(dsp, tune)
         P.eq("checks.target_missed_by_little", said(target(peak, -5.0, 1.0), 0.50003f) == "FAIL -6.02 dBFS; -5.00 dBFS, within 1.00 dBFS" ? 1 : 0, 1);
         P.eq("checks.missed_by_much_as_ever", said(atMost(peak, -6.1), 0.5024f) == "FAIL -6.0 dBFS; at most -6.1 dBFS" ? 1 : 0, 1);
         P.eq("checks.met_as_ever", said(atMost(peak, -5.97), 0.5024f) == "pass -6.0 dBFS; at most -6.0 dBFS" ? 1 : 0, 1);
+        if constexpr (kInstrument)
+        {
+            // Its process returns false 0.4 s after the note-off: 0.1 from 0.3 as it is written, a last bit more as doubles.
+            ms::Request r = brief;
+            r.tailSeconds = 0.5f;
+            const std::vector<ms::CheckResult> got =
+                ms::evaluate(pg::singleFile(kEndingVoice), { { "Ends", target("voice_end_s", 0.3, 0.1), r, ms::DialsFrom::defaults, {} } }, {});
+            std::printf("a release of 0.4 s: %s: %s (%.17g)\n", got[0].pass ? "pass" : "FAIL", got[0].text.c_str(), got[0].value);
+            P.eq("checks.a_tolerance_away_met", got[0].value == 0.4 && got[0].pass && got[0].text == "0.40 s; 0.30 s, within 0.10 s" ? 1 : 0, 1);
+        }
         P.eq("checks.silent_as_ever", said(atLeast(peak, -6.0), 0.0f) == "FAIL silent; at least -6.0 dBFS" ? 1 : 0, 1);
         ms::TuneRequest q;
         q.render = brief;

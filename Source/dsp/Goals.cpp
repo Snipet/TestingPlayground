@@ -25,6 +25,13 @@ namespace playground::measure
 
         constexpr int kMostMore = 9;                 // moreDecimals' most: a single-precision sample's level has no more
 
+        // Whether a value is within a tolerance of a target, the rounding of the doubles aside: 0.4 is within 0.1 of 0.3,
+        // though their difference as doubles is a last bit over 0.1.
+        bool within(double v, double target, double tolerance)
+        {
+            return std::fabs(v - target) <= tolerance + 1e-12 * (std::fabs(target) + tolerance);
+        }
+
         // Whether the value meets the goal as their texts give them, `more` decimals past the usual ones (one that is no
         // number there, "silent" or "never", meets none).
         bool readsMet(const Goal& g, double v, int more)
@@ -37,10 +44,7 @@ namespace playground::measure
             };
             const double at = shown(v);
             if (g.hasTarget)
-            {
-                const double target = shown(g.target), tolerance = shown(toleranceOf(g));
-                return std::fabs(at - target) <= tolerance + 1e-12 * (std::fabs(target) + tolerance);
-            }
+                return within(at, shown(g.target), shown(toleranceOf(g)));
             return (!g.hasMin || at >= shown(g.min)) && (!g.hasMax || at <= shown(g.max));
         }
 
@@ -122,7 +126,7 @@ namespace playground::measure
         if (std::isnan(v))
             return false;
         if (g.hasTarget)
-            return std::isfinite(v) && std::fabs(v - g.target) <= toleranceOf(g);
+            return std::isfinite(v) && within(v, g.target, toleranceOf(g));
         if (g.hasMin && !(v >= g.min))
             return false;
         if (g.hasMax && !(v <= g.max))
@@ -161,11 +165,19 @@ namespace playground::measure
 
     int moreDecimals(const Goal& g, std::span<const double> values)
     {
-        int more = 0;
-        while (more < kMostMore
-               && std::any_of(values.begin(), values.end(), [&](double v) { return !met(g, v) && readsMet(g, v, more); }))
-            ++more;
-        return more;
+        // The fewest that leave the fewest values reading so: one that no number of them tells apart asks for none.
+        const auto misread = [&](int more) {
+            return std::count_if(values.begin(), values.end(), [&](double v) { return !met(g, v) && readsMet(g, v, more); });
+        };
+        int best = 0;
+        auto fewest = misread(0);
+        for (int more = 1; more <= kMostMore && fewest > 0; ++more)
+            if (const auto n = misread(more); n < fewest)
+            {
+                fewest = n;
+                best = more;
+            }
+        return best;
     }
 
     std::vector<CheckResult> evaluate(const Sources& files, const std::vector<Check>& checks,

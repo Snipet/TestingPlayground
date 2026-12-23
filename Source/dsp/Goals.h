@@ -35,8 +35,9 @@ namespace playground::measure
     // The tolerance that applies: the goal's, else the metric's (a relative one as a share of the target or the bound,
     // never under the metric's floor).
     double toleranceOf(const Goal& g);
-    // Met: within the bounds, or within the tolerance of the target. A value not measured (NaN) is never met; infinity
-    // ("never") meets only "at least".
+    // Met: within the bounds, or within the tolerance of the target (a value just the tolerance away is, whatever a
+    // double's rounding makes of the difference). A value not measured (NaN) is never met; infinity ("never") meets only
+    // "at least".
     bool met(const Goal& g, double value);
     // How far from met, in tolerances, squared (0 within the bounds; near a target too, so a search can centre it),
     // and past twenty tolerances on in a straight line, so a search far off still sees the way; a value not measured,
@@ -46,7 +47,8 @@ namespace playground::measure
     // `more` decimals past valueText's usual ones.
     std::string goalText(const Goal& g, int more = 0);
     // How many decimals more than usual a goal and the values said beside it need, so that none that misses the goal reads
-    // as if it met it: 0, but where one rounds to the bound it is past ("-5.98 dBFS; at most -6.00 dBFS").
+    // as if it met it: 0, but where one rounds to the bound it is past ("-5.98 dBFS; at most -6.00 dBFS"). A value past it
+    // by less than nine more decimals show asks for none.
     int moreDecimals(const Goal& g, std::span<const double> values);
 
     // Where a check takes the dials it does not fix from: the plugin's as they are when it is measured (so the user's

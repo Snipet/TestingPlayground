@@ -45,7 +45,8 @@
 //           writes it by its two indexes, its values a double's; a double beside it that moves 1e-6 a sample is no
 //           culprit
 //   VAST    a double near the end of its range (-1.6e308, then 1.6e308), whose values' sum and distance a double does not
-//           hold: its mean and its largest jump are numbers, its bars the lowest and then the highest
+//           hold: its mean and its largest jump are numbers, its bars the lowest and then the highest; one that grows by
+//           1.05 a sample until it is non-finite: its bars rise to the last before the first "!"
 //   LONG    CLICK's counter watched over a render of 300 s held (a call that returns numbers: Measure.h, "How long a
 //           render may be"): not stopped, its range whole (0 to 10006), in a time printed and bounded
 //   EXPORT  trace's export (Export.h): SHA-256's own test vectors (FIPS 180-4's, a million a's in odd pieces); CLICK's
@@ -1988,31 +1989,45 @@ PROBE(dsp, debug)
 
     // ---- VAST: a double whose values' sum, and distance, are past a double's range --------------------------------------
     {
-        const std::string fields = "    double d;\n    int t;\n";
-        const std::string body = "    {\n        for (int i = 0; i < n; ++i)\n        {\n            t += 1;\n"
-                                 "            d = t <= 12000 ? -1.6e308 : 1.6e308;\n            left[i] = 0;\n            right[i] = 0;\n        }\n";
-        const std::string program = kInstrument
-            ? "module Voice\n{\n" + fields + "    bool held;\n    void start(float note, float velocity) { held = true; t = 0; d = -1.6e308; }\n"
-              "    void stop() { held = false; }\n    bool process(float* restrict left, float* restrict right, int n)\n" + body
-              + "        return held;\n    }\n};\n"
-            : "module Effect\n{\n" + fields + "    void process(float* restrict left, float* restrict right, int n)\n" + body + "    }\n};\n";
-        ms::TraceRequest q = held(ms::TraceFind::none, 0.5);
-        q.fields = { "d" };
-        const ms::TraceResult r = ms::trace(pg::singleFile(program), q);
-        print("VAST", r);
-        std::string line;
-        for (const std::string& l : r.lines)
-            if (l.rfind("d: min ", 0) == 0)
-                line = l;
+        // The watch's line of `d`, set by `each` a sample.
+        const auto watched = [&](const std::string& each) {
+            const std::string fields = "    double d;\n    int t;\n";
+            const std::string body = "    {\n        for (int i = 0; i < n; ++i)\n        {\n            t += 1;\n"
+                                     "            d = " + each + ";\n            left[i] = 0;\n            right[i] = 0;\n        }\n";
+            const std::string program = kInstrument
+                ? "module Voice\n{\n" + fields + "    bool held;\n    void start(float note, float velocity) { held = true; t = 0; }\n"
+                  "    void stop() { held = false; }\n    bool process(float* restrict left, float* restrict right, int n)\n" + body
+                  + "        return held;\n    }\n};\n"
+                : "module Effect\n{\n" + fields + "    void process(float* restrict left, float* restrict right, int n)\n" + body + "    }\n};\n";
+            ms::TraceRequest q = held(ms::TraceFind::none, 0.5);
+            q.fields = { "d" };
+            const ms::TraceResult r = ms::trace(pg::singleFile(program), q);
+            print("VAST", r);
+            for (const std::string& l : r.lines)
+                if (l.rfind("d: min ", 0) == 0)
+                    return l;
+            return std::string();
+        };
+        // Its bars, each three bytes, 0 (U+2581, the lowest) to 7.
+        const auto barsOf = [](const std::string& line) {
+            std::vector<int> bars;
+            for (std::size_t i = 0; i + 2 < line.size(); ++i)
+                if (line[i] == '\xe2' && line[i + 1] == '\x96')
+                    bars.push_back(static_cast<unsigned char>(line[i + 2]) - 0x81);
+            return bars;
+        };
+        const std::string line = watched("t <= 12000 ? -1.6e308 : 1.6e308");
         const auto in = [&](const char* s) { return line.find(s) != std::string::npos; };
         P.eq("vast.numbers", in("d: min -1.6e+308, max 1.6e+308, mean ") && in("largest jump 1.798e+308 at 0.250 s") && in("never non-finite")
                                  && !in("inf") && !in("nan") ? 1 : 0, 1);
-        // Its bars, each three bytes, U+2581 (the lowest) to U+2588; none falls.
-        std::vector<int> bars;
-        for (std::size_t i = 0; i + 2 < line.size(); ++i)
-            if (line[i] == '\xe2' && line[i + 1] == '\x96')
-                bars.push_back(static_cast<unsigned char>(line[i + 2]) - 0x81);
+        const std::vector<int> bars = barsOf(line);              // none falls
         P.eq("vast.bars", bars.size() > 20 && bars.front() == 0 && bars.back() == 7 && std::is_sorted(bars.begin(), bars.end()) ? 1 : 0, 1);
+        // 1.05 to the power of 14547 is the last a double holds: "!" from 0.303 s on.
+        const std::string grown = watched("t == 1 ? 1.05 : d * 1.05");
+        const std::vector<int> rise = barsOf(grown);
+        P.eq("vast.bars_rise_to_the_end", grown.find("non-finite from 0.303 s") != std::string::npos && grown.find("!!!") != std::string::npos
+                                              && rise.size() > 10 && rise.front() == 0 && rise.back() == 7 && std::is_sorted(rise.begin(), rise.end())
+                                              ? 1 : 0, 1);
     }
 
     // ---- GRID: a click whose culprit is a double in a 2-D array, written by its two indexes ------------------------------

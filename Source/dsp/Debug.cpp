@@ -1572,9 +1572,11 @@ namespace playground::measure
                 if (v.count > 0)
                     mean[k].add(v.v);
             }
+            // From the lowest to the highest part drawn as a bar: one with a non-finite value is drawn as "!", and the last
+            // finite values before it, as large as they come, would leave every bar at the lowest.
             double lo = std::numeric_limits<double>::infinity(), hi = -lo;
             for (std::size_t k = 0; k < kParts; ++k)
-                if (mean[k].count > 0)
+                if (bad[k] == 0 && mean[k].count > 0)
                 {
                     lo = std::min(lo, mean[k].value());
                     hi = std::max(hi, mean[k].value());
