@@ -1,6 +1,7 @@
 // Source/fminus/Circuits.cpp: see Circuits.h.
 #include "fminus/Circuits.h"
 
+#include "fminus/CirDoc.h"
 #include "fminus/Circuit.h"
 
 #include <algorithm>
@@ -34,14 +35,16 @@ namespace playground::circuits
 
         std::atomic<uint64_t> gGenerations{ 0 }, gPlans{ 0 };
 
-        // What is remembered of the netlists (Circuits.h, "Remembered"), oldest first; a hit makes an entry the newest.
+        // What is remembered of the netlists (Circuits.h, "Remembered"), oldest first; a hit makes an entry the newest. A
+        // key goes by the netlist without its drawing (its *@ lines, comments to FMinus), a module by the whole text.
         class Memory
         {
         public:
             using Module = std::shared_ptr<const fminus::circuit::Result>;
 
-            std::optional<std::string> key(std::string_view name, std::string_view text)
+            std::optional<std::string> key(std::string_view name, std::string_view netlist)
             {
+                const std::string text = cir::stripLayout(netlist);
                 const std::lock_guard<std::mutex> lock(mutex_);
                 const auto k = std::find_if(keys_.begin(), keys_.end(), [&](const Key& e) { return e.name == name && e.text == text; });
                 if (k == keys_.end())
@@ -50,11 +53,11 @@ namespace playground::circuits
                 return keys_.back().key;
             }
 
-            void keep(std::string_view name, std::string_view text, const std::string& key)
+            void keep(std::string_view name, std::string_view netlist, const std::string& key)
             {
-                Key e{ std::string(name), std::string(text), key };
+                Key e{ std::string(name), cir::stripLayout(netlist), key };
                 const std::lock_guard<std::mutex> lock(mutex_);
-                if (std::any_of(keys_.begin(), keys_.end(), [&](const Key& k) { return k.name == name && k.text == text; }))
+                if (std::any_of(keys_.begin(), keys_.end(), [&](const Key& k) { return k.name == e.name && k.text == e.text; }))
                     return;                              // another thread's, the same
                 keys_.push_back(std::move(e));
                 if (keys_.size() > kKeysKept)

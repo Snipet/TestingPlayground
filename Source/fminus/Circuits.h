@@ -44,12 +44,15 @@
 //   Remembered  working a netlist's key out plans the whole circuit, and generating its module takes about twice that:
 //               seconds for a passive equaliser of a few bands. Both depend on nothing but what FMinus is given (fminus/
 //               Circuit.h: the same text and options give the same Result, byte for byte), so the process keeps the
-//               newest: each netlist's key by its file's name and text (kKeysKept), and each module generated without an
-//               error, whole, by its file's name, its text and the answer it was generated with (kModulesKept, and
-//               kModuleBytesKept of text). The options that are left are the same in every compile. A session or a
-//               project saved so plans nothing for a netlist that was compiled or checked, and a check, a RUN, a tool's
-//               render or a state load generates a netlist again only when its text or its answer is another. Whether an
-//               answer is stored, a test gave up, or a job is wanted is asked at each compile, never remembered.
+//               newest: each netlist's key by its file's name and its text without its drawing (kKeysKept; CirDoc.h's *@
+//               lines, comments that no key reads), and each module generated without an error, whole, by its file's
+//               name, its whole text (the module's lines and messages name the netlist's lines) and the answer it was
+//               generated with (kModulesKept, and kModuleBytesKept of text). The options that are left are the same in
+//               every compile. A session or a project saved so plans nothing for a netlist that was compiled or checked,
+//               nor for one whose drawing alone has changed since (a gesture in the Schematic view, which asks for no
+//               check), and a check, a RUN, a tool's render or a state load generates a netlist again only when its text
+//               or its answer is another. Whether an answer is stored, a test gave up, or a job is wanted is asked at
+//               each compile, never remembered.
 //
 // Thread-safe: answers() and what is remembered under mutexes of their own (never held while FMinus works); a Generator is
 // one compile's, on the thread that compiles (never the audio thread: generating allocates).
@@ -187,8 +190,8 @@ namespace playground::circuits
 
     // The self-test's keys of the netlists among `files` (each .cir file's selfTestKey, as a Generator looks its answer
     // up; one that does not parse has none), in their order: the answers a session or a project keeps with them. A
-    // netlist that was compiled or checked has its key remembered (above); another is planned here, which may take a
-    // second: under no lock that another thread waits for.
+    // netlist that was compiled or checked, however it is drawn, has its key remembered (above); another is planned
+    // here, which may take a second: under no lock that another thread waits for.
     std::vector<std::string> keysOf(const Sources& files);
 
     // The note a refined compile ends with (Compiler.h): "pedal.cir: note: the self-test chose this circuit's

@@ -766,14 +766,16 @@ place (its `products/<key>.cmake`, and its names in the docs).
   thread starts no RUN while `compileNow` (or `selfTestNow`'s refine) does. The answers are kept with the session
   (`<PROGRAM><CIRCUITS><ANSWER key text/>`) and with each project version (its `circuits`), and stored again
   (`circuits::restore`) before that program compiles. What FMinus gives for a netlist is remembered process-wide, its
-  key and its module (Circuits.h, "Remembered": by the file's name, the text and the answer it was generated with, all
-  that FMinus's pure `generate` is given; never one with an error, never what the store says), so saving a session or a
-  version plans nothing for a netlist that was compiled or checked, and `keysOf`, which may plan one that was not, is
-  called under no lock (`fminus.circuit` REMEMBERED, `plugin.state` CIRCUITS). A recording never reads the store: each
-  program the capture notes keeps the configuration each of its netlists was generated with (`CompileStatus::circuits`,
-  Sources.h's `CircuitPins`, from `Patch::Recipe::pins`), and its replay and trace's "capture" compile with them
-  (`Patch::compile`'s and `measure::Session`'s `pins`), so a provisional take replays provisional after the answer
-  lands; so does a render of what plays (compare's, trace's and view_panel's at "playing", run_function's `on: playing`:
+  key and its module (Circuits.h, "Remembered": the key by the file's name and the text without its `*@` lines, the
+  module by the name, the whole text and the answer it was generated with, all that FMinus's pure `generate` is given;
+  never one with an error, never what the store says), so saving a session or a version plans nothing for a netlist that
+  was compiled or checked, nor for one only drawn otherwise since (a gesture asks for no check), and `keysOf`, which may
+  plan one that was not, is called under no lock (`fminus.circuit` REMEMBERED, `plugin.state` CIRCUITS). A recording
+  never reads the store: each program the capture notes keeps the configuration each of its netlists was generated with
+  (`CompileStatus::circuits`, Sources.h's `CircuitPins`, from `Patch::Recipe::pins`), and its replay and trace's
+  "capture" compile with them (`Patch::compile`'s and `measure::Session`'s `pins`), so a provisional take replays
+  provisional after the answer lands; so does a render of what plays (compare's, trace's and view_panel's at "playing",
+  run_function's `on: playing`:
   `ChatHost::chatPlaying`'s `pins`). A probe that wants no test in the background turns them off
   (`Compiler::setSelfTesting(false)`) and runs them with `selfTestNow` (the jobs waiting, then the refine); a probe's
   netlists whose configuration is open are `Tools/probes/common/AutoClipper.h`'s.
@@ -1314,10 +1316,11 @@ place (its `products/<key>.cmake`, and its names in the docs).
   (`constantNames`, the editor's `csConstant`) as the other symbols do; a circuit field's extent of enumeration
   constants folds so too. A pin move that changes what a declaration may be changes `Indexer` and the formatter with
   it (`fminus.lang` rows over a program FMinus compiles). `Folder` recurses at most
-  `kMaxDepth` levels (63 parentheses): Patch folds every program's constants on the compiler's thread, whose stack is
-  a thread's default. `foldValues` folds in the order the compile reads the files (`ReadOrder`: the first file from
-  its top, an `#include`'s file where it stands, once; the files no `#include` reaches after, each alone), so its first
-  pass folds all FMinus folds, and makes at most `kFoldPasses` (what FMinus refuses but Lang reads on, a name of a list
+  `kMaxDepth` levels (63 parentheses): the editor, the Projects card's preview and the GUI sandbox fold a program's
+  constants on threads of ordinary stacks (a compile's is deep: `fminus/DeepStack.h`). `foldValues` folds in the order
+  the compile reads the files (`ReadOrder`: the first file from its top, an `#include`'s file where it stands, once; the
+  files no `#include` reaches after, each alone), so its first pass folds all FMinus folds, and makes at most
+  `kFoldPasses` (what FMinus refuses but Lang reads on, a name of a list
   after it, costs a pass a link: never a pass for each constant). Another module's enumerations and their constants
   are the file's from their place on in that order, as FMinus has them (`constantAt`, `globalNamed`'s `at`, completion,
   a circuit field's extent): a use before the module is FMinus's error and Lang's nothing. A constant's name that a
@@ -2348,12 +2351,13 @@ place (its `products/<key>.cmake`, and its names in the docs).
 - **run_function** (`plugin/ChatFunction.cpp`, `fminus/PatchCall.cpp`: `Patch::call`, `adopt`, `layout`; FMinus's call
   by signature, `Program::callable` and `call`): one of the program's functions called by name with Claude's arguments
   (a number for a float, a double or a whole one for an int, true or false for a bool, an array or `{extent, values}`
-  for an `int*`, `float*` or `double*`: a buffer of its elements, its extent or the call's largest int argument,
-  whichever is most (FMinus checks no access through a pointer parameter: C's (buffer, n) stays inside it), then as many
-  zeros again (`Patch::kCallGuard` at least), and as much before it (`x[n - 1]` at n = 0; an int counts by its size,
-  below 0 too), given back after the call, and said when the function wrote into those zeros; an int past
-  `kMaxCallElements` either way beside an array refused; a module's pointer only as a method's own), checked
-  against the declaration in words of FMinus's form before anything runs, its result or its error in words, and a
+  for an `int*`, `float*` or `double*`: a buffer of its elements, its extent or the largest number the call is given, an
+  array's elements too, whichever is most (FMinus checks no access through a pointer parameter: C's (buffer, n), an
+  index and an array of them stay inside it), then as many zeros again and `Patch::kCallGuard` more, and as much before
+  it (`x[n - 1]` at n = 0; a number counts by its size, below 0 too, up to `kMaxCallElements`), given back after the
+  call, and said when the function wrote into those zeros; an int argument past `kMaxCallElements` either way beside
+  an array refused; a module's pointer only as a method's own), checked against the declaration in words of FMinus's
+  form before anything runs, its result or its error in words, and a
   method's fields that changed (`fieldMap`'s, before and after). Never on the audio thread, and never through a Patch
   that plays: the loop budget and the bounds record are a Program's, which a call from another thread would share with
   the audio thread's calls (setLoopBudget is the Program's), so the tool compiles a Patch of its own on its thread (the

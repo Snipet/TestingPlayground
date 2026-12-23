@@ -8,8 +8,10 @@
 //            17 digits, an int's whole), a const one read, one
 //            written past what it was given (said so), one of a single element written at the length given beside it
 //            (its buffer that long: the write landed in it, said so), one written before its first element (x[n - 1] at
-//            n = 0 and at n = -3: into the zeros there, said so, the array as it was) and one read there (0); a method
-//            on a fresh instance of the editor's
+//            n = 0 and at n = -3: into the zeros there, said so, the array as it was) and one read there (0); one written
+//            at an index an int array holds, at a float's position and at twice an int argument, thousands of elements off
+//            either end (the same), while an element of 2,000,000,000 that is no index refuses nothing; a method on a
+//            fresh instance of the editor's
 //            files (init run at the host's rate, the dials as they are: an int dial set to 5 reads 5), a field's method
 //            by its path (and an array's element), the fields it changed (counter.n: 0 -> 1), another module's on an
 //            instance of its own; the processor's program untouched (its state counts on); an instrument's Shared
@@ -128,6 +130,9 @@ namespace
                "float sum(const float* x, int n) { float s = 0; for (int i = 0; i < n; ++i) s = s + x[i]; return s; }\n"
                "void last(float* x, int n) { x[n - 1] = 1; }\n"
                "float before(const float* x, int i) { return x[i - 1]; }\n"
+               "void put(float* x, const int* at, int n) { for (int i = 0; i < n; ++i) x[at[i]] = 1; }\n"
+               "void mark(float* x, float at) { x[(int) at] = 1; }\n"
+               "void pair(float* x, int n) { x[2 * n - 1] = 1; x[2 * n] = 1; }\n"
                "module Huge\n{\n    float line[300000000];\n    float first() { return line[0]; }\n};\n"
                "void fine(double* c, int n) { for (int i = 0; i < n; ++i) { double k = i; c[i] = 1.0 - 1e-12 * k; } }\n"
                "void big(int* x, int n) { for (int i = 0; i < n; ++i) x[i] = 2000000000 + i; }\n\n"
@@ -353,6 +358,29 @@ PROBE(plugin, function)
         P.eq("call.before_written", below, 3);
         t = call(object({ { "name", "before" }, { "args", list({ list({ 0.25, 0.5 }), 0 }) } }), &error);
         P.eq("call.before_read", !error && has(t, "Returned 0.") && !has(t, "wrote before") ? 1 : 0, 1);
+
+        // An index is an array's element, or a float's position: inside the call's own zeros too, on either side; and an
+        // element past what an array holds may be plain data, which no call is refused for.
+        int reached = 0;
+        for (const int at : { 2050, 5000, -5000 })
+            for (const bool position : { false, true })
+            {
+                t = position ? call(object({ { "name", "mark" }, { "args", list({ list({ 0.25, 0.5 }), at }) } }), &error)
+                             : call(object({ { "name", "put" }, { "args", list({ list({ 0.25, 0.5 }), list({ at }), 1 }) } }), &error);
+                reached += !error && has(t, "x (float *), after the call: [0.25, 0.5]")
+                                   && has(t, at > 0 ? "It wrote past the 2 elements given" : "It wrote before the 2 elements given") ? 1 : 0;
+            }
+        P.eq("call.index_covered", reached, 6);
+        // Twice the number and a little more, as two channels in one array reach.
+        reached = 0;
+        for (const int n : { 3000, -3000 })
+        {
+            t = call(object({ { "name", "pair" }, { "args", list({ list({ 0.25, 0.5 }), n }) } }), &error);
+            reached += !error && has(t, n > 0 ? "It wrote past the 2 elements given" : "It wrote before the 2 elements given") ? 1 : 0;
+        }
+        P.eq("call.twice_covered", reached, 2);
+        t = call(object({ { "name", "put" }, { "args", list({ list({ 0.25, 0.5 }), list({ 2000000000 }), 0 }) } }), &error);
+        P.eq("call.element_data", !error && has(t, "x (float *), after the call: [0.25, 0.5]") ? 1 : 0, 1);
 
         t = call(object({ { "name", kMain + "::getRate" } }));
         P.eq("call.method_fresh", returned(t) == kFs && has(t, "on a fresh " + kWord + " of the editor's files") && has(t, "init(48000) run")

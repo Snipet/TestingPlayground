@@ -576,32 +576,35 @@ namespace playground
             return out;
         }
         // FMinus checks no access through a pointer parameter (its extent is the caller's to know), so each array's
-        // buffer covers C's idiom (buffer, n): as many elements as the largest int argument too, and as many zeros
-        // again after them; and as much before them, for an index below 0: x[n - 1] at n = 0, x[i - n]. An int argument
-        // counts by its size, below 0 too. A length past what run_function passes, beside an array, is refused: past its
-        // buffer, a write would reach the plugin's own memory, and a read memory that may be none.
-        std::size_t length = 0;
-        double widest = 0.0;                           // the int argument that made it
+        // buffer covers what the call's numbers may reach: as many elements as the largest number given too (C's
+        // (buffer, n), an index, a position, an array of indices), and as many zeros again and kCallGuard more after
+        // them (x[2 * n + 1]); and as much before them, for an index below 0: x[n - 1] at n = 0, x[i - n]. A number
+        // counts by its size, below 0 too, up to kMaxCallElements (it may be plain data). An int argument past that
+        // beside an array is refused: as a length it would go past the buffer, where a write reaches the plugin's own
+        // memory, and a read memory that may be none.
+        double reach = 0.0;                            // the largest number given, an array's elements too, by its size
+        double widest = 0.0;                           // the int argument of the largest size
         bool arrays = false;
         for (std::size_t j = 0; j < args.size(); ++j)
         {
             const fminus::Program::Callable::Param& q = c->parameters[first + j];
             arrays = arrays || (q.kind == Kind::Pointer && q.module == nullptr && q.element != Kind::Void);
             const CallArg& a = args[j];
+            reach = std::max(reach, std::fabs(a.number));
+            for (const double v : a.elements)
+                reach = std::max(reach, std::fabs(v));
             if (q.kind == Kind::Int && a.kind == CallArg::Kind::number && a.number >= -2147483648.0 && a.number <= 2147483647.0
-                && a.number == std::trunc(a.number) && std::fabs(a.number) > static_cast<double>(length))
-            {
-                length = static_cast<std::size_t>(std::fabs(a.number));          // (one that is no int: refused below)
-                widest = a.number;
-            }
+                && a.number == std::trunc(a.number) && std::fabs(a.number) > std::fabs(widest))
+                widest = a.number;                     // (one that is no int: refused below)
         }
-        if (arrays && length > kMaxCallElements)
+        if (arrays && std::fabs(widest) > static_cast<double>(kMaxCallElements))
         {
             out.error = "'" + c->name + "' takes an array, and an int argument of " + numberText(widest, Kind::Int) + " beside it is past "
                       "the " + std::to_string(kMaxCallElements) + " elements an array of run_function's holds: as a length, the "
                       "function would run past its buffer";
             return out;
         }
+        const auto length = static_cast<std::size_t>(std::min(reach, static_cast<double>(kMaxCallElements)));
 
         std::vector<Value> values;
         std::vector<Buffer> buffers;
@@ -646,7 +649,7 @@ namespace playground
                     return out;
                 }
                 const std::size_t covered = std::max(b.shown, length);
-                const std::size_t guard = std::max(covered, kCallGuard);
+                const std::size_t guard = covered + kCallGuard;
                 b.front = (covered + guard + 15) / 16 * 16;   // (whole 16s: element 0 is aligned as the block is)
                 b.size = b.front + covered + guard;
                 b.block = std::make_unique<Block>(alignof(double), b.size * elementBytes(q.element));

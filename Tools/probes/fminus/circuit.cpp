@@ -29,7 +29,8 @@
 //                module, notes, jobs and keys are the first compile's, as check()'s messages are; its keysOf() plans
 //                nothing and gives FMinus's keys; an answer stored gives the module generate() makes with it, a pin its
 //                own, the answer erased the provisional one again, each generated once; a netlist changed by a comment is
-//                generated afresh, under another file name too; one with an error is never remembered; seventeen
+//                generated afresh, under another file name too; one whose drawing alone changed (its *@ lines) keeps its key
+//                and is planned no more, with an error (and no key) too; one with an error is never remembered; seventeen
 //                netlists later the first is generated again
 //   PROVISIONAL  a netlist that leaves its configuration to the self-test (Yeh's clipper, no directives) compiles and
 //                plays at once, with one job (its key, its file, its text) and the provisional note, word for word
@@ -126,6 +127,7 @@
 #include "dsp/Debug.h"
 #include "dsp/Engine.h"
 #include "dsp/Sources.h"
+#include "fminus/CirDoc.h"
 #include "fminus/CirTemplates.h"
 #include "fminus/Circuits.h"
 #include "fminus/Failure.h"
@@ -2093,6 +2095,22 @@ PROBE(fminus, circuit)
         const Made wrong = make(broken), wrongAgain = make(broken);
         P.eq("remembered.no_error", !wrong.ok && !wrong.errors.empty() && wrong.errors == wrongAgain.errors && wrongAgain.generated == 1
                                         && wrongAgain.planned == 0 && pg::circuits::keysOf(broken).empty() ? 1 : 0, 1);
+
+        // The drawing alone changed, as a gesture in the Schematic view changes it, which nothing compiles or checks: the
+        // key is the one known (none for the one with an error), and only the module, whose lines the drawing moves, is
+        // made again.
+        const auto drawn = [](pg::Sources of, int x) {
+            of[1].text = "*@ schematic 1\n*@ part R1 " + std::to_string(x) + " 4\n" + of[1].text;
+            return of;
+        };
+        from = counts();
+        bool keysKept = true;
+        for (int x = 0; x < 3; ++x)
+            keysKept = keysKept && pg::circuits::keysOf(drawn(files, x)) == first.keys && pg::circuits::keysOf(drawn(broken, x)).empty();
+        P.eq("remembered.drawing_plans_nothing", keysKept && counts() == from && pg::cir::sameProgram(drawn(files, 0), files) ? 1 : 0, 1);
+        const Made redrawn = make(drawn(files, 0));
+        P.eq("remembered.drawing_generated", redrawn.ok && redrawn.planned == 0 && redrawn.generated == 1 && redrawn.keys == first.keys
+                                                 && redrawn.notes == first.notes ? 1 : 0, 1);
 
         // The newest are kept.
         for (std::size_t k = 0; k <= pg::circuits::kModulesKept; ++k)

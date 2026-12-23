@@ -339,8 +339,8 @@ namespace playground::lang
         // evaluating only what C does, so what they skip has no error), its names (enumeration constants) through
         // `lookup`: nothing when it is no constant, or not one FMinus would take. Its recursion is at most kMaxDepth
         // levels deep (a ?: branch or a unary operator one, a parenthesis two: 63 parentheses around a number): an
-        // expression nested deeper folds to nothing, so no text runs a thread's stack out (the compiler's thread
-        // folds every program's constants for its circuits' dials, Patch's checkedBindings).
+        // expression nested deeper folds to nothing, so no text runs a thread's stack out (the editor, a project's
+        // preview and the GUI sandbox fold on threads of ordinary stacks; a compile on a deep one, DeepStack.h).
         class Folder
         {
         public:

@@ -667,20 +667,21 @@ namespace playground
         // itself, once, and a second would free again what the first freed. Each argument is checked against its
         // parameter as declared (a float, a double, an int (whole), a bool, or for an int*, float* or double* an array;
         // a module's instance only as a method's own). FMinus checks no access through a pointer parameter, so an
-        // array's buffer covers C's idiom (buffer, n): its elements, `extent` or the call's largest int argument,
-        // whichever is most, then as many zeros again (kCallGuard at least), so that a function told a length, or
-        // reading a little past what it was given, stays in a buffer of its own; and as much again before the elements,
-        // for an index that runs below 0 (x[n - 1] at n = 0). An int argument counts by its size, a negative one too,
-        // and a call that takes an array and an int past kMaxCallElements either way is refused. `onState`, when given,
-        // is called once the call is checked and before it runs, and only when it runs on the state (a method of
-        // instance 0, of Shared or Host, or of a field they hold), told whether it runs on instance 0 (a main-module
-        // method, or one of a field the main module holds; not Shared's, Host's or a field through Shared*): "" to run
-        // it, else why not (`error`, and nothing runs); run_function's "playing" adopts its copy there, so a call that
-        // is wrong anyway asks the audio thread for nothing, and one on Shared needs no voice sounding. FMinus's call()
-        // runs it in the programs' mode (flush to zero) within kInitBudget, and a bounds check or the budget that stops
-        // it is said in FMinus's words. What a method changed in the fields (fieldMap's paths of its instance, and of
-        // Shared and Host) is listed. A call that stopped leaves the Patch so that its destructor calls no end (its
-        // state may be any), as a stopped audio-thread call does.
+        // array's buffer covers C's idiom (buffer, n): its elements, `extent` or the largest number the call is given
+        // (an array's elements too), whichever is most, then as many zeros again and kCallGuard more, so that a function
+        // told a length or an index, or reading a little past what it was given, stays in a buffer of its own;
+        // and as much again before the elements, for an index that runs below 0 (x[n - 1] at n = 0). A number counts by
+        // its size, a negative one too, up to kMaxCallElements, and a call that takes an array and an int argument past
+        // that either way is refused. `onState`, when given, is called once the call is checked and before it runs, and
+        // only when it runs on the state (a method of instance 0, of Shared or Host, or of a field they hold), told
+        // whether it runs on instance 0 (a main-module method, or one of a field the main module holds; not Shared's,
+        // Host's or a field through Shared*): "" to run it, else why not (`error`, and nothing runs); run_function's
+        // "playing" adopts its copy there, so a call that is wrong anyway asks the audio thread for nothing, and one on
+        // Shared needs no voice sounding. FMinus's call() runs it in the programs' mode (flush to zero) within
+        // kInitBudget, and a bounds check or the budget that stops it is said in FMinus's words. What a method changed
+        // in the fields (fieldMap's paths of its instance, and of Shared and Host) is listed. A call that stopped
+        // leaves the Patch so that its destructor calls no end (its state may be any), as a stopped audio-thread call
+        // does.
         struct CallArg
         {
             enum class Kind : uint8_t { number, boolean, array };
@@ -714,7 +715,7 @@ namespace playground
             std::vector<std::string> changed;          // a method's fields it changed, "phase: 0 -> 0.0125"
             std::size_t moreChanged = 0;               // and how many more
         };
-        static constexpr std::size_t kCallGuard = 1024;            // zeros after an array's elements, at least (and before)
+        static constexpr std::size_t kCallGuard = 1024;            // zeros past an array's reach, on either side, at least
         static constexpr std::size_t kMaxCallElements = 1u << 20;  // an array's elements (or a length beside one) at most
         static constexpr std::size_t kMaxChanged = 16;             // fields changed listed at most
         CallOutcome call(const std::string& name, const std::vector<CallArg>& args,
